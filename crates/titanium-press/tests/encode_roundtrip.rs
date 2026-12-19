@@ -127,6 +127,54 @@ mod roundtrip {
     }
 
     #[test]
+    fn local_key_changes_are_independent_of_write_sizes() {
+        let mut rng = Rng(411);
+        let mut data = Vec::new();
+        for n in [4096, 49151, 49153, 65537] {
+            data.extend((0..n).map(|_| (rng.next() % 5) as u8));
+            data.extend(text(n, &mut rng));
+        }
+        for level in levels() {
+            let whole = deflate(&data, level);
+            let pieces = chunked(&data, level, &[1, 255, 256, 265, 266, 267, 4095, 32769]);
+            assert_eq!(pieces, whole, "{level:?}");
+            assert_eq!(inflate(&pieces, &InflateOptions::default()).unwrap(), data);
+        }
+    }
+
+    #[test]
+    fn flush_and_dictionary_survive_local_key_changes() {
+        let mut rng = Rng(91);
+        let dictionary = text(40_000, &mut rng);
+        let mut data = dictionary[10_000..].to_vec();
+        data.extend((0..52_000).map(|_| (rng.next() % 4) as u8));
+        data.extend(text(49_153, &mut rng));
+        for level in [Level::DEFAULT, Level::BEST] {
+            let encode = |piece| {
+                let mut stream = zlib::Encoder::with_dictionary(level, &dictionary);
+                let mut out = Vec::new();
+                let mut start = 0;
+                for end in [29_999, 30_001, 49_151, 49_153, 81_999, 82_003, data.len()] {
+                    for chunk in data[start..end].chunks(piece) {
+                        stream.write(chunk, &mut out);
+                    }
+                    stream.flush(&mut out);
+                    start = end;
+                }
+                stream.finish(&mut out);
+                out
+            };
+            let packed = encode(127);
+            assert_eq!(packed, encode(data.len()), "{level:?}");
+            let options = InflateOptions::default();
+            assert_eq!(
+                zlib::decompress_with_dictionary(&packed, &dictionary, &options).unwrap(),
+                data
+            );
+        }
+    }
+
+    #[test]
     fn deflate_round_trips() {
         let options = InflateOptions::default();
         for (name, input) in corpus() {

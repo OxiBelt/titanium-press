@@ -21,8 +21,10 @@
 /// A search examines at most that many candidates and stops at a match
 /// of the nice length. Level 1 keeps the two latest positions of each
 /// 4-byte hash and takes matches of 4 bytes or more. The other levels
-/// follow hash chains of 4 bytes and also find 3-byte matches at most
-/// 8192 bytes back. Greedy levels take the longest match found at a
+/// normally follow 4-byte chains and also find 3-byte matches up to
+/// 8192 bytes back. On small alphabets they use an 8-byte key. A
+/// deep search can switch to a key within the required prefix.
+/// Greedy levels take the longest match found at a
 /// position. Lazy levels then search at the next position as well, among
 /// half as many candidates, and take the match there instead when it is
 /// longer, or as long and much nearer.

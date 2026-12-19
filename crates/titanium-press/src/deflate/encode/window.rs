@@ -108,7 +108,7 @@ impl<P: Parser> Stream<P> {
                 ring: Ring::new(),
                 end: 0,
                 pos: 0,
-                block: Block::with_matches(BLOCK_SEQS),
+                block: Block::with_matches(0),
                 block_start: 0,
                 run_start: 0,
             },
@@ -137,6 +137,13 @@ impl<P: Parser> Stream<P> {
 
     /// Parses `input`, emitting every block that fills up.
     pub(super) fn write(&mut self, mut input: &[u8], w: &mut BitWriter, out: &mut Vec<u8>) {
+        // A match consumes at least three bytes. Size the initial
+        // reservation from this write. Smaller writes can grow the
+        // vector geometrically up to the same block limit.
+        if self.window.end == self.window.block_start && !input.is_empty() {
+            let bound = (input.len() / 3).min(BLOCK_SEQS);
+            self.window.block.reserve_matches(bound.next_power_of_two());
+        }
         while !input.is_empty() {
             let window = &mut self.window;
             // The ring keeps the block in progress and the window before
@@ -185,13 +192,20 @@ impl<P: Parser> Stream<P> {
         let window = &mut self.window;
         let len = window.pos - window.block_start;
         debug_assert!(len < BLOCK_BYTES + MAX_MATCH);
-        let literals = window.block.literal_counts();
-        self.parser
-            .block_parsed(literals, &window.ring, window.block_start, len);
+        if !last {
+            self.parser.block_parsed(
+                window.block.literal_counts(),
+                &window.ring,
+                window.block_start,
+                len,
+            );
+        }
         let costs = window
             .block
             .emit(w, out, &window.ring, window.block_start, len, last);
-        self.parser.block_written(costs);
+        if !last {
+            self.parser.block_written(costs);
+        }
         window.block_start = window.pos;
         window.run_start = window.pos;
     }
@@ -390,7 +404,17 @@ mod tests {
         // A stream that starts just below the offset limit reduces its
         // offsets soon, and compresses like one that starts at 0.
         let input = sample(500_000, 9);
-        for level in [1, 2, 6] {
+        for level in [1, 2, 6, 9] {
+            let mut input = input.clone();
+            if level == 9 {
+                // Change keys on either side of a rebase during a deep
+                // search. Fill the real history before the first change.
+                for chunk in input.chunks_mut(RING_SIZE).skip(1).step_by(2) {
+                    for byte in chunk {
+                        *byte &= 3;
+                    }
+                }
+            }
             let expected = Any::new(level).compress(&input, 50_000);
             for back in [1, 2, 3] {
                 let mut stream = Any::new(level);

@@ -137,6 +137,11 @@ impl Block {
         }
     }
 
+    /// Reserve space before parsing the first input of an empty block.
+    pub(super) fn reserve_matches(&mut self, count: usize) {
+        self.seqs.reserve_exact(count);
+    }
+
     /// The number of matches.
     #[inline(always)]
     pub(super) fn seq_count(&self) -> usize {
@@ -173,7 +178,8 @@ impl Block {
     /// (by exact bit count), then clears it. The block covers the `len`
     /// bytes of input from the stream offset `start` in `ring`, and
     /// every literal among them is counted. `last` sets BFINAL. Returns
-    /// what its short matches cost under its dynamic codes.
+    /// what its short matches cost under its dynamic codes if there
+    /// is another block to predict.
     pub(super) fn emit(
         &mut self,
         w: &mut BitWriter,
@@ -206,7 +212,11 @@ impl Block {
         }
         self.seqs.clear();
         self.literal_freq = [0; 256];
-        freqs.match_costs(&dynamic.litlen_lens[..LITLEN_CODES], &dynamic.dist_lens)
+        if last {
+            None
+        } else {
+            freqs.match_costs(&dynamic.litlen_lens[..LITLEN_CODES], &dynamic.dist_lens)
+        }
     }
 
     /// Counts the symbols of the block, with its end of block, and notes
