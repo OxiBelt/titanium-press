@@ -53,3 +53,52 @@ the total requested from the allocator by one run (per message in
 
 The summary on standard output has one Markdown table per experiment; the
 CSV has one row per measurement.
+
+## Paired encoder runs
+
+The separate `--encode` entry point measures one raw one-shot message in
+a fresh process. Use `bench/scripts/encode.py` to drive it. Build the
+same harness against each checkout and copy the binaries to distinct
+filenames. For an older tree use the current `bench/` directory and the
+older `crates/` directory, each with its own corresponding lockfile.
+
+```sh
+export RUSTFLAGS='-C target-cpu=x86-64-v3'
+export CARGO_TARGET_DIR="$(mktemp -d)"
+export CFLAGS_x86_64_unknown_linux_gnu=-march=x86-64-v3
+export CFLAGS_x86_64_unknown_linux_musl=-march=x86-64-v3
+for abi in gnu musl; do
+    target="x86_64-unknown-linux-$abi"
+    cargo +1.100.1 build --manifest-path bench/Cargo.toml --release \
+        --locked --target "$target"
+    cp "$CARGO_TARGET_DIR/$target/release/titanium-press-bench" \
+        "$CARGO_TARGET_DIR/trial-$abi"
+done
+# Replace 12 with an allowed idle CPU and supply the baseline build.
+taskset -c 12 python3 bench/scripts/encode.py /tmp/corpora \
+    /tmp/base-gnu "$CARGO_TARGET_DIR/trial-gnu" --peers > mini.csv
+```
+
+The default inputs are the middle 512 KiB of E.coli, nci, bible.txt,
+mozilla and x-ray, three alternating DNA and binary inputs, and six
+prefixes of a synthetic JSON response. Files are made in a temporary
+directory. The three shifts have six segments at 50, 100 and 150 KiB
+respectively. The encoder block limit is 48 KiB.
+
+Use `--levels 0 1 2 3 4 5 6 7 8 9` to cover every level. Use
+`--case E.coli` (repeatable) for focused runs. `--full` selects all
+files in `large` and `silesia`. `--peers` adds zlib-rs and libdeflate
+via the last build (libdeflate only for nonzero levels). Each round
+reverses the build order at each case and level. Pin the CPU and keep
+other measurements off the machine. For each case the harness validates
+a separate output through another library before timing, then repeats
+compression with a new encoder until `--ms` milliseconds have elapsed.
+Zero measures sizes and allocations only. Default is six rounds of 50 ms.
+
+CSV `ns` covers `runs` encodes. Divide by `runs` for latency in ns or
+multiply `size * runs / ns` by 1000 for MB/s. `load` is the one-minute
+system load before launch. `init_bytes` counts heap requests at
+`Deflater::new` for titanium-press only. `alloc_bytes` measures a
+separate complete encode including the output, counting reallocations
+as growth. These are neither resident sizes nor external C allocations.
+See the [DEFLATE experiment notes](research/deflate.md).
