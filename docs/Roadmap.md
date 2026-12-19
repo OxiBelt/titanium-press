@@ -7,7 +7,7 @@ tests, fuzz targets and the matching
 
 ## Milestone 0: foundation
 
-- Cargo workspace, MSRV 1.100.0, lints and the contributor workflow.
+- Cargo workspace, MSRV 1.100.1, lints and the contributor workflow.
 - CI: repository checks, the Rust test matrix (MSRV, stable, beta and
   nightly on Linux, macOS and Windows), packaging, `cargo deny`.
 - Docker end-to-end matrix with the reference tools and BusyBox on amd64

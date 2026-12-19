@@ -17,7 +17,9 @@ See [Architecture](docs/Architecture.md) for the design and
 [Roadmap](docs/Roadmap.md) for the milestones. There are no published
 releases or production-readiness claims.
 
-Rust 1.100.0 is required (the MSRV, pinned in `rust-toolchain.toml`).
+Rust 1.100.1 is required (the MSRV, pinned in `rust-toolchain.toml`).
+The Linux x86-64 release baseline is x86-64-v3 on GNU and musl.
+Build with `RUSTFLAGS="-C target-cpu=x86-64-v3"`. AVX-512 is optional.
 
 ## Contributing
 

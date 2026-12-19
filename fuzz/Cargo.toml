@@ -7,7 +7,7 @@ name = "titanium-press-fuzz"
 description = "Fuzz targets for the titanium-press format detection, decoders and encoders"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.100.0"
+rust-version = "1.100.1"
 license = "Apache-2.0"
 publish = false
 

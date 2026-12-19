@@ -14,7 +14,7 @@ exclude = ["bench", "fuzz"]
 version = "0.0.0-dev"
 edition = "2024"
 # The MSRV. rust-toolchain.toml pins the same version.
-rust-version = "1.100.0"
+rust-version = "1.100.1"
 license = "Apache-2.0"
 repository = "https://github.com/OxiBelt/titanium-press"
 # Nothing is published from the development tree; the release tooling sets
