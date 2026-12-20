@@ -446,7 +446,7 @@ impl Lz {
         // Zen 5), so only the lazy levels use them.
         let kernel = match self.config.parser {
             Parser::Lazy => kernel(),
-            Parser::Greedy | Parser::Stored => None,
+            Parser::Greedy | Parser::Stored | Parser::Fast => None,
         };
         match kernel {
             Some(kernel) => kernel(self, w, out, flush),
@@ -470,7 +470,9 @@ impl Lz {
                 self.parse_lazy::<S, true>(search, w, out, flush);
             }
             Parser::Lazy => self.parse_lazy::<S, false>(search, w, out, flush),
-            Parser::Greedy | Parser::Stored => self.parse_greedy(search, w, out, flush),
+            Parser::Greedy | Parser::Stored | Parser::Fast => {
+                self.parse_greedy(search, w, out, flush);
+            }
         }
     }
 

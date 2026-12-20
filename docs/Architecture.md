@@ -119,17 +119,29 @@ the one-shot functions decode the body into one vector.
 `titanium_press::deflate::Deflater` (streaming) and `deflate::deflate`
 (one shot) compress at a `Level` from 0 to 9, in `deflate/encode/`:
 
-- `matcher`: a 64 KiB sliding window with 4-byte hash chains (zlib's
-  level table: greedy parsing at levels 1 to 3, lazy matching at 4 to
-  9). Lazy levels also keep the latest position of each 3-byte hash for
-  nearby 3-byte matches. Levels 6 to 9 switch chains during a search, as
-  zlib-ng does at level 9: a longer match must also match the 4 bytes at
-  each offset within the best match so far, so the search follows the
-  chain of the offset that skips the most candidates. Every candidate
-  match is compared byte by byte; a hash hit alone proves nothing.
-- `block`: blocks of at most 16384 symbols, kept as the literals and
-  the matches with the number of literals before each, and written as
-  the smallest of a stored, fixed or dynamic block by exact bit count.
+- `window`: a ring of the last 64 KiB of input, for level 1. A position
+  in it is the low 16 bits of a stream offset, so nothing slides and no
+  table is rebased. The ring keeps the 32 KiB before the parse position
+  and the input of the block in progress, from which the block's
+  literals are written. A table entry older than the ring names a
+  position that holds other bytes of the stream: every candidate match
+  is compared byte by byte and must lie at most 32 KiB back.
+- `fast` (level 1): greedy parsing with a table of the two latest
+  positions of each 4-byte hash, in blocks of at most 48 KiB of input.
+- `matcher` (levels 2 to 9): a 64 KiB sliding window with 4-byte hash
+  chains (zlib's level table: greedy parsing at levels 2 and 3, lazy
+  matching at 4 to 9). Lazy levels also keep the latest position of each
+  3-byte hash for nearby 3-byte matches. Levels 6 to 9 switch chains
+  during a search, as zlib-ng does at level 9: a longer match must also
+  match the 4 bytes at each offset within the best match so far, so the
+  search follows the chain of the offset that skips the most candidates.
+  Every candidate match is compared byte by byte; a hash hit alone
+  proves nothing.
+- `block`: blocks of at most 16384 symbols, or at level 1 of at most
+  16384 matches, kept as the matches with the number of literals before
+  each, and as the literals unless they stay in the window, and written
+  as the smallest of a stored, fixed or dynamic block by exact bit
+  count.
 - `codes`: the symbol tables and the packed code tables that a block is
   written from.
 - `huffman`: length-limited canonical codes (15 bits, 7 for the
@@ -137,8 +149,9 @@ the one-shot functions decode the body into one vector.
 - `writer`: the 64-bit bit writer, and the sink that writes the symbols
   of a block into output reserved by its exact bit count.
 
-The parser only advances with a full lookahead and the window slides at
-fixed positions, so the output does not depend on how the input is
+The parsers only advance with a full lookahead, the window slides at
+fixed positions and the blocks of level 1 end at positions that depend
+only on the data, so the output does not depend on how the input is
 split, except at a `flush` (a sync flush). `zlib::Encoder` (with preset
 dictionaries) and `gzip::Encoder` (with optional header fields) wrap it.
 
@@ -200,7 +213,7 @@ put on the next candidate when switching chains. At the lazy levels (4
 to 9) a kernel runs the whole parse as a copy compiled for its features,
 with SIMD versions of these steps: AVX-512BW compares 64 bytes and takes
 16 links at a time, AVX2 32 bytes and 8 links, Advanced SIMD 16 bytes
-and 8 links. The greedy levels (1 to 3) keep the portable code, where
+and 8 links. The greedy levels (2 and 3) keep the portable code, where
 the kernels gained nothing. The steps return exactly the portable steps'
 results, so the compressed output is the same on every processor and
 under every policy.

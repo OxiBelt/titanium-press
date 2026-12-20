@@ -70,6 +70,8 @@ mod roundtrip {
             ("text 16385", text(16_385, &mut rng)),
             ("period 32506", periodic(32_506, 150_000, &mut rng)),
             ("period 32507", periodic(32_507, 150_000, &mut rng)),
+            ("period 32768", periodic(32_768, 150_000, &mut rng)),
+            ("period 32769", periodic(32_769, 150_000, &mut rng)),
             ("period 40000", periodic(40_000, 150_000, &mut rng)),
             (
                 "skewed",

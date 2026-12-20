@@ -9,6 +9,11 @@ published crate of the workspace (docs/Maintenance.md#releases).
 - Fuzzing: the `inflate_accel` and `deflate_accel` targets check that
   every acceleration policy, including a policy that changes mid-stream,
   decodes and compresses exactly like the portable code.
+- `titanium-press`: DEFLATE level 1 uses a new parser: a ring window
+  whose positions never move and a table of the two latest positions of
+  each 4-byte hash. It compresses faster and smaller than before; its
+  streams differ from earlier ones but decode the same. A level 1
+  encoder uses about 320 KiB.
 - `titanium-press`: the DEFLATE encoder's match search at levels 4 to 9
   uses SIMD kernels (AVX2 and AVX-512BW on x86-64, Advanced SIMD on
   aarch64) with byte-identical output (`accel` family `Match`).
@@ -40,7 +45,7 @@ published crate of the workspace (docs/Maintenance.md#releases).
   flushes, dictionaries and gzip header fields.
 - `titanium-press`: the raw DEFLATE encoder (`deflate::Deflater`,
   `deflate::deflate`) with levels 0 to 9 (`deflate::Level`): stored
-  blocks at level 0, greedy hash-chain matching at levels 1 to 3 and lazy
+  blocks at level 0, greedy matching at levels 1 to 3 and lazy
   matching at levels 4 to 9, with each block emitted as the smallest of a
   stored, fixed or dynamic block. Its output does not depend on how the
   input is split; `flush` makes a sync flush. The zlib (`zlib::Encoder`,

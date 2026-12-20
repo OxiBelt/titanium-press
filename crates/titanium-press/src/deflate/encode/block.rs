@@ -2,16 +2,18 @@
 //! size of each block type and the emission of the cheapest one (RFC 1951
 //! section 3.2).
 //!
-//! A block keeps its literals as bytes and its matches as [`Seq`]
-//! entries that count the literals before them. The frequencies are
-//! counted when the block is emitted, and the symbols are written from
-//! packed code tables ([`Packed`]) through a [`Sink`].
+//! A block keeps its matches as [`Seq`] entries that count the literals
+//! before them, and its literals as bytes, unless they stay in the input
+//! of the parser. The frequencies are counted when the block is emitted,
+//! and the symbols are written from packed code tables ([`Packed`])
+//! through a [`Sink`].
 
 use super::codes::{
     DIST_CODES, DIST_EXTRA, END_OF_BLOCK, FIXED, FIXED_DIST_LENS, FIXED_LITLEN_LENS, LENGTH_EXTRA,
     LENGTH_SYMBOL, LITLEN_CODES, MAX_DIST_BITS, MAX_LENGTH_BITS, Packed, dist_symbol,
 };
 use super::huffman::{build_lengths, canonical_codes};
+use super::ring::{Ring, View};
 use super::writer::{BitWriter, Sink};
 
 /// The most symbols a block holds before it is emitted.
@@ -48,14 +50,19 @@ struct Seq {
     dist_symbol: u8,
 }
 
-/// The symbols of the current block: its literals, and its matches with
-/// the number of literals before each.
+/// The symbols of the current block: its matches with the number of
+/// literals before each, and its literals. A parser either gives every
+/// literal ([`Block::literal`], [`Block::matched`], [`Block::emit`]) or
+/// leaves the literals in its input and counts them
+/// ([`Block::count_literal`], [`Block::seq`], [`Block::emit_input`]).
 #[derive(Clone)]
 pub(super) struct Block {
     literals: Vec<u8>,
     seqs: Vec<Seq>,
     /// The number of literals after the last match.
     run: u32,
+    /// The occurrences of each literal counted so far.
+    literal_freq: [u32; 256],
 }
 
 impl core::fmt::Debug for Block {
@@ -124,11 +131,24 @@ fn count_literals(literals: &[u8], freq: &mut [u32; 256]) {
 }
 
 impl Block {
+    /// A block that keeps its literals.
     pub(super) fn new() -> Self {
         Self {
             literals: Vec::with_capacity(BLOCK_SYMBOLS + LITERAL_PADDING),
             seqs: Vec::with_capacity(BLOCK_SYMBOLS),
             run: 0,
+            literal_freq: [0; 256],
+        }
+    }
+
+    /// A block of up to `matches` matches whose literals stay in the
+    /// input.
+    pub(super) fn with_matches(matches: usize) -> Self {
+        Self {
+            literals: Vec::new(),
+            seqs: Vec::with_capacity(matches),
+            run: 0,
+            literal_freq: [0; 256],
         }
     }
 
@@ -140,6 +160,12 @@ impl Block {
         self.literals.len() + self.seqs.len() >= BLOCK_SYMBOLS
     }
 
+    /// The number of matches.
+    #[inline(always)]
+    pub(super) fn seq_count(&self) -> usize {
+        self.seqs.len()
+    }
+
     #[inline(always)]
     pub(super) fn literal(&mut self, byte: u8) {
         self.literals.push(byte);
@@ -149,15 +175,34 @@ impl Block {
     /// Records a match of `length` (3 to 258) at `distance` (1 to 32768).
     #[inline(always)]
     pub(super) fn matched(&mut self, length: usize, distance: usize) {
+        self.seq(self.run as usize, length, distance);
+        self.run = 0;
+    }
+
+    /// The counts of [`Block::count_literal`].
+    #[inline(always)]
+    pub(super) fn literal_counts(&mut self) -> &mut [u32; 256] {
+        &mut self.literal_freq
+    }
+
+    /// Counts a literal that stays in the input.
+    #[inline(always)]
+    pub(super) fn count_literal(&mut self, byte: u8) {
+        self.literal_freq[usize::from(byte)] += 1;
+    }
+
+    /// Records a match of `length` (3 to 258) at `distance` (1 to 32768)
+    /// that follows `run` literals.
+    #[inline(always)]
+    pub(super) fn seq(&mut self, run: usize, length: usize, distance: usize) {
         debug_assert!((3..=258).contains(&length));
         debug_assert!((1..=32768).contains(&distance));
         self.seqs.push(Seq {
-            run: self.run,
+            run: run as u32,
             distance: distance as u16,
             length_minus_3: (length - 3) as u8,
             dist_symbol: 0,
         });
-        self.run = 0;
     }
 
     /// Emits the block as the smallest of a stored, fixed or dynamic block
@@ -171,54 +216,37 @@ impl Block {
         raw: Option<&[u8]>,
         last: bool,
     ) {
-        let freqs = self.count();
-        let extra = freqs.extra_bits();
-        let fixed_bits =
-            freqs.code_bits(&FIXED_LITLEN_LENS[..LITLEN_CODES], &FIXED_DIST_LENS) + extra;
-        let dynamic = Dynamic::new(&freqs);
-        let dynamic_bits =
-            freqs.code_bits(&dynamic.litlen_lens[..LITLEN_CODES], &dynamic.dist_lens) + extra;
-        let stored_bits = raw.map(|raw| stored_bits(raw.len(), w.bit_offset()));
-
-        // The symbol writer reads three literals at a time.
+        count_literals(&self.literals, &mut self.literal_freq);
         let count = self.literals.len();
         self.literals.extend_from_slice(&[0; LITERAL_PADDING]);
-        let use_fixed = fixed_bits <= dynamic.header_bits + dynamic_bits;
-        let best = 3 + fixed_bits.min(dynamic.header_bits + dynamic_bits);
-        match raw {
-            Some(raw) if stored_bits.is_some_and(|bits| bits <= best) => {
-                write_stored(w, out, raw, last);
-            }
-            _ if use_fixed => {
-                w.put(out, u64::from(last) | 1 << 1, 3);
-                write_symbols(
-                    &self.seqs,
-                    &self.literals,
-                    count,
-                    w,
-                    out,
-                    &FIXED,
-                    fixed_bits,
-                );
-            }
-            _ => {
-                w.put(out, u64::from(last) | 2 << 1, 3);
-                dynamic.write_header(w, out);
-                let codes = Packed::new(&dynamic.litlen_lens, &dynamic.dist_lens);
-                write_symbols(
-                    &self.seqs,
-                    &self.literals,
-                    count,
-                    w,
-                    out,
-                    &codes,
-                    dynamic_bits,
-                );
-            }
-        }
+        let literals = core::mem::take(&mut self.literals);
+        self.emit_with(
+            &literals[..],
+            count,
+            raw.map(|raw| (raw, &[][..])),
+            w,
+            out,
+            last,
+        );
+        self.literals = literals;
         self.literals.clear();
-        self.seqs.clear();
         self.run = 0;
+    }
+
+    /// [`Block::emit`] for a block of [`Block::count_literal`] and
+    /// [`Block::seq`], which covers the `len` bytes of input from the
+    /// stream offset `start` in `ring`, with every literal counted.
+    pub(super) fn emit_input(
+        &mut self,
+        w: &mut BitWriter,
+        out: &mut Vec<u8>,
+        ring: &Ring,
+        start: usize,
+        len: usize,
+        last: bool,
+    ) {
+        let literals = (ring.view(), start);
+        self.emit_with(literals, len, Some(ring.pieces(start, len)), w, out, last);
     }
 
     /// Counts the symbols of the block, with its end of block, and notes
@@ -228,9 +256,7 @@ impl Block {
             litlen: [0; LITLEN_CODES],
             dist: [0; DIST_CODES],
         };
-        if let Some(literals) = freqs.litlen.first_chunk_mut::<256>() {
-            count_literals(&self.literals, literals);
-        }
+        freqs.litlen[..256].copy_from_slice(&self.literal_freq);
         freqs.litlen[END_OF_BLOCK] = 1;
         for seq in &mut self.seqs {
             let length = usize::from(LENGTH_SYMBOL[usize::from(seq.length_minus_3)]);
@@ -244,6 +270,86 @@ impl Block {
         }
         freqs
     }
+
+    /// Emits the block, whose literals `literals` gives: `count` of them,
+    /// or for the literals of the input ([`Literals::INPUT`]) `count`
+    /// bytes of input. `raw` is the input of the block, in two pieces,
+    /// when it is still available.
+    fn emit_with<L: Literals>(
+        &mut self,
+        literals: L,
+        count: usize,
+        raw: Option<(&[u8], &[u8])>,
+        w: &mut BitWriter,
+        out: &mut Vec<u8>,
+        last: bool,
+    ) {
+        let freqs = self.count();
+        let extra = freqs.extra_bits();
+        let fixed_bits =
+            freqs.code_bits(&FIXED_LITLEN_LENS[..LITLEN_CODES], &FIXED_DIST_LENS) + extra;
+        let dynamic = Dynamic::new(&freqs);
+        let dynamic_bits =
+            freqs.code_bits(&dynamic.litlen_lens[..LITLEN_CODES], &dynamic.dist_lens) + extra;
+        let stored_bits = raw.map(|(a, b)| stored_bits(a.len() + b.len(), w.bit_offset()));
+
+        let use_fixed = fixed_bits <= dynamic.header_bits + dynamic_bits;
+        let best = 3 + fixed_bits.min(dynamic.header_bits + dynamic_bits);
+        match raw {
+            Some((a, b)) if stored_bits.is_some_and(|bits| bits <= best) => {
+                write_stored_pieces(w, out, a, b, last);
+            }
+            _ if use_fixed => {
+                w.put(out, u64::from(last) | 1 << 1, 3);
+                write_symbols(&self.seqs, literals, count, w, out, &FIXED, fixed_bits);
+            }
+            _ => {
+                w.put(out, u64::from(last) | 2 << 1, 3);
+                dynamic.write_header(w, out);
+                let codes = Packed::new(&dynamic.litlen_lens, &dynamic.dist_lens);
+                write_symbols(&self.seqs, literals, count, w, out, &codes, dynamic_bits);
+            }
+        }
+        self.seqs.clear();
+        self.literal_freq = [0; 256];
+    }
+}
+
+/// Where the symbol writer finds the literals of a block, by position.
+/// The positions start at 0.
+pub(super) trait Literals: Copy {
+    /// Whether the positions are those of the input, where the bytes of
+    /// each match lie between the literals, and not those of the literals
+    /// alone.
+    const INPUT: bool;
+
+    /// The three bytes from the position `at`; those past the last
+    /// literal can be anything.
+    fn triple(self, at: usize) -> [u8; 3];
+}
+
+/// The literals alone, with [`LITERAL_PADDING`] bytes after them.
+impl Literals for &[u8] {
+    const INPUT: bool = false;
+
+    #[inline(always)]
+    fn triple(self, at: usize) -> [u8; 3] {
+        match self.get(at..at + 3) {
+            Some(&[a, b, c]) => [a, b, c],
+            _ => [0; 3],
+        }
+    }
+}
+
+/// The input in a ring, from a stream offset.
+impl Literals for (View<'_>, usize) {
+    const INPUT: bool = true;
+
+    #[inline(always)]
+    fn triple(self, at: usize) -> [u8; 3] {
+        let span = self.0.span(self.1.wrapping_add(at) as u16);
+        [span[0], span[1], span[2]]
+    }
 }
 
 /// The bytes that follow the literals of a block, so that the writer can
@@ -251,11 +357,11 @@ impl Block {
 const LITERAL_PADDING: usize = 3;
 
 /// Writes the symbols of a block and its end of block, `bits` bits in
-/// all, with the given codes. `literals` holds the `count` literals of
-/// the block and [`LITERAL_PADDING`] bytes after them.
-fn write_symbols(
+/// all, with the given codes. `literals` and `count` are as for
+/// [`Block::emit_with`].
+fn write_symbols<L: Literals>(
     seqs: &[Seq],
-    literals: &[u8],
+    literals: L,
     count: usize,
     w: &mut BitWriter,
     out: &mut Vec<u8>,
@@ -271,6 +377,9 @@ fn write_symbols(
         let run = seq.run as usize;
         write_literals(&mut sink, literals, at, run, codes);
         at += run;
+        if L::INPUT {
+            at += usize::from(seq.length_minus_3) + 3;
+        }
         let (value, bits) = codes.length(seq.length_minus_3);
         sink.add(value, bits);
         let (value, bits) = codes.distance(seq.distance, seq.dist_symbol);
@@ -284,22 +393,12 @@ fn write_symbols(
     w.end(out, end);
 }
 
-/// The three bytes of `literals` from `at`; those past the last literal
-/// can be anything.
-#[inline(always)]
-fn triple(literals: &[u8], at: usize) -> [u8; 3] {
-    match literals.get(at..at + 3) {
-        Some(&[a, b, c]) => [a, b, c],
-        _ => [0; 3],
-    }
-}
-
 /// Writes the `run` literals from the position `at` of `literals`, and
 /// leaves fewer than 8 bits in the register of the sink.
 #[inline(always)]
-fn write_literals(
+fn write_literals<L: Literals>(
     sink: &mut Sink<'_>,
-    literals: &[u8],
+    literals: L,
     mut at: usize,
     mut run: usize,
     codes: &Packed,
@@ -308,7 +407,7 @@ fn write_literals(
         return;
     }
     while run >= 3 {
-        for byte in triple(literals, at) {
+        for byte in literals.triple(at) {
             let (value, bits) = codes.literal(byte);
             sink.add(value, bits);
         }
@@ -317,7 +416,7 @@ fn write_literals(
         run -= 3;
     }
     if run != 0 {
-        let [first, second, _] = triple(literals, at);
+        let [first, second, _] = literals.triple(at);
         let (value, bits) = codes.literal(first);
         sink.add(value, bits);
         if run == 2 {
@@ -343,22 +442,37 @@ fn stored_bits(len: usize, offset: u32) -> u64 {
 pub(super) fn write_stored(w: &mut BitWriter, out: &mut Vec<u8>, data: &[u8], last: bool) {
     let mut chunks = data.chunks(MAX_STORED).peekable();
     if chunks.peek().is_none() {
-        write_stored_block(w, out, &[], last);
+        write_stored_block(w, out, &[], &[], last);
     }
     while let Some(chunk) = chunks.next() {
         let is_last = last && chunks.peek().is_none();
-        write_stored_block(w, out, chunk, is_last);
+        write_stored_block(w, out, chunk, &[], is_last);
     }
 }
 
-fn write_stored_block(w: &mut BitWriter, out: &mut Vec<u8>, chunk: &[u8], last: bool) {
-    debug_assert!(chunk.len() <= MAX_STORED);
+/// [`write_stored`] for data in two pieces. Pieces of more than
+/// [`MAX_STORED`] bytes together are split between them as well.
+fn write_stored_pieces(w: &mut BitWriter, out: &mut Vec<u8>, a: &[u8], b: &[u8], last: bool) {
+    if b.is_empty() {
+        write_stored(w, out, a, last);
+    } else if a.len() + b.len() <= MAX_STORED {
+        write_stored_block(w, out, a, b, last);
+    } else {
+        write_stored(w, out, a, false);
+        write_stored(w, out, b, last);
+    }
+}
+
+/// Writes one stored block of `a` followed by `b`.
+fn write_stored_block(w: &mut BitWriter, out: &mut Vec<u8>, a: &[u8], b: &[u8], last: bool) {
+    debug_assert!(a.len() + b.len() <= MAX_STORED);
     w.put(out, u64::from(last), 3);
     w.align(out);
-    let len = chunk.len() as u16;
+    let len = (a.len() + b.len()) as u16;
     out.extend_from_slice(&len.to_le_bytes());
     out.extend_from_slice(&(!len).to_le_bytes());
-    out.extend_from_slice(chunk);
+    out.extend_from_slice(a);
+    out.extend_from_slice(b);
 }
 
 /// A dynamic Huffman block header: the code lengths and their run-length
@@ -644,6 +758,7 @@ mod tests {
                 block.matched(3 + i % 200, 1 + i * 13 % 30000);
             }
         }
+        count_literals(&block.literals, &mut block.literal_freq);
         let dynamic = Dynamic::new(&block.count());
         assert!(dynamic.hlit >= 257 && dynamic.hlit <= 286);
         assert!(dynamic.hdist >= 1 && dynamic.hdist <= 30);
@@ -658,6 +773,7 @@ mod tests {
         for i in 0..5000usize {
             block.literal((i * i % 7) as u8);
         }
+        count_literals(&block.literals, &mut block.literal_freq);
         let dynamic = Dynamic::new(&block.count());
         assert_eq!(dynamic.hdist, 2);
         assert_eq!(dynamic.dist_lens[..2], [1, 1]);

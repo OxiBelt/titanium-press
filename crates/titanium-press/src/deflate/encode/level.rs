@@ -3,13 +3,13 @@
 /// A DEFLATE compression level, from 0 to 9.
 ///
 /// Higher levels search harder for matches: they compress better and run
-/// slower. The settings follow zlib's, so a level compresses about as well
-/// as the same zlib level.
+/// slower. The settings of levels 2 to 9 follow zlib's, so they compress
+/// about as well as the same zlib level.
 ///
 /// | Level | Parsing | Chain depth | Lazy / insert limit | Good | Nice |
 /// |-------|---------|-------------|---------------------|------|------|
 /// | 0     | stored blocks only, no compression | - | - | - | - |
-/// | 1     | greedy  | 4           | 4                   | 4    | 8    |
+/// | 1     | greedy, with a table of two candidates per hash | 2 | - | - | 32 |
 /// | 2     | greedy  | 8           | 5                   | 4    | 16   |
 /// | 3     | greedy  | 32          | 6                   | 4    | 32   |
 /// | 4     | lazy    | 16          | 4                   | 4    | 16   |
@@ -19,7 +19,10 @@
 /// | 8     | lazy    | 1024        | 128                 | 32   | 258  |
 /// | 9     | lazy    | 4096        | 258                 | 32   | 258  |
 ///
-/// The chain depth bounds the candidates examined per position (a quarter
+/// Level 1 keeps the two latest positions of each 4-byte hash, takes
+/// matches of 4 bytes or more and stops searching at 32 bytes. At the
+/// other levels,
+/// the chain depth bounds the candidates examined per position (a quarter
 /// of it once a match of the good length is in hand), and the search stops
 /// at a match of the nice length. Greedy levels insert the positions
 /// inside a match into the hash chains only up to the insert limit; lazy
@@ -83,6 +86,8 @@ impl Default for Level {
 pub(super) enum Parser {
     /// Stored blocks only.
     Stored,
+    /// The level 1 parser, with its own settings.
+    Fast,
     /// Take the longest match found at each position.
     Greedy,
     /// Defer a match by one position when the next one is longer.
@@ -118,7 +123,7 @@ const fn config(parser: Parser, good: usize, lazy: usize, nice: usize, chain: us
 /// The settings of levels 0 to 9: zlib's configuration table.
 const CONFIGS: [Config; 10] = [
     config(Parser::Stored, 0, 0, 0, 0),
-    config(Parser::Greedy, 4, 4, 8, 4),
+    config(Parser::Fast, 0, 0, 0, 0),
     config(Parser::Greedy, 4, 5, 16, 8),
     config(Parser::Greedy, 4, 6, 32, 32),
     config(Parser::Lazy, 4, 4, 16, 16),
@@ -152,7 +157,8 @@ mod tests {
     #[test]
     fn configs() {
         assert_eq!(Level::NONE.config().parser, Parser::Stored);
-        for n in 1..=3 {
+        assert_eq!(Level::FASTEST.config().parser, Parser::Fast);
+        for n in 2..=3 {
             let level = Level::new(n).map(Level::config);
             assert_eq!(level.map(|c| c.parser), Some(Parser::Greedy));
         }
@@ -164,7 +170,7 @@ mod tests {
             assert!(pair[0].chain <= pair[1].chain);
             assert!(pair[0].nice <= pair[1].nice);
         }
-        for c in &CONFIGS[1..] {
+        for c in &CONFIGS[2..] {
             assert!((3..=258).contains(&c.nice));
             assert!(c.chain >= 1);
         }
