@@ -6,6 +6,9 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: the DEFLATE encoder's match search at levels 4 to 9
+  uses SIMD kernels (AVX2 and AVX-512BW on x86-64, Advanced SIMD on
+  aarch64) with byte-identical output (`accel` family `Match`).
 - `titanium-press`: DEFLATE decoding on x86-64 uses kernels of its main
   loop built for BMI1/BMI2, with SSSE3 match copies when available
   (`accel` family `Inflate`).

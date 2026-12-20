@@ -170,6 +170,7 @@ The kernels so far:
 |---|---|---|
 | CRC-32 | x86-64: VPCLMULQDQ on four 512-bit (AVX-512) or 256-bit (AVX2) vectors, PCLMULQDQ on four 128-bit lanes with a Barrett reduction; aarch64: the CRC32X instruction on three interleaved streams combined with PMULL, or on one stream | Dedicated; the VPCLMULQDQ ones also SIMD |
 | Inflate | x86-64: BMI1/BMI2 with SSSE3 match copies, BMI1/BMI2 alone | Dedicated; the first also SIMD |
+| Match (levels 4 to 9) | x86-64: AVX-512BW, AVX2; aarch64: Advanced SIMD | SIMD |
 | Adler-32 | x86-64: AVX-512 with VNNI (VPDPBUSD), AVX-512BW, AVX2 (PSADBW byte sums, PMADDUBSW weighted sums); aarch64: Advanced SIMD | SIMD |
 
 Inputs shorter than a kernel's minimum (32 bytes for CRC-32 on x86-64,
@@ -188,6 +189,17 @@ checked once per iteration; table lookups and matches that reach into
 the streaming window stay bounds-checked. A kernel stops at its own,
 larger output margin (291 bytes) and leaves the rest of the block to the
 portable loop. aarch64 uses the portable loop.
+
+The encoder's match search is generic over two steps: the length of a
+match and, at levels 6 to 9, the bound that the chain links of a match
+put on the next candidate when switching chains. At the lazy levels (4
+to 9) a kernel runs the whole parse as a copy compiled for its features,
+with SIMD versions of these steps: AVX-512BW compares 64 bytes and takes
+16 links at a time, AVX2 32 bytes and 8 links, Advanced SIMD 16 bytes
+and 8 links. The greedy levels (1 to 3) keep the portable code, where
+the kernels gained nothing. The steps return exactly the portable steps'
+results, so the compressed output is the same on every processor and
+under every policy.
 
 ### Unsafe code
 

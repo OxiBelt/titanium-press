@@ -181,6 +181,7 @@ jobs:
           cargo miri test -p titanium-press --lib --locked --
           checksum::crc32::tests::kernels checksum::crc32::x86_64
           checksum::adler32::tests::kernels deflate::fast::
+          deflate::encode::matcher::x86_64
 
       - name: aarch64 kernels
         env:
@@ -189,7 +190,7 @@ jobs:
           cargo miri test --target aarch64-unknown-linux-gnu -p titanium-press
           --lib --locked --
           checksum::crc32::tests::kernels checksum::crc32::aarch64
-          checksum::adler32::tests::kernels
+          checksum::adler32::tests::kernels deflate::encode::matcher::aarch64
 
   # The released crates must package and build from their package contents
   # alone, as crates.io will build them. The development tree publishes
