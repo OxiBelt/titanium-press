@@ -169,7 +169,6 @@ plus up to 128 KiB of sequence entries for a full block. This excludes
 caller output. Raw one-shot compression at levels 2 to 9 uses 8,192
 links for messages up to 8 KiB. All inserted positions fit that table,
 so the choices are identical to streaming with 32,768 links.
-See the [encoder measurements](../bench/research/deflate.md).
 
 ## Hardware acceleration
 
