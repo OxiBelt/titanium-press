@@ -145,7 +145,7 @@ impl<const N: usize> Refs<'_, N> {
 mod tests {
     use super::*;
     use crate::deflate::Level;
-    use crate::deflate::encode::chain::{Chain, RING_SIZE, Ring};
+    use crate::deflate::encode::chain::{BEYOND, Chain, RING_SIZE, Ring};
 
     #[test]
     fn a_shifted_empty_head_cannot_reach_before_the_stream() {
@@ -199,5 +199,58 @@ mod tests {
         let got =
             tables.longest_match::<false>(ring.view(), 10, Heads::default(), 2, 128, MAX_MATCH);
         assert_eq!(got, (9, 10));
+    }
+
+    #[test]
+    fn a_sweep_keeps_every_head_less_than_a_ring_size_back() {
+        let mut chain = Chain::new(Level::BEST.config());
+        let tables = &mut chain.tables;
+        let pos = 50_000u16;
+        let ages = [0, 1, WSIZE as u16, BEYOND, BEYOND + 1, 60_000, u16::MAX];
+        for (head, &age) in tables.head4.iter_mut().zip(&ages) {
+            *head = pos.wrapping_sub(age);
+        }
+        tables.sweep(pos);
+        for (&head, &age) in tables.head4.iter().zip(&ages) {
+            assert_eq!(pos.wrapping_sub(head), age.min(BEYOND), "{age}");
+        }
+    }
+
+    #[test]
+    fn a_chain_ends_at_a_head_more_than_a_window_back() {
+        // One chain, oldest first: a head 40,000 positions back, then
+        // three positions that each extend it. The oldest is more than
+        // a ring size before the last and would read as 5,464 back,
+        // where the bytes match.
+        let last = 4 * RING_SIZE + 31_000;
+        let nodes = [last - 71_000, last - 31_000, last - 1000, last];
+        let mut state = 11u32;
+        let mut data: Vec<u8> = (0..RING_SIZE)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .collect();
+        let (from, to) = ((last - 5464) % RING_SIZE, last % RING_SIZE);
+        data.copy_within(to..to + 20, from);
+        let mut ring = Ring::new();
+        ring.write(0, &data);
+        let view = ring.view();
+        let mut chain = Chain::new(Level::BEST.config());
+        let mut tables = chain.tables.refs();
+        tables.head4[7] = nodes[0] as u16;
+        let mut heads = Heads::default();
+        for &p in &nodes[1..] {
+            heads = tables.push(p as u16, 7, 0);
+        }
+        let found = tables.longest_match::<false>(view, last, heads, 2, 10, MAX_MATCH);
+        assert_eq!(found, (2, 0));
+        // A head at most a window back still starts the chain.
+        tables.head4[7] = (last - 5464) as u16;
+        let heads = tables.push(last as u16, 7, 0);
+        let found = tables.longest_match::<false>(view, last, heads, 2, 10, MAX_MATCH);
+        assert!(found.0 >= 20 && found.1 == 5464, "{found:?}");
     }
 }

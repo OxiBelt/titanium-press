@@ -121,19 +121,24 @@ the one-shot functions decode the body into one vector.
 
 - `window`: a ring of the last 64 KiB of input, shared by the parsers.
   A position in it is the low 16 bits of a stream offset, so nothing
-  slides and no table is rebased. The ring keeps the 32 KiB before the
-  parse position and the input of the block in progress, from which the
-  block's literals are written. A table entry older than the ring names
-  a position that holds other bytes of the stream: every candidate match
-  is compared byte by byte and must lie at most 32 KiB back; a hash hit
-  alone proves nothing.
+  slides and no position is rebased. The ring keeps the 32 KiB before
+  the parse position and the input of the block in progress, from which
+  the block's literals are written. A table entry older than the ring
+  names a position that holds other bytes of the stream: every candidate
+  match is compared byte by byte and must lie at most 32 KiB back; a
+  hash hit alone proves nothing.
 - `fast` (level 1): greedy parsing with a table of the two latest
   positions of each 4-byte hash.
 - `chain` (levels 2 to 9): greedy parsing at levels 2 and 3 and lazy
   matching at 4 to 9. A three-byte hash finds nearby triples. The main
   chains normally hash four bytes. A link holds four earlier positions.
   The search reads the next link ahead and stops when that link would
-  repeat the same four candidates. At levels 8 and 9, after 16 positions
+  repeat the same four candidates. A chain ends where it reaches a
+  position more than 32 KiB back. So that no head stays long enough to
+  read as a recent position again, every 24 KiB of parsing the heads
+  older than 32 KiB are moved to just outside the window, and a new
+  position whose head is outside the window gets a link that ends
+  there. At levels 8 and 9, after 16 positions
   a deep search with a known prefix of at least seven bytes may instead
   probe the middle and end of the prefix it needs. It follows the chain
   starting furthest back for the rest of the same budget. The shifted
