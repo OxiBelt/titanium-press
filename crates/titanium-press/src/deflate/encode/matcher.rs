@@ -6,6 +6,15 @@
 //! parse position reaches [`SLIDE_AT`], the buffer and the chain tables
 //! slide down by 32 KiB.
 //!
+//! The hash chains link the positions whose next 4 bytes hash alike.
+//! Lazy levels also keep the latest position of each 3-byte hash, for the
+//! 3-byte matches the chains miss. Levels with a chain depth of at least
+//! [`SWITCH_CHAIN`] switch chains during a search: a longer match must
+//! also match the 4 bytes at every offset `i` within the current best
+//! match, so the search may follow the chain of whichever offset skips
+//! the most candidates (as zlib-ng does at level 9). Every candidate is
+//! still compared byte by byte.
+//!
 //! The parse advances only while at least [`MIN_LOOKAHEAD`] bytes follow
 //! the current position, except when flushing or finishing. Every search
 //! then sees the same bytes and every slide happens at the same position,
@@ -35,14 +44,27 @@ const BUF_PADDED: usize = BUF_SIZE + 8;
 const SLIDE_AT: usize = WSIZE + MAX_DIST;
 const HASH_BITS: u32 = 15;
 const HASH_SIZE: usize = 1 << HASH_BITS;
+/// The bytes a chain hash covers: a position is inserted into the chains
+/// once this many bytes follow it.
+const HASH_BYTES: usize = 4;
+const HASH3_BITS: u32 = 12;
+const HASH3_SIZE: usize = 1 << HASH3_BITS;
+/// The least chain depth of the levels that switch chains (6 to 9).
+const SWITCH_CHAIN: usize = 128;
 /// Lazy parsing drops 3-byte matches farther than this, as zlib does.
 const TOO_FAR: usize = 4096;
+/// Lazy parsing leaves the positions inside matches longer than this out
+/// of the 3-byte table.
+const LONG_MATCH: usize = 128;
 /// The empty chain link.
 const NIL: u16 = 0;
 
 // Positions fit in `u16`, and a slide keeps the full match distance.
 const _: () = assert!(BUF_SIZE <= 1 << 16);
 const _: () = assert!(SLIDE_AT + MIN_LOOKAHEAD == BUF_SIZE);
+// The positions inside a greedy match are inserted when 3 bytes follow
+// the match, which `HASH_BYTES` needs.
+const _: () = assert!(HASH_BYTES == MIN_MATCH + 1);
 
 /// The 2 bytes at `p` in `buf`, little-endian. `p` is taken modulo
 /// [`BUF_SIZE`], which with the padding needs no bounds check.
@@ -59,11 +81,20 @@ fn read_u32(buf: &[u8; BUF_PADDED], p: usize) -> u32 {
     u32::from_le_bytes([buf[p], buf[p + 1], buf[p + 2], buf[p + 3]])
 }
 
-/// The hash of the 3 bytes at `p` in `buf`.
+/// The chain hash of the 4 bytes at `p` in `buf`.
 #[inline(always)]
-fn hash3(buf: &[u8; BUF_PADDED], p: usize) -> usize {
+fn hash4(buf: &[u8; BUF_PADDED], p: usize) -> usize {
+    (read_u32(buf, p).wrapping_mul(0x9E37_79B1) >> (32 - HASH_BITS)) as usize
+}
+
+/// The hash of the 3 bytes at `p` in `buf` and an entry of the 3-byte
+/// table for them: the position in the low 16 bits and their last two
+/// bytes, a tag that rules out most collisions, in the high 16 bits.
+#[inline(always)]
+fn hash3(buf: &[u8; BUF_PADDED], p: usize) -> (usize, u32) {
     let v = read_u32(buf, p) & 0x00ff_ffff;
-    (v.wrapping_mul(0x9E37_79B1) >> (32 - HASH_BITS)) as usize
+    let h = (v.wrapping_mul(0x9E37_79B1) >> (32 - HASH3_BITS)) as usize;
+    (h, (v >> 8) << 16 | p as u32 & 0xffff)
 }
 
 /// The length of the common prefix of `a` and `b` (of equal length),
@@ -97,12 +128,18 @@ pub(super) struct Lz {
     end: usize,
     /// The parse position in `buf`.
     pos: usize,
-    /// The most recent position of each hash value.
+    /// The most recent position of each chain hash.
     head: Box<[u16; HASH_SIZE]>,
-    /// The previous position with the same hash, by position mod 32 KiB.
+    /// The previous position with the same chain hash, by position mod
+    /// 32 KiB.
     prev: Box<[u16; WSIZE]>,
+    /// Lazy levels: the most recent entry (see [`hash3`]) of each 3-byte
+    /// hash.
+    head3: Option<Box<[u32; HASH3_SIZE]>>,
+    /// The entry that the last insertion replaced in `head3`.
+    last3: u32,
     /// The first position not inserted into the chains because fewer
-    /// than 3 bytes followed it at the time, if any.
+    /// than [`HASH_BYTES`] bytes followed it at the time, if any.
     uninserted: Option<usize>,
     /// Lazy parsing: whether the byte before `pos` is still pending.
     match_available: bool,
@@ -114,6 +151,9 @@ pub(super) struct Lz {
     /// Where the current block's input starts in `buf`, unless a slide
     /// dropped it.
     block_start: Option<usize>,
+    /// The search steps so far: candidates and chain offsets examined.
+    #[cfg(test)]
+    work: core::cell::Cell<u64>,
 }
 
 impl core::fmt::Debug for Lz {
@@ -135,12 +175,16 @@ impl Lz {
             pos: 0,
             head: Box::new([NIL; HASH_SIZE]),
             prev: Box::new([NIL; WSIZE]),
+            head3: (config.parser == Parser::Lazy).then(|| Box::new([0; HASH3_SIZE])),
+            last3: 0,
             uninserted: None,
             match_available: false,
             match_len: MIN_MATCH - 1,
             match_dist: 0,
             block: Block::new(),
             block_start: Some(0),
+            #[cfg(test)]
+            work: core::cell::Cell::new(0),
         }
     }
 
@@ -221,22 +265,34 @@ impl Lz {
     }
 
     /// Inserts position `p` into its hash chain and returns the previous
-    /// head of the chain. `p + 3` is at most the input end.
+    /// head of the chain; with `LAZY`, also into the 3-byte table, noting
+    /// the entry it replaces in `last3`. `p + HASH_BYTES` is at most the
+    /// input end.
     #[inline(always)]
-    fn insert(&mut self, p: usize) -> usize {
-        debug_assert!(p + MIN_MATCH <= self.end);
-        let h = hash3(&self.buf, p);
+    fn insert<const LAZY: bool>(&mut self, p: usize) -> usize {
+        debug_assert!(p + HASH_BYTES <= self.end);
+        let h = hash4(&self.buf, p);
         let old = self.head[h];
         self.prev[p & WMASK] = old;
         self.head[h] = p as u16;
+        if LAZY && let Some(head3) = &mut self.head3 {
+            let (h3, entry) = hash3(&self.buf, p);
+            self.last3 = head3[h3];
+            head3[h3] = entry;
+        }
         usize::from(old)
     }
 
-    /// Inserts `p` when 3 bytes follow it, or records it as uninserted.
+    /// Inserts `p` when enough bytes follow it, or records it as
+    /// uninserted.
     #[inline(always)]
     fn try_insert(&mut self, p: usize) {
-        if p + MIN_MATCH <= self.end {
-            self.insert(p);
+        if p + HASH_BYTES <= self.end {
+            if self.config.parser == Parser::Lazy {
+                self.insert::<true>(p);
+            } else {
+                self.insert::<false>(p);
+            }
         } else if self.uninserted.is_none() {
             self.uninserted = Some(p);
         }
@@ -254,6 +310,12 @@ impl Lz {
         };
         self.head.iter_mut().for_each(shift);
         self.prev.iter_mut().for_each(shift);
+        if let Some(head3) = &mut self.head3 {
+            for entry in head3.iter_mut() {
+                let p = (*entry & 0xffff).saturating_sub(WSIZE as u32);
+                *entry = *entry & !0xffff | p;
+            }
+        }
     }
 
     /// Parses while enough lookahead remains, or to the end of the input
@@ -267,7 +329,10 @@ impl Lz {
             }
         }
         match self.config.parser {
-            Parser::Lazy => self.parse_lazy(w, out, flush),
+            Parser::Lazy if self.config.chain >= SWITCH_CHAIN => {
+                self.parse_lazy::<true>(w, out, flush);
+            }
+            Parser::Lazy => self.parse_lazy::<false>(w, out, flush),
             Parser::Greedy | Parser::Stored => self.parse_greedy(w, out, flush),
         }
     }
@@ -278,8 +343,13 @@ impl Lz {
     /// produce a false match. A candidate is only compared in full when
     /// its 2 bytes at the start and the 2 bytes ending at `best_len`
     /// match, which any longer match must (`best_len` is at least 2).
+    ///
+    /// With `SWITCH`, all positions before `pos` are in the chains (lazy
+    /// parsing inserts them all), and the search follows the chain of
+    /// `candidate + off` for the offset `off` whose chain reaches back
+    /// the farthest, which skips candidates that cannot match at `off`.
     #[inline(always)]
-    fn longest_match(
+    fn longest_match<const SWITCH: bool>(
         &self,
         pos: usize,
         mut candidate: usize,
@@ -298,13 +368,37 @@ impl Lz {
         }
         let limit = pos.saturating_sub(MAX_DIST);
         let buf = &*self.buf;
+        let head = &*self.head;
         let prev = &*self.prev;
         let scan = &buf[pos..pos + max_len];
         let scan_start = read_u16(buf, pos);
         let mut scan_end = read_u16(buf, pos + best_len - 1);
         let mut best_dist = 0;
+        // The chain followed holds `candidate + off`.
+        let mut off = 0;
+        if SWITCH && best_len >= HASH_BYTES {
+            // A longer match also matches the 4 bytes at each offset up
+            // to `best_len - 3`. The latest position with those bytes
+            // bounds where it can start; without one, there is none.
+            // Matches starting less than `i` bytes back are not in the
+            // chain of offset `i` yet, and may be missed.
+            #[cfg(test)]
+            self.work.set(self.work.get() + best_len as u64);
+            for i in 1..=best_len - 3 {
+                let p = usize::from(head[hash4(buf, pos + i)]);
+                if p <= limit + i {
+                    return (0, 0);
+                }
+                if p - i < candidate {
+                    candidate = p - i;
+                    off = i;
+                }
+            }
+        }
         loop {
             debug_assert!(candidate < pos && candidate >= limit);
+            #[cfg(test)]
+            self.work.set(self.work.get() + 1);
             if read_u16(buf, candidate + best_len - 1) == scan_end
                 && read_u16(buf, candidate) == scan_start
             {
@@ -316,20 +410,108 @@ impl Lz {
                         break;
                     }
                     scan_end = read_u16(buf, pos + best_len - 1);
+                    if SWITCH && candidate + len < pos {
+                        // The positions of this match are all in the
+                        // chains: switch to the farthest-reaching one.
+                        let Some(next) = self.switch_chain(pos, candidate, len, &mut off) else {
+                            break;
+                        };
+                        chain -= 1;
+                        if len >= config.good {
+                            // A good match is in hand: search less.
+                            chain = chain.min(config.chain >> 3);
+                        }
+                        if chain == 0 {
+                            break;
+                        }
+                        candidate = next;
+                        continue;
+                    }
                 }
             }
-            let next = usize::from(prev[candidate % WSIZE]);
+            let next = usize::from(prev[(candidate + off) % WSIZE]);
             chain -= 1;
-            if next <= limit || next >= candidate || chain == 0 {
+            if next <= limit + off || next >= candidate + off || chain == 0 {
                 break;
             }
-            candidate = next;
+            candidate = next - off;
         }
         if best_dist == 0 {
             (0, 0)
         } else {
             (best_len, best_dist)
         }
+    }
+
+    /// After a match of `len` bytes at `candidate` for `pos`, which ends
+    /// before `pos`, the next candidate that can match longer and the
+    /// chain offset to reach it from, or `None` when no such candidate is
+    /// in the window. For each offset `i` up to `len - 4` the previous
+    /// position of `candidate + i` in its chain bounds the next candidate
+    /// to that position minus `i`; so does the latest position with the
+    /// 4 bytes at `len - 3`, which include the byte a longer match needs.
+    #[inline(always)]
+    fn switch_chain(
+        &self,
+        pos: usize,
+        candidate: usize,
+        len: usize,
+        off: &mut usize,
+    ) -> Option<usize> {
+        let limit = pos.saturating_sub(MAX_DIST);
+        let prev = &*self.prev;
+        let mut next = usize::MAX;
+        #[cfg(test)]
+        self.work.set(self.work.get() + len as u64);
+        // Every candidate on a chain shares the 4-byte hash of its
+        // position, and two 4-byte strings that differ in one byte never
+        // hash alike, so a match from a chain is at least 4 bytes long.
+        debug_assert!(len >= HASH_BYTES);
+        for i in 0..=len - HASH_BYTES {
+            let p = usize::from(prev[(candidate + i) % WSIZE]);
+            if p >= candidate + i {
+                // A stale link: no bound from this offset.
+                continue;
+            }
+            if p <= limit + i {
+                return None;
+            }
+            if p - i < next {
+                next = p - i;
+                *off = i;
+            }
+        }
+        let i = len - 3;
+        let p = usize::from(self.head[hash4(&self.buf, pos + i)]);
+        if p < candidate + i && p > limit + i && p - i < next {
+            next = p - i;
+            *off = i;
+        }
+        (next != usize::MAX).then_some(next)
+    }
+
+    /// A match of at least 3 bytes at `pos`, at most `max_dist` back,
+    /// from `entry` of the 3-byte table: `(length, distance)`, or
+    /// `(0, 0)`. At least 4 bytes follow `pos`.
+    #[inline(always)]
+    fn match3(&self, pos: usize, entry: u32, max_dist: usize) -> (usize, usize) {
+        let max_len = MAX_MATCH.min(self.end - pos);
+        debug_assert!(max_len >= HASH_BYTES);
+        let buf = &*self.buf;
+        let c = (entry & 0xffff) as usize;
+        let dist = pos.wrapping_sub(c);
+        let (_, own) = hash3(buf, pos);
+        // A single branch, rarely taken on data without matches.
+        let far = u32::from(dist.wrapping_sub(1) >= max_dist);
+        if far | (entry ^ own) >> 16 != 0
+            || (read_u32(buf, c) ^ read_u32(buf, pos)) & 0x00ff_ffff != 0
+        {
+            return (0, 0);
+        }
+        (
+            common_prefix(&buf[pos..pos + max_len], &buf[c..c + max_len]),
+            dist,
+        )
     }
 
     /// Levels 1-3: take the longest match at each position.
@@ -345,18 +527,18 @@ impl Lz {
                 break;
             }
             let mut found = (0, 0);
-            if lookahead >= MIN_MATCH {
-                let head = self.insert(pos);
+            if lookahead >= HASH_BYTES {
+                let head = self.insert::<false>(pos);
                 if head != 0 && head < pos && pos - head <= MAX_DIST {
-                    found = self.longest_match(pos, head, MIN_MATCH - 1);
+                    found = self.longest_match::<false>(pos, head, MIN_MATCH - 1);
                 }
             }
             let (len, dist) = found;
             if len >= MIN_MATCH {
                 self.push_match(pos, len, dist, w, out);
-                if len <= insert_limit && lookahead - len >= MIN_MATCH {
+                if len <= insert_limit && lookahead - len >= HASH_BYTES - 1 {
                     for p in pos + 1..pos + len {
-                        self.insert(p);
+                        self.insert::<false>(p);
                     }
                 }
                 self.pos = pos + len;
@@ -372,7 +554,13 @@ impl Lz {
 
     /// Levels 4-9: defer each match by one position and keep it only when
     /// the next position has no longer match (zlib's lazy evaluation).
-    fn parse_lazy(&mut self, w: &mut BitWriter, out: &mut Vec<u8>, flush: bool) {
+    /// `SWITCH` selects chain switching in the search.
+    fn parse_lazy<const SWITCH: bool>(
+        &mut self,
+        w: &mut BitWriter,
+        out: &mut Vec<u8>,
+        flush: bool,
+    ) {
         let max_lazy = self.config.lazy;
         loop {
             if self.pos >= SLIDE_AT {
@@ -387,11 +575,21 @@ impl Lz {
             let prev_dist = self.match_dist;
             self.match_len = MIN_MATCH - 1;
             self.match_dist = 0;
-            if lookahead >= MIN_MATCH {
-                let head = self.insert(pos);
+            if lookahead >= HASH_BYTES {
+                let head = self.insert::<true>(pos);
+                let entry3 = self.last3;
                 if head != 0 && head < pos && prev_len < max_lazy && pos - head <= MAX_DIST {
-                    let (len, dist) = self.longest_match(pos, head, prev_len);
+                    let (len, dist) = self.longest_match::<SWITCH>(pos, head, prev_len);
                     if len >= MIN_MATCH && !(len == MIN_MATCH && dist > TOO_FAR) {
+                        self.match_len = len;
+                        self.match_dist = dist;
+                    }
+                }
+                if prev_len < MIN_MATCH && self.match_len < MIN_MATCH {
+                    // The chains only hold 4-byte hashes: look for a
+                    // nearby 3-byte match.
+                    let (len, dist) = self.match3(pos, entry3, TOO_FAR);
+                    if len >= MIN_MATCH {
                         self.match_len = len;
                         self.match_dist = dist;
                     }
@@ -402,9 +600,17 @@ impl Lz {
                 // positions it covers.
                 self.push_match(pos - 1, prev_len, prev_dist, w, out);
                 let next = pos - 1 + prev_len;
+                // The 3-byte table leaves out the positions inside a
+                // long match: it serves nearby short matches, and
+                // updating it costs more than it gains there.
+                let table3 = prev_len <= LONG_MATCH;
                 for p in pos + 1..next {
-                    if p + MIN_MATCH <= self.end {
-                        self.insert(p);
+                    if p + HASH_BYTES <= self.end {
+                        if table3 {
+                            self.insert::<true>(p);
+                        } else {
+                            self.insert::<false>(p);
+                        }
                     }
                 }
                 self.pos = next;
@@ -433,7 +639,7 @@ impl Lz {
     /// After parsing to the end of the input, records the last positions
     /// that could not be inserted for lack of following bytes.
     fn note_uninserted(&mut self) {
-        let first = self.end.saturating_sub(MIN_MATCH - 1);
+        let first = self.end.saturating_sub(HASH_BYTES - 1);
         if self.uninserted.is_none() && first < self.end {
             self.uninserted = Some(first);
         }
@@ -459,12 +665,108 @@ mod tests {
     }
 
     #[test]
-    fn hash_stays_in_range() {
-        for v in [[0u8; 3], [255; 3], [1, 2, 3]] {
+    fn hashes_stay_in_range() {
+        for v in [[0u8; 4], [255; 4], [1, 2, 3, 4]] {
             let mut buf = Box::new([0; BUF_PADDED]);
-            buf[BUF_SIZE - 1..BUF_SIZE + 2].copy_from_slice(&v);
-            assert!(hash3(&buf, BUF_SIZE - 1) < HASH_SIZE);
-            assert!(hash3(&buf, 0) < HASH_SIZE);
+            buf[BUF_SIZE - 1..BUF_SIZE + 3].copy_from_slice(&v);
+            for p in [0, BUF_SIZE - 1] {
+                assert!(hash4(&buf, p) < HASH_SIZE);
+                let (h, entry) = hash3(&buf, p);
+                assert!(h < HASH3_SIZE);
+                assert_eq!(entry & 0xffff, p as u32 & 0xffff);
+            }
+            let (_, entry) = hash3(&buf, BUF_SIZE - 1);
+            assert_eq!(entry >> 16, u32::from(v[1]) | u32::from(v[2]) << 8);
+        }
+    }
+
+    #[test]
+    fn three_byte_matches_stay_near() {
+        let mut lz = Lz::new(super::super::Level::DEFAULT.config());
+        let pos = 20_000;
+        lz.end = pos + 300;
+        lz.buf[pos..pos + 4].copy_from_slice(b"xyz!");
+        for (dist, bytes, found) in [
+            (3, b"xyz", true),
+            (TOO_FAR, b"xyz", true),
+            (TOO_FAR + 1, b"xyz", false),
+            (100, b"xyw", false),
+            (100, b"wyz", false),
+        ] {
+            let c = pos - dist;
+            lz.buf[c..c + 3].copy_from_slice(bytes);
+            let (_, entry) = hash3(&lz.buf, c);
+            let expected = if found { (3, dist) } else { (0, 0) };
+            assert_eq!(lz.match3(pos, entry, TOO_FAR), expected, "{dist}");
+            lz.buf[c..c + 3].fill(0);
+        }
+        // An entry for the position itself, or one after it, is no match.
+        let (_, entry) = hash3(&lz.buf, pos);
+        assert_eq!(lz.match3(pos, entry, TOO_FAR), (0, 0));
+        assert_eq!(lz.match3(pos, entry + 1, TOO_FAR), (0, 0));
+    }
+
+    /// Inputs that make long hash chains or long series of improving
+    /// matches.
+    fn pathological(len: usize) -> Vec<(&'static str, Vec<u8>)> {
+        let mut state = 0x2545_f491_u32;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let two: Vec<u8> = (0..len).map(|_| b"ab"[(next() & 1) as usize]).collect();
+        let four: Vec<u8> = (0..len).map(|_| b"acgt"[(next() & 3) as usize]).collect();
+        let base: Vec<u8> = (0..300).map(|_| b'a' + (next() % 26) as u8).collect();
+        let mut growing = Vec::new();
+        let mut n = 1;
+        while growing.len() < len {
+            growing.push(b'#');
+            growing.extend_from_slice(&base[..n]);
+            n = n % MAX_MATCH + 1;
+        }
+        growing.truncate(len);
+        let mut counter = Vec::new();
+        let mut i = 0u32;
+        while counter.len() < len {
+            counter.extend_from_slice(format!("{i:08}\n").as_bytes());
+            i += 1;
+        }
+        counter.truncate(len);
+        vec![
+            ("zeros", vec![0; len]),
+            (
+                "period 3",
+                b"abc".iter().copied().cycle().take(len).collect(),
+            ),
+            ("two symbols", two),
+            ("four symbols", four),
+            ("growing prefixes", growing),
+            ("counter", counter),
+        ]
+    }
+
+    /// The search work per input byte stays within the chain depth (far
+    /// within on these inputs) where chains grow long, also with chain
+    /// switching, which adds the offsets it examines; and the output
+    /// decodes.
+    #[test]
+    fn search_work_is_bounded() {
+        for (name, input) in pathological(100_000) {
+            for level in (1..=9).filter_map(super::super::Level::new) {
+                let config = level.config();
+                let mut lz = Lz::new(config);
+                let mut w = BitWriter::new();
+                let mut out = Vec::new();
+                lz.write(&input, &mut w, &mut out);
+                lz.finish(&mut w, &mut out);
+                let per_byte = lz.work.get() / input.len() as u64;
+                assert!(per_byte <= config.chain as u64, "{name} {level:?}");
+                let options = crate::deflate::InflateOptions::default();
+                let decoded = crate::deflate::inflate(&out, &options);
+                assert!(decoded.is_ok_and(|d| d == input), "{name} {level:?}");
+            }
         }
     }
 }

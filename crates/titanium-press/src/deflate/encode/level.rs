@@ -24,7 +24,12 @@
 /// at a match of the nice length. Greedy levels insert the positions
 /// inside a match into the hash chains only up to the insert limit; lazy
 /// levels look for a longer match at the next position only while the
-/// current one is shorter than the lazy limit.
+/// current one is shorter than the lazy limit. The hash chains cover 4
+/// bytes; lazy levels also look for 3-byte matches at most 4096 bytes
+/// back. Levels 6 to 9 switch to the hash chain of another offset within
+/// the best match so far when it skips more candidates, and once they
+/// find a match of the good length that ends before the current
+/// position, they examine at most an eighth of the chain depth more.
 ///
 /// ```
 /// use titanium_press::deflate::Level;

@@ -77,7 +77,35 @@ mod roundtrip {
                     .map(|_| (rng.next().trailing_zeros() as u8).min(40))
                     .collect(),
             ),
+            // Long hash chains of short matches, and long series of
+            // improving matches.
+            (
+                "two symbols",
+                (0..30_000)
+                    .map(|_| b"ab"[(rng.next() & 1) as usize])
+                    .collect(),
+            ),
+            ("growing prefixes", growing(&random(258, &mut rng), 100_000)),
+            (
+                "counter",
+                (0..20_000u32)
+                    .flat_map(|i| format!("{i:08}\n").into_bytes())
+                    .collect(),
+            ),
         ]
+    }
+
+    /// `#` and the first 1, 2, ..., 258 bytes of `base`, repeated.
+    fn growing(base: &[u8], len: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(len + base.len() + 1);
+        let mut n = 1;
+        while out.len() < len {
+            out.push(b'#');
+            out.extend_from_slice(&base[..n]);
+            n = n % base.len() + 1;
+        }
+        out.truncate(len);
+        out
     }
 
     fn chunked(input: &[u8], level: Level, sizes: &[usize]) -> Vec<u8> {

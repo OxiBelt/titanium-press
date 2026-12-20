@@ -25,7 +25,7 @@ use writer::BitWriter;
 /// compressed bytes completed so far. The output depends only on the
 /// input and the level, never on how the input is split between calls,
 /// unless [`Deflater::flush`] is called. [`Deflater::finish`] ends the
-/// stream with the final block. Memory use is bounded (about 256 KiB)
+/// stream with the final block. Memory use is bounded (about 280 KiB)
 /// whatever the input size.
 ///
 /// ```

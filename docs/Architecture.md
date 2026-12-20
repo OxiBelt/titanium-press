@@ -117,10 +117,14 @@ the one-shot functions decode the body into one vector.
 `titanium_press::deflate::Deflater` (streaming) and `deflate::deflate`
 (one shot) compress at a `Level` from 0 to 9, in `deflate/encode/`:
 
-- `matcher`: a 64 KiB sliding window with 3-byte hash chains (zlib's
+- `matcher`: a 64 KiB sliding window with 4-byte hash chains (zlib's
   level table: greedy parsing at levels 1 to 3, lazy matching at 4 to
-  9). Every candidate match is compared byte by byte; a hash hit alone
-  proves nothing.
+  9). Lazy levels also keep the latest position of each 3-byte hash for
+  nearby 3-byte matches. Levels 6 to 9 switch chains during a search, as
+  zlib-ng does at level 9: a longer match must also match the 4 bytes at
+  each offset within the best match so far, so the search follows the
+  chain of the offset that skips the most candidates. Every candidate
+  match is compared byte by byte; a hash hit alone proves nothing.
 - `block`: blocks of at most 16384 symbols, each written as the
   smallest of a stored, fixed or dynamic block by exact bit count.
 - `huffman`: length-limited canonical codes (15 bits, 7 for the
