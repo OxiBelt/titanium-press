@@ -23,14 +23,20 @@ returns without panicking.
 | `zlib_decode` | deflate | as `inflate`, with an optional preset dictionary, then a zlib stream | the same agreement between `zlib::decompress` (or `decompress_with_dictionary`) and `zlib::Decoder`; decoded data round-trips through `zlib::Encoder` with the same dictionary, which matches `zlib::compress` without one |
 | `gzip_decode` | deflate | as `inflate`, with `GzipOptions` (multi-member, field limits), then a gzip stream | the same agreement between `gzip::decompress_with` (and `gzip::decompress` for the default options) and `gzip::Decoder`; header fields stay within their limits; decoded data round-trips through `gzip::Encoder` with the first member's header fields, which read back unchanged |
 | `deflate_roundtrip` | deflate | a container (raw, zlib, gzip), a level, a repeat count, piece sizes and sync flush points, a zlib dictionary or gzip header fields, then data | the output decodes back to the data, one-shot and streaming; after each `flush` the output so far decodes to all the data so far; without flushes the output equals one write of the whole data and the one-shot function; gzip header fields read back unchanged and a name or comment with a zero byte is refused at that byte |
+| `inflate_accel` | deflate | a container (raw, zlib, gzip), decoder options, a mode, a level, a zlib dictionary, input and output split sizes, per-call policy choices, corruptions and a truncation length, then a stream or data to compress into one | under every `accel::Policy` (portable, all kinds, no SIMD, no dedicated instructions) the one-shot functions give the portable code's output or error, and a streaming decoder fed fuzzed input pieces and exact-size output buffers gives the portable code's progress or error on every call and its output, also with the policy changed on every call; nothing is written past the output limit |
+| `deflate_accel` | deflate | a container (raw, zlib, gzip), a level, a repeat count, piece sizes and sync flush points, per-step policy choices and a zlib dictionary, then data | under every `accel::Policy`, and with the policy changed on every write and flush, the encoder gives exactly the portable code's output, as do the one-shot functions; the output decodes back to the data |
 
 `src/lib.rs` holds the shared helpers: `input::Input` reads a fuzz input as
 a program (every read succeeds, so any input is valid), and `split` cuts
 bytes into fuzzed pieces, for decoders that must give the same result
 however their input is split. `src/stream.rs` serves the DEFLATE family:
-decoder options read from the input and a driver that runs a streaming
-decoder over fuzzed input pieces and output slices, checks the streaming
-contract on every call and reports the result a one-shot decoder gives.
+the encoders of the three containers behind one type, decoder options read
+from the input and a driver that runs a streaming decoder over fuzzed input
+pieces and output slices, checks the streaming contract on every call and
+reports the result a one-shot decoder gives. `src/policies.rs` serves the
+`_accel` targets: the backend policies they compare (`accel::set_policy`
+is process-wide; libFuzzer runs one input at a time, and each harness
+restores the policy it found).
 
 The DEFLATE-family harnesses bound their work so that every run stays
 fast: they decode streams of at most 64 KiB with an output limit of at

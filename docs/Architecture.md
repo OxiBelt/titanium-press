@@ -201,6 +201,12 @@ the kernels gained nothing. The steps return exactly the portable steps'
 results, so the compressed output is the same on every processor and
 under every policy.
 
+The fuzz targets `inflate_accel` and `deflate_accel` compare the
+backends that `accel::Policy` selects (portable, all kinds, no SIMD, no
+dedicated instructions, and a policy per call) through the public API;
+kernels that no policy selects on the fuzzing machine are covered by the
+unit tests.
+
 ### Unsafe code
 
 The kernels need `core::arch` intrinsics, and calling a

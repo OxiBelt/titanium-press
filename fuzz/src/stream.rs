@@ -1,9 +1,11 @@
-//! Shared pieces of the DEFLATE, zlib and gzip harnesses: decoder options
-//! read from the fuzz input, and a driver that runs a streaming decoder
-//! over input and output split into fuzzed pieces.
+//! Shared pieces of the DEFLATE, zlib and gzip harnesses: the encoders of
+//! the three containers behind one type, decoder options read from the
+//! fuzz input, and a driver that runs a streaming decoder over input and
+//! output split into fuzzed pieces.
 
 use titanium_press::deflate::{
-    DecodeError, HistoryPolicy, InflateOptions, Inflater, Level, Progress, Status, WindowTransfer,
+    DecodeError, Deflater, HistoryPolicy, InflateOptions, Inflater, Level, Progress, Status,
+    WindowTransfer,
 };
 use titanium_press::{gzip, zlib};
 
@@ -65,6 +67,48 @@ impl Decode for gzip::Decoder {
     }
     fn is_done(&self) -> bool {
         gzip::Decoder::is_done(self)
+    }
+}
+
+/// An encoder of one of the three containers.
+#[derive(Clone)]
+pub(crate) enum Encoder {
+    Raw(Deflater),
+    Zlib(zlib::Encoder),
+    Gzip(gzip::Encoder),
+}
+
+impl Encoder {
+    pub(crate) fn write(&mut self, input: &[u8], output: &mut Vec<u8>) {
+        match self {
+            Self::Raw(e) => e.write(input, output),
+            Self::Zlib(e) => e.write(input, output),
+            Self::Gzip(e) => e.write(input, output),
+        }
+    }
+
+    pub(crate) fn flush(&mut self, output: &mut Vec<u8>) {
+        match self {
+            Self::Raw(e) => e.flush(output),
+            Self::Zlib(e) => e.flush(output),
+            Self::Gzip(e) => e.flush(output),
+        }
+    }
+
+    pub(crate) fn finish(self, output: &mut Vec<u8>) {
+        match self {
+            Self::Raw(e) => e.finish(output),
+            Self::Zlib(e) => e.finish(output),
+            Self::Gzip(e) => e.finish(output),
+        }
+    }
+
+    pub(crate) fn total_in(&self) -> u64 {
+        match self {
+            Self::Raw(e) => e.total_in(),
+            Self::Zlib(e) => e.total_in(),
+            Self::Gzip(e) => e.total_in(),
+        }
     }
 }
 

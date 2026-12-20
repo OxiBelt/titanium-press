@@ -7,52 +7,10 @@ use titanium_press::{gzip, zlib};
 
 use crate::input::Input;
 use crate::split;
-use crate::stream::{Decode, decode_split, level};
+use crate::stream::{Decode, Encoder, decode_split, level};
 
 /// The most bytes of data a run compresses.
 const MAX_DATA: usize = 1 << 16;
-
-/// An encoder of one of the three containers.
-#[derive(Clone)]
-enum Encoder {
-    Raw(Deflater),
-    Zlib(zlib::Encoder),
-    Gzip(gzip::Encoder),
-}
-
-impl Encoder {
-    fn write(&mut self, input: &[u8], output: &mut Vec<u8>) {
-        match self {
-            Self::Raw(e) => e.write(input, output),
-            Self::Zlib(e) => e.write(input, output),
-            Self::Gzip(e) => e.write(input, output),
-        }
-    }
-
-    fn flush(&mut self, output: &mut Vec<u8>) {
-        match self {
-            Self::Raw(e) => e.flush(output),
-            Self::Zlib(e) => e.flush(output),
-            Self::Gzip(e) => e.flush(output),
-        }
-    }
-
-    fn finish(self, output: &mut Vec<u8>) {
-        match self {
-            Self::Raw(e) => e.finish(output),
-            Self::Zlib(e) => e.finish(output),
-            Self::Gzip(e) => e.finish(output),
-        }
-    }
-
-    fn total_in(&self) -> u64 {
-        match self {
-            Self::Raw(e) => e.total_in(),
-            Self::Zlib(e) => e.total_in(),
-            Self::Gzip(e) => e.total_in(),
-        }
-    }
-}
 
 /// What a run encodes with.
 struct Config<'a> {

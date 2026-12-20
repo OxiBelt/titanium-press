@@ -11,23 +11,29 @@
 //! allocation beyond the fuzzer's memory limit) or a timeout is a finding.
 //! The harnesses check properties of what the library returns, not only
 //! that it returns: round trips through the encoders and decoders, results
-//! that do not depend on how the input was split, and the output limits of
-//! the decoders.
+//! that do not depend on how the input was split, the output limits of
+//! the decoders, and accelerated backends that give exactly the portable
+//! code's results.
 
 pub mod input;
 pub mod seeds;
 
+mod deflate_accel;
 mod deflate_roundtrip;
 mod format_detect;
 mod gzip_decode;
 mod inflate;
+mod inflate_accel;
+mod policies;
 mod stream;
 mod zlib_decode;
 
+pub use deflate_accel::deflate_accel;
 pub use deflate_roundtrip::deflate_roundtrip;
 pub use format_detect::format_detect;
 pub use gzip_decode::gzip_decode;
 pub use inflate::inflate;
+pub use inflate_accel::inflate_accel;
 pub use zlib_decode::zlib_decode;
 
 /// The pieces `data` is split into: the next byte of `sizes` gives the

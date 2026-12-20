@@ -69,3 +69,17 @@ path = "fuzz_targets/deflate_roundtrip.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "inflate_accel"
+path = "fuzz_targets/inflate_accel.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deflate_accel"
+path = "fuzz_targets/deflate_accel.rs"
+test = false
+doc = false
+bench = false

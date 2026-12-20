@@ -6,6 +6,9 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- Fuzzing: the `inflate_accel` and `deflate_accel` targets check that
+  every acceleration policy, including a policy that changes mid-stream,
+  decodes and compresses exactly like the portable code.
 - `titanium-press`: the DEFLATE encoder's match search at levels 4 to 9
   uses SIMD kernels (AVX2 and AVX-512BW on x86-64, Advanced SIMD on
   aarch64) with byte-identical output (`accel` family `Match`).

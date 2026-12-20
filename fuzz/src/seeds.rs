@@ -24,6 +24,8 @@ pub const TARGETS: &[Target] = &[
         crate::deflate_roundtrip,
         deflate_roundtrip,
     ),
+    ("inflate_accel", crate::inflate_accel, inflate_accel),
+    ("deflate_accel", crate::deflate_accel, deflate_accel),
 ];
 
 fn format_detect() -> Vec<Vec<u8>> {
@@ -209,6 +211,92 @@ fn deflate_roundtrip() -> Vec<Vec<u8>> {
                 _ => {}
             }
             seed.extend_from_slice(&sample(1000 * i));
+            seeds.push(seed);
+        }
+    }
+    seeds
+}
+
+/// Appends 16-bit sizes as the 8-bit length-prefixed field of big-endian
+/// sizes that `inflate_accel` reads.
+fn put_sizes(out: &mut Vec<u8>, sizes: &[u16]) {
+    let bytes: Vec<u8> = sizes.iter().flat_map(|s| s.to_be_bytes()).collect();
+    put_short_field(out, &bytes);
+}
+
+fn inflate_accel() -> Vec<Vec<u8>> {
+    let dictionary = sample(600);
+    let in_sizes: [&[u16]; 4] = [&[], &[1, 7, 300], &[16, 4096], &[2000]];
+    let out_sizes: [&[u16]; 4] = [&[], &[0, 2, 257], &[2999, 31], &[63]];
+    let mut seeds = Vec::new();
+    for (i, (level, data)) in payloads().into_iter().enumerate() {
+        for container in 0..3u8 {
+            let k = i + usize::from(container);
+            // Streams compressed here (mode 0) and data the harness
+            // compresses (mode 1), corrupts (2) or truncates (4).
+            for mode in [0u8, 1, 3, 5] {
+                let mut seed = vec![container];
+                seed.extend_from_slice(&options(k));
+                seed.extend_from_slice(&[mode, level.get()]);
+                let dict = container == 1 && k % 2 == 1;
+                if container == 1 {
+                    seed.push(u8::from(dict));
+                    if dict {
+                        put_short_field(&mut seed, &dictionary[..255]);
+                    }
+                }
+                put_sizes(&mut seed, in_sizes[k % 4]);
+                put_sizes(&mut seed, out_sizes[(k + usize::from(mode)) % 4]);
+                seed.extend_from_slice(&(0x9e37_79b9_7f4a_7c15_u64 << k).to_be_bytes());
+                // Two corruptions, then the truncation length.
+                seed.extend_from_slice(&[2, 0, 40, 0x10, 0x01, 0x00, 0x81]);
+                seed.extend_from_slice(&[0x02, 0x00]);
+                if mode == 0 {
+                    let stream = match container {
+                        0 => deflate::deflate(&data, level),
+                        1 if dict => {
+                            let mut encoder =
+                                zlib::Encoder::with_dictionary(level, &dictionary[..255]);
+                            let mut stream = Vec::new();
+                            encoder.write(&data, &mut stream);
+                            encoder.finish(&mut stream);
+                            stream
+                        }
+                        1 => zlib::compress(&data, level),
+                        _ => gzip::compress(&data, level),
+                    };
+                    seed.extend_from_slice(&stream);
+                } else {
+                    // Fewer bytes: the harness expands copies.
+                    seed.extend_from_slice(&data[..data.len().min(4000)]);
+                    seed.extend_from_slice(&[0xc3, 40, b'x', 0xff, 200]);
+                }
+                seeds.push(seed);
+            }
+        }
+    }
+    seeds
+}
+
+fn deflate_accel() -> Vec<Vec<u8>> {
+    let mut seeds = Vec::new();
+    for container in 0u8..3 {
+        for level in 0u8..10 {
+            let i = usize::from(level);
+            let mut seed = vec![container, level, level % 4];
+            put_short_field(
+                &mut seed,
+                [[].as_slice(), &[1, 50, 0], &[255, 7], &[3]][i % 4],
+            );
+            put_short_field(&mut seed, [[].as_slice(), &[0b101], &[], &[0xff]][i % 4]);
+            seed.extend_from_slice(&(0x9e37_79b9_7f4a_7c15_u64 << i).to_be_bytes());
+            if container == 1 {
+                seed.push(level % 2);
+                if level % 2 == 1 {
+                    put_short_field(&mut seed, &sample(2000)[1500..1700]);
+                }
+            }
+            seed.extend_from_slice(&sample(500 + 1500 * (i % 5)));
             seeds.push(seed);
         }
     }

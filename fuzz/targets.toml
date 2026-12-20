@@ -46,3 +46,24 @@ sources = [
   "crates/titanium-press/src/gzip/**",
   "crates/titanium-press/src/checksum/**",
 ]
+
+# The accelerated backends (crate::accel) against the portable code. Their
+# sources are the backend selection and the families' code: the decoder
+# loop and its kernels, the match search and its kernels, and the checksums
+# the containers use.
+[targets.inflate_accel]
+topic = "deflate"
+sources = [
+  "crates/titanium-press/src/accel.rs",
+  "crates/titanium-press/src/deflate/fast.rs",
+  "crates/titanium-press/src/deflate/fast/**",
+  "crates/titanium-press/src/checksum/**",
+]
+
+[targets.deflate_accel]
+topic = "deflate"
+sources = [
+  "crates/titanium-press/src/accel.rs",
+  "crates/titanium-press/src/deflate/encode/**",
+  "crates/titanium-press/src/checksum/**",
+]
