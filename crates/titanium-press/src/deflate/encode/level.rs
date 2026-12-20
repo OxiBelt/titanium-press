@@ -3,36 +3,29 @@
 /// A DEFLATE compression level, from 0 to 9.
 ///
 /// Higher levels search harder for matches: they compress better and run
-/// slower. The settings of levels 2 to 9 follow zlib's, so they compress
-/// about as well as the same zlib level.
+/// slower.
 ///
-/// | Level | Parsing | Chain depth | Lazy / insert limit | Good | Nice |
-/// |-------|---------|-------------|---------------------|------|------|
-/// | 0     | stored blocks only, no compression | - | - | - | - |
-/// | 1     | greedy, with a table of two candidates per hash | 2 | - | - | 32 |
-/// | 2     | greedy  | 8           | 5                   | 4    | 16   |
-/// | 3     | greedy  | 32          | 6                   | 4    | 32   |
-/// | 4     | lazy    | 16          | 4                   | 4    | 16   |
-/// | 5     | lazy    | 32          | 16                  | 8    | 32   |
-/// | 6     | lazy    | 128         | 16                  | 8    | 128  |
-/// | 7     | lazy    | 256         | 32                  | 8    | 128  |
-/// | 8     | lazy    | 1024        | 128                 | 32   | 258  |
-/// | 9     | lazy    | 4096        | 258                 | 32   | 258  |
+/// | Level | Parsing | Candidates | Nice |
+/// |-------|---------|------------|------|
+/// | 0     | stored blocks only, no compression | - | - |
+/// | 1     | greedy  | 2          | 32   |
+/// | 2     | greedy  | 8          | 16   |
+/// | 3     | greedy  | 16         | 32   |
+/// | 4     | lazy    | 8          | 24   |
+/// | 5     | lazy    | 16         | 48   |
+/// | 6     | lazy    | 40         | 258  |
+/// | 7     | lazy    | 96         | 258  |
+/// | 8     | lazy    | 256        | 258  |
+/// | 9     | lazy    | 512        | 258  |
 ///
-/// Level 1 keeps the two latest positions of each 4-byte hash, takes
-/// matches of 4 bytes or more and stops searching at 32 bytes. At the
-/// other levels,
-/// the chain depth bounds the candidates examined per position (a quarter
-/// of it once a match of the good length is in hand), and the search stops
-/// at a match of the nice length. Greedy levels insert the positions
-/// inside a match into the hash chains only up to the insert limit; lazy
-/// levels look for a longer match at the next position only while the
-/// current one is shorter than the lazy limit. The hash chains cover 4
-/// bytes; lazy levels also look for 3-byte matches at most 4096 bytes
-/// back. Levels 6 to 9 switch to the hash chain of another offset within
-/// the best match so far when it skips more candidates, and once they
-/// find a match of the good length that ends before the current
-/// position, they examine at most an eighth of the chain depth more.
+/// A search examines at most that many candidates and stops at a match
+/// of the nice length. Level 1 keeps the two latest positions of each
+/// 4-byte hash and takes matches of 4 bytes or more. The other levels
+/// follow hash chains of 4 bytes and also find 3-byte matches at most
+/// 8192 bytes back. Greedy levels take the longest match found at a
+/// position. Lazy levels then search at the next position as well, among
+/// half as many candidates, and take the match there instead when it is
+/// longer, or as long and much nearer.
 ///
 /// ```
 /// use titanium_press::deflate::Level;
@@ -83,55 +76,47 @@ impl Default for Level {
 
 /// How a level parses its input into literals and matches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Parser {
+pub(super) enum Strategy {
     /// Stored blocks only.
     Stored,
     /// The level 1 parser, with its own settings.
     Fast,
     /// Take the longest match found at each position.
     Greedy,
-    /// Defer a match by one position when the next one is longer.
+    /// Defer a match by one position when the next one is better.
     Lazy,
 }
 
 /// The match finder settings of a level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Config {
-    pub(super) parser: Parser,
-    /// Divide the chain depth by four once a match this long is found.
-    pub(super) good: usize,
-    /// Lazy parsing: do not look for a better match once the current one
-    /// is this long. Greedy parsing: insert the positions inside a match
-    /// into the hash chains only when it is at most this long.
-    pub(super) lazy: usize,
+    pub(super) strategy: Strategy,
+    /// The most candidates examined per search.
+    pub(super) depth: u32,
     /// Stop searching at a match this long.
     pub(super) nice: usize,
-    /// The most candidates examined per search.
-    pub(super) chain: usize,
 }
 
-const fn config(parser: Parser, good: usize, lazy: usize, nice: usize, chain: usize) -> Config {
+const fn config(strategy: Strategy, depth: u32, nice: usize) -> Config {
     Config {
-        parser,
-        good,
-        lazy,
+        strategy,
+        depth,
         nice,
-        chain,
     }
 }
 
-/// The settings of levels 0 to 9: zlib's configuration table.
+/// The settings of levels 0 to 9.
 const CONFIGS: [Config; 10] = [
-    config(Parser::Stored, 0, 0, 0, 0),
-    config(Parser::Fast, 0, 0, 0, 0),
-    config(Parser::Greedy, 4, 5, 16, 8),
-    config(Parser::Greedy, 4, 6, 32, 32),
-    config(Parser::Lazy, 4, 4, 16, 16),
-    config(Parser::Lazy, 8, 16, 32, 32),
-    config(Parser::Lazy, 8, 16, 128, 128),
-    config(Parser::Lazy, 8, 32, 128, 256),
-    config(Parser::Lazy, 32, 128, 258, 1024),
-    config(Parser::Lazy, 32, 258, 258, 4096),
+    config(Strategy::Stored, 0, 0),
+    config(Strategy::Fast, 0, 0),
+    config(Strategy::Greedy, 8, 16),
+    config(Strategy::Greedy, 16, 32),
+    config(Strategy::Lazy, 8, 24),
+    config(Strategy::Lazy, 16, 48),
+    config(Strategy::Lazy, 40, 258),
+    config(Strategy::Lazy, 96, 258),
+    config(Strategy::Lazy, 256, 258),
+    config(Strategy::Lazy, 512, 258),
 ];
 
 #[cfg(test)]
@@ -156,23 +141,25 @@ mod tests {
 
     #[test]
     fn configs() {
-        assert_eq!(Level::NONE.config().parser, Parser::Stored);
-        assert_eq!(Level::FASTEST.config().parser, Parser::Fast);
+        let strategy = |n| Level::new(n).map(|level| level.config().strategy);
+        assert_eq!(strategy(0), Some(Strategy::Stored));
+        assert_eq!(strategy(1), Some(Strategy::Fast));
         for n in 2..=3 {
-            let level = Level::new(n).map(Level::config);
-            assert_eq!(level.map(|c| c.parser), Some(Parser::Greedy));
+            assert_eq!(strategy(n), Some(Strategy::Greedy));
         }
         for n in 4..=9 {
-            let level = Level::new(n).map(Level::config);
-            assert_eq!(level.map(|c| c.parser), Some(Parser::Lazy));
+            assert_eq!(strategy(n), Some(Strategy::Lazy));
         }
-        for pair in CONFIGS[4..].windows(2) {
-            assert!(pair[0].chain <= pair[1].chain);
-            assert!(pair[0].nice <= pair[1].nice);
+        // A level searches at least as hard as the one below it, except
+        // that the first lazy level makes up for its second search.
+        for (n, pair) in CONFIGS[2..].windows(2).enumerate() {
+            assert!(pair[0].depth <= pair[1].depth || n == 1);
+            assert!(pair[0].nice <= pair[1].nice || n == 1);
         }
         for c in &CONFIGS[2..] {
             assert!((3..=258).contains(&c.nice));
-            assert!(c.chain >= 1);
+            // A search follows whole links, of four candidates each.
+            assert!(c.depth >= 4 && c.depth % 4 == 0);
         }
     }
 }

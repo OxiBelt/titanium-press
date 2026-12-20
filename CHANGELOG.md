@@ -9,14 +9,19 @@ published crate of the workspace (docs/Maintenance.md#releases).
 - Fuzzing: the `inflate_accel` and `deflate_accel` targets check that
   every acceleration policy, including a policy that changes mid-stream,
   decodes and compresses exactly like the portable code.
+- `titanium-press`: DEFLATE levels 2 to 9 use a new match search: hash
+  chains in the ring window of level 1, whose links hold four positions
+  each, with level settings of their own instead of zlib's. Most levels
+  compress faster at about the earlier size, levels 2 and 3 compress
+  much smaller instead, and the streams differ from earlier ones but
+  decode the same. The SIMD kernels of the earlier match search and the
+  `accel` family `Match` are gone: the new search has no step that they
+  speed up. An encoder uses about 640 KiB (320 KiB at level 1), and a
+  preset dictionary counts up to its last 32768 bytes.
 - `titanium-press`: DEFLATE level 1 uses a new parser: a ring window
   whose positions never move and a table of the two latest positions of
   each 4-byte hash. It compresses faster and smaller than before; its
-  streams differ from earlier ones but decode the same. A level 1
-  encoder uses about 320 KiB.
-- `titanium-press`: the DEFLATE encoder's match search at levels 4 to 9
-  uses SIMD kernels (AVX2 and AVX-512BW on x86-64, Advanced SIMD on
-  aarch64) with byte-identical output (`accel` family `Match`).
+  streams differ from earlier ones but decode the same.
 - `titanium-press`: DEFLATE decoding on x86-64 uses kernels of its main
   loop built for BMI1/BMI2, with SSSE3 match copies when available
   (`accel` family `Inflate`).

@@ -1,12 +1,12 @@
-//! Block assembly: the symbols of a block, their frequencies, the exact
-//! size of each block type and the emission of the cheapest one (RFC 1951
-//! section 3.2).
+//! Block assembly: the matches of a block, its symbol frequencies, the
+//! exact size of each block type and the emission of the cheapest one
+//! (RFC 1951 section 3.2).
 //!
 //! A block keeps its matches as [`Seq`] entries that count the literals
-//! before them, and its literals as bytes, unless they stay in the input
-//! of the parser. The frequencies are counted when the block is emitted,
-//! and the symbols are written from packed code tables ([`Packed`])
-//! through a [`Sink`].
+//! before them; the literals stay in the input, in the window. The
+//! parsers count the literals, the rest is counted when the block is
+//! emitted, and the symbols are written from packed code tables
+//! ([`Packed`]) through a [`Sink`].
 
 use super::codes::{
     DIST_CODES, DIST_EXTRA, END_OF_BLOCK, FIXED, FIXED_DIST_LENS, FIXED_LITLEN_LENS, LENGTH_EXTRA,
@@ -15,9 +15,6 @@ use super::codes::{
 use super::huffman::{build_lengths, canonical_codes};
 use super::ring::{Ring, View};
 use super::writer::{BitWriter, Sink};
-
-/// The most symbols a block holds before it is emitted.
-pub(super) const BLOCK_SYMBOLS: usize = 16384;
 
 /// The most bytes of one stored block.
 pub(super) const MAX_STORED: usize = 65535;
@@ -50,17 +47,11 @@ struct Seq {
     dist_symbol: u8,
 }
 
-/// The symbols of the current block: its matches with the number of
-/// literals before each, and its literals. A parser either gives every
-/// literal ([`Block::literal`], [`Block::matched`], [`Block::emit`]) or
-/// leaves the literals in its input and counts them
-/// ([`Block::count_literal`], [`Block::seq`], [`Block::emit_input`]).
+/// The current block: its matches with the number of literals before
+/// each, and the counts of its literals, which stay in the input.
 #[derive(Clone)]
 pub(super) struct Block {
-    literals: Vec<u8>,
     seqs: Vec<Seq>,
-    /// The number of literals after the last match.
-    run: u32,
     /// The occurrences of each literal counted so far.
     literal_freq: [u32; 256],
 }
@@ -68,7 +59,6 @@ pub(super) struct Block {
 impl core::fmt::Debug for Block {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Block")
-            .field("literals", &self.literals.len())
             .field("matches", &self.seqs.len())
             .finish_non_exhaustive()
     }
@@ -105,78 +95,19 @@ impl Freqs {
     }
 }
 
-/// Adds the number of occurrences of each byte of `literals` to `freq`.
-fn count_literals(literals: &[u8], freq: &mut [u32; 256]) {
-    if literals.len() < 2048 {
-        for &byte in literals {
-            freq[usize::from(byte)] += 1;
-        }
-        return;
-    }
-    // Four tables, so that equal neighbouring bytes do not wait for each
-    // other's count.
-    let mut counts = [[0u32; 256]; 4];
-    let (quads, rest) = literals.as_chunks::<4>();
-    for quad in quads {
-        for (table, &byte) in counts.iter_mut().zip(quad) {
-            table[usize::from(byte)] += 1;
-        }
-    }
-    for &byte in rest {
-        counts[0][usize::from(byte)] += 1;
-    }
-    for (i, total) in freq.iter_mut().enumerate() {
-        *total += counts.iter().map(|table| table[i]).sum::<u32>();
-    }
-}
-
 impl Block {
-    /// A block that keeps its literals.
-    pub(super) fn new() -> Self {
-        Self {
-            literals: Vec::with_capacity(BLOCK_SYMBOLS + LITERAL_PADDING),
-            seqs: Vec::with_capacity(BLOCK_SYMBOLS),
-            run: 0,
-            literal_freq: [0; 256],
-        }
-    }
-
-    /// A block of up to `matches` matches whose literals stay in the
-    /// input.
+    /// A block of up to `matches` matches.
     pub(super) fn with_matches(matches: usize) -> Self {
         Self {
-            literals: Vec::new(),
             seqs: Vec::with_capacity(matches),
-            run: 0,
             literal_freq: [0; 256],
         }
-    }
-
-    pub(super) fn is_empty(&self) -> bool {
-        self.literals.is_empty() && self.seqs.is_empty()
-    }
-
-    pub(super) fn is_full(&self) -> bool {
-        self.literals.len() + self.seqs.len() >= BLOCK_SYMBOLS
     }
 
     /// The number of matches.
     #[inline(always)]
     pub(super) fn seq_count(&self) -> usize {
         self.seqs.len()
-    }
-
-    #[inline(always)]
-    pub(super) fn literal(&mut self, byte: u8) {
-        self.literals.push(byte);
-        self.run += 1;
-    }
-
-    /// Records a match of `length` (3 to 258) at `distance` (1 to 32768).
-    #[inline(always)]
-    pub(super) fn matched(&mut self, length: usize, distance: usize) {
-        self.seq(self.run as usize, length, distance);
-        self.run = 0;
     }
 
     /// The counts of [`Block::count_literal`].
@@ -206,37 +137,10 @@ impl Block {
     }
 
     /// Emits the block as the smallest of a stored, fixed or dynamic block
-    /// (by exact bit count), then clears it. `raw` holds the input bytes
-    /// the block covers when they are still available; without them a
-    /// stored block is not considered. `last` sets BFINAL.
+    /// (by exact bit count), then clears it. The block covers the `len`
+    /// bytes of input from the stream offset `start` in `ring`, and
+    /// every literal among them is counted. `last` sets BFINAL.
     pub(super) fn emit(
-        &mut self,
-        w: &mut BitWriter,
-        out: &mut Vec<u8>,
-        raw: Option<&[u8]>,
-        last: bool,
-    ) {
-        count_literals(&self.literals, &mut self.literal_freq);
-        let count = self.literals.len();
-        self.literals.extend_from_slice(&[0; LITERAL_PADDING]);
-        let literals = core::mem::take(&mut self.literals);
-        self.emit_with(
-            &literals[..],
-            count,
-            raw.map(|raw| (raw, &[][..])),
-            w,
-            out,
-            last,
-        );
-        self.literals = literals;
-        self.literals.clear();
-        self.run = 0;
-    }
-
-    /// [`Block::emit`] for a block of [`Block::count_literal`] and
-    /// [`Block::seq`], which covers the `len` bytes of input from the
-    /// stream offset `start` in `ring`, with every literal counted.
-    pub(super) fn emit_input(
         &mut self,
         w: &mut BitWriter,
         out: &mut Vec<u8>,
@@ -245,8 +149,29 @@ impl Block {
         len: usize,
         last: bool,
     ) {
-        let literals = (ring.view(), start);
-        self.emit_with(literals, len, Some(ring.pieces(start, len)), w, out, last);
+        let freqs = self.count();
+        let extra = freqs.extra_bits();
+        let fixed_bits =
+            freqs.code_bits(&FIXED_LITLEN_LENS[..LITLEN_CODES], &FIXED_DIST_LENS) + extra;
+        let dynamic = Dynamic::new(&freqs);
+        let dynamic_bits =
+            freqs.code_bits(&dynamic.litlen_lens[..LITLEN_CODES], &dynamic.dist_lens) + extra;
+        let coded_bits = fixed_bits.min(dynamic.header_bits + dynamic_bits);
+        let view = ring.view();
+        if stored_bits(len, w.bit_offset()) <= 3 + coded_bits {
+            let (a, b) = ring.pieces(start, len);
+            write_stored_pieces(w, out, a, b, last);
+        } else if fixed_bits == coded_bits {
+            w.put(out, u64::from(last) | 1 << 1, 3);
+            write_symbols(&self.seqs, view, start, len, w, out, &FIXED, fixed_bits);
+        } else {
+            w.put(out, u64::from(last) | 2 << 1, 3);
+            dynamic.write_header(w, out);
+            let codes = Packed::new(&dynamic.litlen_lens, &dynamic.dist_lens);
+            write_symbols(&self.seqs, view, start, len, w, out, &codes, dynamic_bits);
+        }
+        self.seqs.clear();
+        self.literal_freq = [0; 256];
     }
 
     /// Counts the symbols of the block, with its end of block, and notes
@@ -270,99 +195,20 @@ impl Block {
         }
         freqs
     }
-
-    /// Emits the block, whose literals `literals` gives: `count` of them,
-    /// or for the literals of the input ([`Literals::INPUT`]) `count`
-    /// bytes of input. `raw` is the input of the block, in two pieces,
-    /// when it is still available.
-    fn emit_with<L: Literals>(
-        &mut self,
-        literals: L,
-        count: usize,
-        raw: Option<(&[u8], &[u8])>,
-        w: &mut BitWriter,
-        out: &mut Vec<u8>,
-        last: bool,
-    ) {
-        let freqs = self.count();
-        let extra = freqs.extra_bits();
-        let fixed_bits =
-            freqs.code_bits(&FIXED_LITLEN_LENS[..LITLEN_CODES], &FIXED_DIST_LENS) + extra;
-        let dynamic = Dynamic::new(&freqs);
-        let dynamic_bits =
-            freqs.code_bits(&dynamic.litlen_lens[..LITLEN_CODES], &dynamic.dist_lens) + extra;
-        let stored_bits = raw.map(|(a, b)| stored_bits(a.len() + b.len(), w.bit_offset()));
-
-        let use_fixed = fixed_bits <= dynamic.header_bits + dynamic_bits;
-        let best = 3 + fixed_bits.min(dynamic.header_bits + dynamic_bits);
-        match raw {
-            Some((a, b)) if stored_bits.is_some_and(|bits| bits <= best) => {
-                write_stored_pieces(w, out, a, b, last);
-            }
-            _ if use_fixed => {
-                w.put(out, u64::from(last) | 1 << 1, 3);
-                write_symbols(&self.seqs, literals, count, w, out, &FIXED, fixed_bits);
-            }
-            _ => {
-                w.put(out, u64::from(last) | 2 << 1, 3);
-                dynamic.write_header(w, out);
-                let codes = Packed::new(&dynamic.litlen_lens, &dynamic.dist_lens);
-                write_symbols(&self.seqs, literals, count, w, out, &codes, dynamic_bits);
-            }
-        }
-        self.seqs.clear();
-        self.literal_freq = [0; 256];
-    }
 }
-
-/// Where the symbol writer finds the literals of a block, by position.
-/// The positions start at 0.
-pub(super) trait Literals: Copy {
-    /// Whether the positions are those of the input, where the bytes of
-    /// each match lie between the literals, and not those of the literals
-    /// alone.
-    const INPUT: bool;
-
-    /// The three bytes from the position `at`; those past the last
-    /// literal can be anything.
-    fn triple(self, at: usize) -> [u8; 3];
-}
-
-/// The literals alone, with [`LITERAL_PADDING`] bytes after them.
-impl Literals for &[u8] {
-    const INPUT: bool = false;
-
-    #[inline(always)]
-    fn triple(self, at: usize) -> [u8; 3] {
-        match self.get(at..at + 3) {
-            Some(&[a, b, c]) => [a, b, c],
-            _ => [0; 3],
-        }
-    }
-}
-
-/// The input in a ring, from a stream offset.
-impl Literals for (View<'_>, usize) {
-    const INPUT: bool = true;
-
-    #[inline(always)]
-    fn triple(self, at: usize) -> [u8; 3] {
-        let span = self.0.span(self.1.wrapping_add(at) as u16);
-        [span[0], span[1], span[2]]
-    }
-}
-
-/// The bytes that follow the literals of a block, so that the writer can
-/// read a whole triple at any literal.
-const LITERAL_PADDING: usize = 3;
 
 /// Writes the symbols of a block and its end of block, `bits` bits in
-/// all, with the given codes. `literals` and `count` are as for
-/// [`Block::emit_with`].
-fn write_symbols<L: Literals>(
+/// all, with the given codes. The block covers the `len` bytes of input
+/// from the stream offset `start` in `ring`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the state of the hot loop, in registers"
+)]
+fn write_symbols(
     seqs: &[Seq],
-    literals: L,
-    count: usize,
+    ring: View<'_>,
+    start: usize,
+    len: usize,
     w: &mut BitWriter,
     out: &mut Vec<u8>,
     codes: &Packed,
@@ -372,33 +218,31 @@ fn write_symbols<L: Literals>(
     const _: () = assert!(3 * 15 <= Sink::ROOM);
     const _: () = assert!(MAX_LENGTH_BITS + MAX_DIST_BITS <= Sink::ROOM);
     let mut sink = w.begin(out, bits);
-    let mut at = 0;
+    let end = start + len;
+    let mut at = start;
     for &seq in seqs {
         let run = seq.run as usize;
-        write_literals(&mut sink, literals, at, run, codes);
-        at += run;
-        if L::INPUT {
-            at += usize::from(seq.length_minus_3) + 3;
-        }
+        write_literals(&mut sink, ring, at, run, codes);
+        at += run + usize::from(seq.length_minus_3) + 3;
         let (value, bits) = codes.length(seq.length_minus_3);
         sink.add(value, bits);
         let (value, bits) = codes.distance(seq.distance, seq.dist_symbol);
         sink.add(value, bits);
         sink.flush();
     }
-    write_literals(&mut sink, literals, at, count.saturating_sub(at), codes);
+    write_literals(&mut sink, ring, at, end.saturating_sub(at), codes);
     let (value, bits) = codes.end_of_block();
     sink.add(value, bits);
     let end = sink.finish();
     w.end(out, end);
 }
 
-/// Writes the `run` literals from the position `at` of `literals`, and
+/// Writes the `run` literals from the stream offset `at` in `ring`, and
 /// leaves fewer than 8 bits in the register of the sink.
 #[inline(always)]
-fn write_literals<L: Literals>(
+fn write_literals(
     sink: &mut Sink<'_>,
-    literals: L,
+    ring: View<'_>,
     mut at: usize,
     mut run: usize,
     codes: &Packed,
@@ -407,7 +251,7 @@ fn write_literals<L: Literals>(
         return;
     }
     while run >= 3 {
-        for byte in literals.triple(at) {
+        for &byte in &ring.span(at as u16)[..3] {
             let (value, bits) = codes.literal(byte);
             sink.add(value, bits);
         }
@@ -416,11 +260,11 @@ fn write_literals<L: Literals>(
         run -= 3;
     }
     if run != 0 {
-        let [first, second, _] = literals.triple(at);
-        let (value, bits) = codes.literal(first);
+        let span = ring.span(at as u16);
+        let (value, bits) = codes.literal(span[0]);
         sink.add(value, bits);
         if run == 2 {
-            let (value, bits) = codes.literal(second);
+            let (value, bits) = codes.literal(span[1]);
             sink.add(value, bits);
         }
         sink.flush();
@@ -680,45 +524,110 @@ mod tests {
         }
     }
 
-    fn emit(block: &mut Block, raw: Option<&[u8]>) -> Vec<u8> {
+    /// A block over the bytes of `input` from `start` on, with the
+    /// matches `seqs`: the literals before each, its length and its
+    /// distance.
+    fn block(input: &[u8], start: usize, seqs: &[(usize, usize, usize)]) -> Block {
+        let mut block = Block::with_matches(seqs.len());
+        let mut at = start;
+        for &(run, length, distance) in seqs {
+            for &byte in &input[at..at + run] {
+                block.count_literal(byte);
+            }
+            block.seq(run, length, distance);
+            at += run + length;
+        }
+        for &byte in &input[at..] {
+            block.count_literal(byte);
+        }
+        block
+    }
+
+    /// Emits that block as the final one of a stream.
+    fn emit(input: &[u8], start: usize, seqs: &[(usize, usize, usize)]) -> Vec<u8> {
+        let mut ring = Ring::new();
+        for (i, piece) in input.chunks(40_000).enumerate() {
+            ring.write(i * 40_000, piece);
+        }
+        let mut block = block(input, start, seqs);
         let mut out = Vec::new();
         let mut w = BitWriter::new();
-        block.emit(&mut w, &mut out, raw, true);
+        block.emit(&mut w, &mut out, &ring, start, input.len() - start, true);
         w.align(&mut out);
+        assert_eq!(block.seq_count(), 0);
+        assert_eq!(block.literal_freq, [0; 256]);
         out
+    }
+
+    fn inflate(stream: &[u8]) -> Vec<u8> {
+        let options = crate::deflate::InflateOptions::default();
+        crate::deflate::inflate(stream, &options).unwrap_or_default()
     }
 
     #[test]
     fn empty_block_is_fixed() {
-        let mut block = Block::new();
-        assert_eq!(emit(&mut block, Some(&[])), [0x03, 0x00]);
-        assert!(block.is_empty());
+        assert_eq!(emit(&[], 0, &[]), [0x03, 0x00]);
     }
 
     #[test]
     fn single_literal_matches_zlib() {
         // zlib compresses "a" to the raw DEFLATE bytes 4b 04 00.
-        let mut block = Block::new();
-        block.literal(b'a');
-        assert_eq!(emit(&mut block, Some(b"a")), [0x4b, 0x04, 0x00]);
+        assert_eq!(emit(b"a", 0, &[]), [0x4b, 0x04, 0x00]);
     }
 
     #[test]
     fn incompressible_block_is_stored() {
         let raw: Vec<u8> = (0..=255u8).collect();
-        let mut block = Block::new();
-        for &b in &raw {
-            block.literal(b);
-        }
-        let out = emit(&mut block, Some(&raw));
+        let out = emit(&raw, 0, &[]);
         assert_eq!(out[..5], [0x01, 0x00, 0x01, 0xff, 0xfe]);
         assert_eq!(out[5..], raw[..]);
-        // Without the raw bytes the block cannot be stored.
-        for &b in &raw {
-            block.literal(b);
+    }
+
+    #[test]
+    fn literals_come_from_the_input_between_the_matches() {
+        let out = emit(b"abcabcabcd", 0, &[(3, 6, 3)]);
+        assert_eq!(out[0] & 0x07, 0b011);
+        assert_eq!(inflate(&out), b"abcabcabcd");
+        // Runs of 0 to 7 literals, also after the last match, in a
+        // small and in a larger dynamic block.
+        for repeats in [1, 40] {
+            let mut input = b"0123456789".to_vec();
+            let mut seqs = Vec::new();
+            for round in 0..repeats {
+                for run in 0..8usize {
+                    let text = format!("{:x<run$}", round % 10);
+                    input.extend_from_slice(&text.as_bytes()[..run]);
+                    let at = input.len();
+                    input.extend_from_within(at - 9..at - 9 + 5);
+                    seqs.push((run + if seqs.is_empty() { 10 } else { 0 }, 5, 9));
+                }
+            }
+            for tail in 0..4 {
+                let mut input = input.clone();
+                input.extend_from_slice(&b"end"[..tail]);
+                let out = emit(&input, 0, &seqs);
+                assert_eq!(out[0] & 0x07, 0b101);
+                assert_eq!(inflate(&out), input, "{repeats} {tail}");
+            }
         }
-        let out = emit(&mut block, None);
-        assert_ne!(out[0] & 0x06, 0);
+    }
+
+    #[test]
+    fn block_wraps_around_the_ring() {
+        // The block starts before the end of the ring and ends after it.
+        let input: Vec<u8> = (0..66_000usize)
+            .map(|i| b"etaoin shrdlu"[i * i % 13])
+            .collect();
+        for start in [65_000, 65_533, 65_534, 65_535] {
+            let out = emit(&input, start, &[]);
+            assert_eq!(inflate(&out), input[start..], "{start}");
+        }
+        let raw: Vec<u8> = (0..66_000usize)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        let out = emit(&raw, 65_000, &[]);
+        assert_eq!(out[..5], [0x01, 0xe8, 0x03, 0x17, 0xfc]);
+        assert_eq!(out[5..], raw[65_000..]);
     }
 
     #[test]
@@ -751,29 +660,25 @@ mod tests {
     #[test]
     fn dynamic_header_is_complete() {
         // A block with literals and matches whose dynamic header is used.
-        let mut block = Block::new();
+        let mut block = Block::with_matches(2000);
         for i in 0..2000usize {
-            block.literal(b"etaoin shrdlu"[i % 13]);
+            block.count_literal(b"etaoin shrdlu"[i % 13]);
             if i % 3 == 0 {
-                block.matched(3 + i % 200, 1 + i * 13 % 30000);
+                block.seq(1, 3 + i % 200, 1 + i * 13 % 30000);
             }
         }
-        count_literals(&block.literals, &mut block.literal_freq);
         let dynamic = Dynamic::new(&block.count());
         assert!(dynamic.hlit >= 257 && dynamic.hlit <= 286);
         assert!(dynamic.hdist >= 1 && dynamic.hdist <= 30);
         assert!(dynamic.hclen >= 4 && dynamic.hclen <= 19);
-        let out = emit(&mut block, None);
-        assert_eq!(out[0] & 0x07, 0b101);
     }
 
     #[test]
     fn literal_only_block_has_two_distance_codes() {
-        let mut block = Block::new();
+        let mut block = Block::with_matches(0);
         for i in 0..5000usize {
-            block.literal((i * i % 7) as u8);
+            block.count_literal((i * i % 7) as u8);
         }
-        count_literals(&block.literals, &mut block.literal_freq);
         let dynamic = Dynamic::new(&block.count());
         assert_eq!(dynamic.hdist, 2);
         assert_eq!(dynamic.dist_lens[..2], [1, 1]);

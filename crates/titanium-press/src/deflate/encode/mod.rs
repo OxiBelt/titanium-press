@@ -1,19 +1,19 @@
 //! The raw DEFLATE encoder (RFC 1951).
 //!
-//! Level 0 writes stored blocks. Level 1 finds matches with a hash table
-//! in a ring of the last 64 KiB of input ([`fast`], [`window`]). Levels
-//! 2 to 9 find them in a 32 KiB sliding window with hash chains
-//! ([`matcher`]) and collect up to [`block::BLOCK_SYMBOLS`] symbols per
-//! block. Each block is emitted as the smallest of a stored, fixed-code
-//! or dynamic-code block ([`block`]), with length-limited Huffman codes
+//! Level 0 writes stored blocks. Levels 1 to 9 find matches in a window
+//! of the last 32 KiB of input ([`window`]): level 1 with a hash table
+//! ([`fast`]), levels 2 to 9 with hash chains ([`chain`]). They collect
+//! the matches of up to [`window::BLOCK_BYTES`] of input per block and
+//! emit each block as the smallest of a stored, fixed-code or
+//! dynamic-code block ([`block`]), with length-limited Huffman codes
 //! ([`huffman`]).
 
 mod block;
+mod chain;
 mod codes;
 mod fast;
 mod huffman;
 mod level;
-mod matcher;
 mod ring;
 mod window;
 mod writer;
@@ -21,12 +21,10 @@ mod writer;
 pub use level::Level;
 
 use block::{MAX_STORED, write_stored};
+use chain::Chain;
 use fast::Fast;
-use level::Parser;
-use matcher::Lz;
+use level::Strategy;
 use window::Stream;
-
-pub(crate) use matcher::backend as match_backend;
 use writer::BitWriter;
 
 /// A streaming raw DEFLATE encoder.
@@ -35,7 +33,7 @@ use writer::BitWriter;
 /// compressed bytes completed so far. The output depends only on the
 /// input and the level, never on how the input is split between calls,
 /// unless [`Deflater::flush`] is called. [`Deflater::finish`] ends the
-/// stream with the final block. Memory use is bounded (about 280 KiB,
+/// stream with the final block. Memory use is bounded (about 640 KiB,
 /// or 320 KiB at level 1) whatever the input size.
 ///
 /// ```
@@ -64,7 +62,7 @@ enum Engine {
     /// Level 1.
     Fast(Box<Stream<Fast>>),
     /// Levels 2 to 9.
-    Lz(Box<Lz>),
+    Chain(Box<Stream<Chain>>),
 }
 
 impl core::fmt::Debug for Deflater {
@@ -80,10 +78,12 @@ impl Deflater {
     #[must_use]
     pub fn new(level: Level) -> Self {
         let config = level.config();
-        let engine = match config.parser {
-            Parser::Stored => Engine::Stored(Vec::new()),
-            Parser::Fast => Engine::Fast(Box::new(Stream::new(Fast::new()))),
-            Parser::Greedy | Parser::Lazy => Engine::Lz(Box::new(Lz::new(config))),
+        let engine = match config.strategy {
+            Strategy::Stored => Engine::Stored(Vec::new()),
+            Strategy::Fast => Engine::Fast(Box::new(Stream::new(Fast::new()))),
+            Strategy::Greedy | Strategy::Lazy => {
+                Engine::Chain(Box::new(Stream::new(Chain::new(config))))
+            }
         };
         Self {
             writer: BitWriter::new(),
@@ -94,14 +94,13 @@ impl Deflater {
 
     /// An encoder at `level` whose window starts with `dictionary`, a
     /// preset dictionary the decoder must know as well. Only the last
-    /// 32 506 bytes can be matched, or 32 768 at level 1; level 0 ignores
-    /// the dictionary.
+    /// 32 768 bytes can be matched; level 0 ignores the dictionary.
     #[must_use]
     pub fn with_dictionary(level: Level, dictionary: &[u8]) -> Self {
         let mut deflater = Self::new(level);
         match &mut deflater.engine {
             Engine::Fast(fast) => fast.set_dictionary(dictionary),
-            Engine::Lz(lz) => lz.set_dictionary(dictionary),
+            Engine::Chain(chain) => chain.set_dictionary(dictionary),
             Engine::Stored(_) => {}
         }
         deflater
@@ -113,7 +112,7 @@ impl Deflater {
         self.total_in += input.len() as u64;
         match &mut self.engine {
             Engine::Fast(fast) => fast.write(input, &mut self.writer, output),
-            Engine::Lz(lz) => lz.write(input, &mut self.writer, output),
+            Engine::Chain(chain) => chain.write(input, &mut self.writer, output),
             Engine::Stored(pending) => {
                 write_level0(pending, input, &mut self.writer, output);
             }
@@ -126,7 +125,7 @@ impl Deflater {
     pub fn flush(&mut self, output: &mut Vec<u8>) {
         match &mut self.engine {
             Engine::Fast(fast) => fast.flush(&mut self.writer, output),
-            Engine::Lz(lz) => lz.flush(&mut self.writer, output),
+            Engine::Chain(chain) => chain.flush(&mut self.writer, output),
             Engine::Stored(pending) => {
                 if !pending.is_empty() {
                     write_stored(&mut self.writer, output, pending, false);
@@ -142,7 +141,7 @@ impl Deflater {
     pub fn finish(mut self, output: &mut Vec<u8>) {
         match &mut self.engine {
             Engine::Fast(fast) => fast.finish(&mut self.writer, output),
-            Engine::Lz(lz) => lz.finish(&mut self.writer, output),
+            Engine::Chain(chain) => chain.finish(&mut self.writer, output),
             Engine::Stored(pending) => {
                 write_stored(&mut self.writer, output, pending, true);
                 self.writer.align(output);
@@ -315,8 +314,7 @@ mod tests {
         // zlib 1.3 gives 4596 bytes at levels 1-3 and 1039 above.
         for level in levels().skip(1) {
             let out = deflate(&input, level);
-            let bound = if level.get() <= 3 { 4700 } else { 1100 };
-            assert!(out.len() < bound, "{level:?}: {}", out.len());
+            assert!(out.len() < 1400, "{level:?}: {}", out.len());
         }
         let text = sample(4096);
         let text: Vec<u8> = text.iter().copied().cycle().take(100_000).collect();

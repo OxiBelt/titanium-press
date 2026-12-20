@@ -1,5 +1,4 @@
-//! The window of the level 1 parser: a ring of the last 64 KiB of the
-//! input.
+//! The window of the parsers: a ring of the last 64 KiB of the input.
 //!
 //! A position in the ring is the low 16 bits of an offset in the stream,
 //! so the ring never slides and positions never change. [`SPAN`] bytes

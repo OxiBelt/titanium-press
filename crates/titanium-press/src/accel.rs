@@ -135,13 +135,11 @@ pub enum Family {
     Adler32,
     /// The DEFLATE decoder's main loop.
     Inflate,
-    /// The DEFLATE encoder's match search.
-    Match,
 }
 
 impl Family {
     /// Every family.
-    pub const ALL: [Self; 4] = [Self::Crc32, Self::Adler32, Self::Inflate, Self::Match];
+    pub const ALL: [Self; 3] = [Self::Crc32, Self::Adler32, Self::Inflate];
 }
 
 /// A backend: the portable code or a kernel for some processor features.
@@ -204,7 +202,6 @@ pub fn backend(family: Family) -> Backend {
         Family::Crc32 => crate::checksum::crc32_backend(),
         Family::Adler32 => crate::checksum::adler32_backend(),
         Family::Inflate => crate::deflate::inflate_backend(),
-        Family::Match => crate::deflate::match_backend(),
     }
 }
 

@@ -49,8 +49,8 @@ sources = [
 
 # The accelerated backends (crate::accel) against the portable code. Their
 # sources are the backend selection and the families' code: the decoder
-# loop and its kernels, the match search and its kernels, and the checksums
-# the containers use.
+# loop and its kernels, the encoder, and the checksums the containers
+# use.
 [targets.inflate_accel]
 topic = "deflate"
 sources = [

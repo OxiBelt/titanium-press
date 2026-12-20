@@ -4,7 +4,8 @@
 //! The window is a [`Ring`] of the last 64 KiB of the input. It keeps
 //! the input of the block in progress, from which the block's literals
 //! are written, and the 32 KiB before the parse position. A block ends
-//! after [`BLOCK_BYTES`] of input at the latest.
+//! less than [`MAX_MATCH`] bytes after [`BLOCK_BYTES`] of input at the
+//! latest.
 //!
 //! The parse advances only while the lookahead of the parser follows the
 //! parse position, except when flushing or finishing, and blocks end at
@@ -21,8 +22,9 @@ pub(super) const WSIZE: usize = 1 << 15;
 pub(super) const MAX_MATCH: usize = 258;
 /// The most matches of a block.
 pub(super) const BLOCK_SEQS: usize = 1 << 14;
-/// A parser ends a block at the first position this far into it that
-/// starts no match; a match may reach past it.
+/// No match starts this far into a block, and the block ends where the
+/// last match before it does, or a few literals later: a block has less
+/// than [`MAX_MATCH`] bytes more.
 pub(super) const BLOCK_BYTES: usize = 48 << 10;
 /// Stream offsets are reduced by this, a multiple of the ring size, once
 /// they are a ring size above it, so that none wraps around.
@@ -66,7 +68,7 @@ pub(super) trait Parser {
 }
 
 /// A parser and its input: the state of a [`Deflater`](super::Deflater)
-/// of level 1.
+/// of the levels 1 to 9.
 #[derive(Clone)]
 pub(super) struct Stream<P> {
     window: Window,
@@ -173,9 +175,10 @@ impl<P: Parser> Stream<P> {
     fn emit_block(&mut self, last: bool, w: &mut BitWriter, out: &mut Vec<u8>) {
         let window = &mut self.window;
         let len = window.pos - window.block_start;
+        debug_assert!(len < BLOCK_BYTES + MAX_MATCH);
         window
             .block
-            .emit_input(w, out, &window.ring, window.block_start, len, last);
+            .emit(w, out, &window.ring, window.block_start, len, last);
         window.block_start = window.pos;
         window.run_start = window.pos;
     }
@@ -203,39 +206,59 @@ impl<P: Parser> Stream<P> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::chain::Chain;
     use super::super::fast::Fast;
+    use super::super::level::Level;
     use super::*;
 
-    /// The levels that parse a window.
-    const LEVELS: [u8; 1] = [1];
-
-    /// A stream per level, behind one type.
+    /// A stream per level from 1 to 9, behind one type.
     #[derive(Clone)]
     enum Any {
         Fast(Stream<Fast>),
+        Chain(Stream<Chain>),
     }
 
     impl Any {
         fn new(level: u8) -> Self {
-            assert_eq!(level, 1);
-            Self::Fast(Stream::new(Fast::new()))
+            let config = Level::new(level).map(Level::config);
+            match config {
+                Some(config) if level >= 2 => Self::Chain(Stream::new(Chain::new(config))),
+                _ => Self::Fast(Stream::new(Fast::new())),
+            }
         }
 
         fn window(&mut self) -> &mut Window {
             match self {
                 Self::Fast(stream) => &mut stream.window,
+                Self::Chain(stream) => &mut stream.window,
             }
         }
 
         fn write(&mut self, input: &[u8], w: &mut BitWriter, out: &mut Vec<u8>) {
             match self {
                 Self::Fast(stream) => stream.write(input, w, out),
+                Self::Chain(stream) => stream.write(input, w, out),
+            }
+        }
+
+        fn flush(&mut self, w: &mut BitWriter, out: &mut Vec<u8>) {
+            match self {
+                Self::Fast(stream) => stream.flush(w, out),
+                Self::Chain(stream) => stream.flush(w, out),
             }
         }
 
         fn finish(&mut self, w: &mut BitWriter, out: &mut Vec<u8>) {
             match self {
                 Self::Fast(stream) => stream.finish(w, out),
+                Self::Chain(stream) => stream.finish(w, out),
+            }
+        }
+
+        fn set_dictionary(&mut self, dictionary: &[u8]) {
+            match self {
+                Self::Fast(stream) => stream.set_dictionary(dictionary),
+                Self::Chain(stream) => stream.set_dictionary(dictionary),
             }
         }
 
@@ -296,7 +319,7 @@ mod tests {
         for len in lengths {
             let text = sample(len, 77);
             let repeats: Vec<u8> = b"abcde".iter().copied().cycle().take(len).collect();
-            for level in LEVELS {
+            for level in 1..=9 {
                 for input in [&text, &repeats] {
                     let out = Any::new(level).compress(input, len);
                     assert_eq!(inflate(&out).as_ref(), Some(input), "{level} {len}");
@@ -309,7 +332,7 @@ mod tests {
     fn long_inputs_round_trip_in_any_pieces() {
         // Several times the ring, in pieces up to more than the ring.
         let input = sample(400_000, 5);
-        for level in LEVELS {
+        for level in 1..=9 {
             let whole = Any::new(level).compress(&input, input.len());
             assert_eq!(inflate(&whole).as_ref(), Some(&input), "{level}");
             assert!(whole.len() < input.len() / 2, "{level}");
@@ -337,7 +360,7 @@ mod tests {
             input.extend(noise(distance - 300));
             input.extend_from_slice(&repeated);
             input.extend(noise(100));
-            for level in LEVELS {
+            for level in 1..=9 {
                 let out = Any::new(level).compress(&input, 10_000);
                 assert_eq!(inflate(&out).as_ref(), Some(&input), "{level} {distance}");
                 // The chains find the repeat when it is in the window.
@@ -354,7 +377,7 @@ mod tests {
         // A stream that starts just below the offset limit reduces its
         // offsets soon, and compresses like one that starts at 0.
         let input = sample(500_000, 9);
-        for level in LEVELS {
+        for level in [1, 2, 6] {
             let expected = Any::new(level).compress(&input, 50_000);
             for back in [1, 2, 3] {
                 let mut stream = Any::new(level);
@@ -378,7 +401,7 @@ mod tests {
     #[test]
     fn dictionary_is_the_window_before_the_input() {
         let dictionary = sample(40_000, 3);
-        for level in LEVELS {
+        for level in 1..=9 {
             for used in [0, 1, 3, 4, 5, 300, WSIZE, 40_000] {
                 let dictionary = &dictionary[dictionary.len() - used..];
                 let tail = &dictionary[used.saturating_sub(WSIZE)..];
@@ -388,13 +411,9 @@ mod tests {
                 } else {
                     sample(3000, 4)
                 };
-                let primed = |level| match Any::new(level) {
-                    Any::Fast(mut stream) => {
-                        stream.set_dictionary(dictionary);
-                        Any::Fast(stream)
-                    }
-                };
-                let out = primed(level).compress(&input, 1000);
+                let mut stream = Any::new(level);
+                stream.set_dictionary(dictionary);
+                let out = stream.compress(&input, 1000);
                 if used >= 3000 {
                     assert!(out.len() < 300, "{level} {used}: {}", out.len());
                 }
@@ -405,6 +424,34 @@ mod tests {
                 assert!(progress.is_ok() && inflater.is_done(), "{level} {used}");
                 decoded.truncate(inflater.total_out() as usize);
                 assert_eq!(decoded, input, "{level} {used}");
+            }
+        }
+    }
+
+    #[test]
+    fn flushes_after_a_dictionary_round_trip_around_the_ring() {
+        // A dictionary, then several times the ring in pieces that each
+        // end in a flush: blocks of any length at any place in the ring.
+        let dictionary = sample(70_000, 11);
+        let input = sample(300_000, 12);
+        for level in 1..=9 {
+            for (used, piece) in [(1, 60_000), (300, 777), (WSIZE, 4099), (70_000, 65_537)] {
+                let dictionary = &dictionary[..used];
+                let mut stream = Any::new(level);
+                stream.set_dictionary(dictionary);
+                let (mut w, mut out) = (BitWriter::new(), Vec::new());
+                for piece in input.chunks(piece) {
+                    stream.write(piece, &mut w, &mut out);
+                    stream.flush(&mut w, &mut out);
+                }
+                stream.finish(&mut w, &mut out);
+                let mut inflater = crate::deflate::Inflater::new();
+                inflater.preset_dictionary(&dictionary[used.saturating_sub(WSIZE)..]);
+                let mut decoded = vec![0; input.len() + 1];
+                let progress = inflater.decompress(&out, &mut decoded);
+                assert!(progress.is_ok() && inflater.is_done(), "{level} {used}");
+                decoded.truncate(inflater.total_out() as usize);
+                assert!(decoded == input, "{level} {used}");
             }
         }
     }
