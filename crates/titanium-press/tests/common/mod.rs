@@ -3,7 +3,9 @@
 
 #![allow(dead_code)]
 
+use titanium_press::checksum::{Adler32, Crc32};
 use titanium_press::deflate::{DecodeError, Inflater, Progress, Status};
+use titanium_press::{gzip, zlib};
 
 /// Writes bits least significant first, as DEFLATE packs them.
 #[derive(Default)]
@@ -154,6 +156,80 @@ impl Stream for Inflater {
     fn step(&mut self, input: &[u8], output: &mut [u8]) -> Result<Progress, DecodeError> {
         self.decompress(input, output)
     }
+}
+
+impl Stream for zlib::Decoder {
+    fn step(&mut self, input: &[u8], output: &mut [u8]) -> Result<Progress, DecodeError> {
+        self.decompress(input, output)
+    }
+}
+
+impl Stream for gzip::Decoder {
+    fn step(&mut self, input: &[u8], output: &mut [u8]) -> Result<Progress, DecodeError> {
+        self.decompress(input, output)
+    }
+}
+
+/// The hello stream: "hello hello hello" in one fixed block.
+pub(crate) const HELLO: [u8; 10] = [0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0xc8, 0x40, 0x90, 0x00];
+
+/// A zlib stream around a raw DEFLATE stream of `data`, with the header
+/// bytes `cmf` and the FLG with the FCHECK that makes it valid.
+pub(crate) fn zlib_wrap(
+    cmf: u8,
+    level: u8,
+    dict: Option<&[u8]>,
+    raw: &[u8],
+    data: &[u8],
+) -> Vec<u8> {
+    let mut flg = level << 6 | u8::from(dict.is_some()) << 5;
+    flg |= (31 - ((u16::from(cmf) << 8 | u16::from(flg)) % 31) as u8) % 31;
+    let mut out = vec![cmf, flg];
+    if let Some(d) = dict {
+        out.extend_from_slice(&Adler32::checksum(d).to_be_bytes());
+    }
+    out.extend_from_slice(raw);
+    out.extend_from_slice(&Adler32::checksum(data).to_be_bytes());
+    out
+}
+
+/// A gzip header with the given flags and fields; with FHCRC when `hcrc`.
+pub(crate) fn gzip_header(
+    mtime: u32,
+    extra: Option<&[u8]>,
+    name: Option<&[u8]>,
+    comment: Option<&[u8]>,
+    hcrc: bool,
+) -> Vec<u8> {
+    let flags = u8::from(hcrc) << 1
+        | u8::from(extra.is_some()) << 2
+        | u8::from(name.is_some()) << 3
+        | u8::from(comment.is_some()) << 4;
+    let mut h = vec![0x1f, 0x8b, 8, flags];
+    h.extend_from_slice(&mtime.to_le_bytes());
+    h.extend_from_slice(&[0, 3]);
+    if let Some(e) = extra {
+        h.extend_from_slice(&(e.len() as u16).to_le_bytes());
+        h.extend_from_slice(e);
+    }
+    for field in [name, comment].into_iter().flatten() {
+        h.extend_from_slice(field);
+        h.push(0);
+    }
+    if hcrc {
+        let crc = Crc32::checksum(&h) as u16;
+        h.extend_from_slice(&crc.to_le_bytes());
+    }
+    h
+}
+
+/// A gzip member: `header`, the raw stream and the trailer of `data`.
+pub(crate) fn gzip_member(header: &[u8], raw: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut m = header.to_vec();
+    m.extend_from_slice(raw);
+    m.extend_from_slice(&Crc32::checksum(data).to_le_bytes());
+    m.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    m
 }
 
 /// Decodes `input` cut into pieces of the sizes `cuts` cycles through,

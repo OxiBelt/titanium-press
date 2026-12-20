@@ -225,6 +225,12 @@ impl Inflater {
         self.reset_with(self.options, WINDOW_SIZE);
     }
 
+    /// Makes `dict` the history before the stream, as a preset
+    /// dictionary.
+    pub(crate) fn preset_dictionary(&mut self, dict: &[u8]) {
+        self.window.preset(dict);
+    }
+
     /// Starts over with other options and window ceiling.
     pub(crate) fn reset_with(&mut self, options: InflateOptions, ceiling: usize) {
         self.core.reset(ceiling);
@@ -253,7 +259,7 @@ impl Inflater {
 /// [`InflateOptions::max_output`].
 pub fn inflate(input: &[u8], options: &InflateOptions) -> Result<Vec<u8>, DecodeError> {
     let mut out = Vec::new();
-    let consumed = inflate_append(input, &mut out, options.max_output, WINDOW_SIZE, None)?;
+    let consumed = inflate_append(input, &mut out, options.max_output, WINDOW_SIZE, None, true)?;
     if consumed != input.len() {
         return Err(DecodeError::TrailingData);
     }
@@ -262,13 +268,15 @@ pub fn inflate(input: &[u8], options: &InflateOptions) -> Result<Vec<u8>, Decode
 
 /// Decodes one raw DEFLATE stream from the start of `input`, appending it
 /// to `out`, whose earlier contents are not history. Returns the input
-/// bytes consumed. `limit` bounds the appended bytes.
+/// bytes consumed. `limit` bounds the appended bytes. `first` is false for
+/// the later streams of the input (gzip members).
 pub(crate) fn inflate_append(
     input: &[u8],
     out: &mut Vec<u8>,
     limit: Option<u64>,
     ceiling: usize,
     dict: Option<&[u8]>,
+    first: bool,
 ) -> Result<usize, DecodeError> {
     let base = out.len();
     let limit = limit.map_or(usize::MAX, |l| usize::try_from(l).unwrap_or(usize::MAX));
@@ -279,12 +287,16 @@ pub(crate) fn inflate_append(
     }
     // A first guess of the output size; it doubles as needed. The buffer
     // is replaced by a zeroed allocation, which the allocator can map
-    // lazily, rather than grown and filled.
-    let mut size = input
-        .len()
-        .saturating_mul(4)
-        .clamp(1024, 1 << 26)
-        .min(limit);
+    // lazily, rather than grown and filled. Only the first stream guesses
+    // from the input length: `input` also holds the streams after this one
+    // (gzip members), and zero-filling a guess from all of it for every
+    // stream would make many small members quadratic.
+    let guess = if first {
+        input.len().saturating_mul(4)
+    } else {
+        0
+    };
+    let mut size = guess.clamp(1024, 1 << 26).min(limit);
     let (mut ip, mut op) = (0, 0);
     loop {
         if out.capacity() >= base + size {

@@ -1,4 +1,4 @@
-//! The decoding errors of DEFLATE and its containers.
+//! The decoding errors of DEFLATE and its zlib and gzip containers.
 
 use core::fmt;
 
@@ -40,8 +40,58 @@ pub enum DecodeError {
     OutputLimit,
     /// The input of a one-shot decoder ended before the end of the stream.
     Truncated,
-    /// A one-shot decoder found bytes after the end of the stream.
+    /// A one-shot decoder found bytes after the end of the stream, or a
+    /// gzip decoder found bytes that do not start another member.
     TrailingData,
+    /// The container names a compression method other than DEFLATE (8).
+    UnsupportedMethod,
+    /// The zlib header check bits (FCHECK) are wrong.
+    InvalidHeaderCheck,
+    /// The zlib header declares a window larger than 32 KiB.
+    InvalidWindowSize,
+    /// The zlib stream needs a preset dictionary with this Adler-32 and
+    /// none was given.
+    DictionaryRequired {
+        /// The dictionary identifier (DICTID) of the stream.
+        id: u32,
+    },
+    /// The preset dictionary given is not the one the zlib stream needs.
+    DictionaryMismatch {
+        /// The dictionary identifier (DICTID) of the stream.
+        expected: u32,
+        /// The Adler-32 of the dictionary given.
+        actual: u32,
+    },
+    /// The checksum of the decoded data (Adler-32 for zlib, CRC-32 for
+    /// gzip) does not match the stream's trailer.
+    ChecksumMismatch {
+        /// The checksum stored in the stream.
+        expected: u32,
+        /// The checksum of the decoded data.
+        actual: u32,
+    },
+    /// The input does not start with the gzip magic bytes.
+    NotGzip,
+    /// The gzip header sets reserved flag bits.
+    ReservedFlags,
+    /// A gzip header field (extra field, file name or comment) is longer
+    /// than the decoder's limit.
+    HeaderFieldTooLong,
+    /// The gzip header CRC (FHCRC) does not match the header.
+    HeaderChecksumMismatch {
+        /// The header CRC stored in the stream.
+        expected: u16,
+        /// The low 16 bits of the CRC-32 of the header.
+        actual: u16,
+    },
+    /// The gzip member size (ISIZE) does not match the decoded size
+    /// modulo 2^32.
+    LengthMismatch {
+        /// The size stored in the stream.
+        expected: u32,
+        /// The decoded size modulo 2^32.
+        actual: u32,
+    },
 }
 
 impl fmt::Display for DecodeError {
@@ -59,6 +109,39 @@ impl fmt::Display for DecodeError {
             Self::OutputLimit => "decoded data exceeds the output limit",
             Self::Truncated => "compressed stream is truncated",
             Self::TrailingData => "trailing data after the compressed stream",
+            Self::UnsupportedMethod => "unsupported compression method",
+            Self::InvalidHeaderCheck => "incorrect zlib header check",
+            Self::InvalidWindowSize => "invalid zlib window size",
+            Self::DictionaryRequired { id } => {
+                return write!(f, "preset dictionary {id:#010x} required");
+            }
+            Self::DictionaryMismatch { expected, actual } => {
+                return write!(
+                    f,
+                    "preset dictionary {actual:#010x} given, {expected:#010x} required"
+                );
+            }
+            Self::ChecksumMismatch { expected, actual } => {
+                return write!(
+                    f,
+                    "checksum mismatch: stream has {expected:#010x}, data has {actual:#010x}"
+                );
+            }
+            Self::NotGzip => "not a gzip stream",
+            Self::ReservedFlags => "reserved gzip header flags set",
+            Self::HeaderFieldTooLong => "gzip header field too long",
+            Self::HeaderChecksumMismatch { expected, actual } => {
+                return write!(
+                    f,
+                    "gzip header CRC mismatch: stream has {expected:#06x}, header has {actual:#06x}"
+                );
+            }
+            Self::LengthMismatch { expected, actual } => {
+                return write!(
+                    f,
+                    "gzip size mismatch: stream has {expected}, data has {actual}"
+                );
+            }
         };
         f.write_str(message)
     }

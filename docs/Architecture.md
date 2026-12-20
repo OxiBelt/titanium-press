@@ -8,7 +8,7 @@ it.
 
 | Crate | Published | Status |
 |---|---|---|
-| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection and the raw DEFLATE decoder implemented; other codecs planned |
+| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection and the DEFLATE, zlib and gzip decoders implemented; other codecs planned |
 | `titanium-press-e2e` | No (test tooling) | The [Docker end-to-end](../tests/e2e/README.md) peer; reports no capabilities yet |
 
 The project starts with a single published crate. Splitting a format into
@@ -74,3 +74,23 @@ window writes only its last window's worth of bytes and advances the
 cursor by the batch length modulo the capacity; `Every` writes every byte.
 The one-shot `inflate` decodes into a growing vector that is its own
 history and keeps no window.
+
+## zlib and gzip decoders
+
+`titanium_press::zlib` and `titanium_press::gzip` wrap the DEFLATE decoder;
+they are implemented, in `decode.rs` files beside the planned encoders.
+Their streaming decoders read the container fields in pieces of any size
+and pass the body to an `Inflater`, checksumming its output as it goes;
+the one-shot functions decode the body into one vector.
+
+- zlib: the header check, method and window size (CINFO) are verified;
+  the window size is the ceiling of the history, so a match reaching
+  farther back is an error even when the bytes are in the output. A
+  preset dictionary (FDICT) must have the stream's Adler-32 identifier;
+  its last window's worth of bytes becomes the history.
+- gzip: concatenated members decode as one stream by default, each with
+  fresh history. The header CRC (FHCRC) is the low 16 bits of a CRC-32
+  kept with its full 32-bit state over the whole header. The extra field,
+  file name and comment are bounded by `GzipOptions`; the first member's
+  header is reported. Bytes after a member that do not start another one
+  are trailing data.
