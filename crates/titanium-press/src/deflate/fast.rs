@@ -9,6 +9,10 @@
 //! refills eight bytes at a time but decodes one symbol per refill and
 //! copies exactly. Near the end of the input the state machine decodes
 //! one symbol at a time instead.
+//!
+//! Kernels for some processors ([`crate::accel`], family `Inflate`) run
+//! the same loop with their instructions and their own margins before
+//! it; they decode exactly like it.
 
 use super::DecodeError;
 use super::huffman::{
@@ -17,6 +21,7 @@ use super::huffman::{
 };
 use super::inflate::{Core, State, copy_any};
 use super::window::Window;
+use crate::accel::{self, Backend, Candidate};
 
 /// Input bytes the loop needs: two refills of eight bytes, the first of
 /// which advances by at most seven.
@@ -25,9 +30,43 @@ pub(super) const IN_MARGIN: usize = 15;
 /// overrun of its last chunk.
 pub(crate) const OUT_MARGIN: usize = 2 + 258 + 16 + 4;
 
+#[cfg(all(target_arch = "x86_64", not(titanium_press_force_soft)))]
+mod x86_64;
+
+#[cfg(test)]
+mod tests;
+
+/// A kernel of the decoding loop: decodes like [`Core::fast`] without
+/// `EXACT`, from the same state, while its own margins allow, and returns
+/// whether it stopped at the end of the block.
+pub(super) type Kernel =
+    fn(&mut Core, &[u8], &mut usize, &mut [u8], &mut usize, &Window) -> Result<bool, DecodeError>;
+
+/// The kernels of the decoding loop, the best first.
+#[cfg(all(target_arch = "x86_64", not(titanium_press_force_soft)))]
+const CANDIDATES: &[Candidate<Kernel>] = &x86_64::CANDIDATES;
+/// The kernels of the decoding loop, the best first.
+#[cfg(not(all(target_arch = "x86_64", not(titanium_press_force_soft))))]
+const CANDIDATES: &[Candidate<Kernel>] = &[];
+
+/// The kernel that [`accel`] selects, or `None` for the portable loop.
+#[cfg(not(test))]
+fn kernel() -> Option<Kernel> {
+    accel::select(CANDIDATES).map(|(_, k)| k)
+}
+
+/// The kernel that [`accel`] selects, or the one this thread's test
+/// chose ([`tests::FORCED`]).
+#[cfg(test)]
+fn kernel() -> Option<Kernel> {
+    tests::FORCED
+        .get()
+        .unwrap_or_else(|| accel::select(CANDIDATES).map(|(_, k)| k))
+}
+
 /// The backend of the decoding loop now ([`crate::accel`]).
-pub(crate) fn backend() -> crate::accel::Backend {
-    crate::accel::select::<()>(&[]).map_or(crate::accel::Backend::PORTABLE, |(b, ())| b)
+pub(crate) fn backend() -> Backend {
+    accel::select(CANDIDATES).map_or(Backend::PORTABLE, |(b, _)| b)
 }
 
 /// Loads eight little-endian bytes.
@@ -39,6 +78,31 @@ fn load_u64(input: &[u8], at: usize) -> u64 {
 }
 
 impl Core {
+    /// Decodes literals and matches with the kernel that [`accel`]
+    /// selects while its margins allow, then with the portable loop
+    /// ([`Core::fast`]), first while [`OUT_MARGIN`] output bytes remain,
+    /// then in its exact mode. Returns whether it stopped at the end of
+    /// the block; a match that does not fit is left in [`State::Copy`].
+    /// Needs [`IN_MARGIN`] input bytes.
+    pub(super) fn fast_any(
+        &mut self,
+        input: &[u8],
+        ip: &mut usize,
+        out: &mut [u8],
+        op: &mut usize,
+        window: &Window,
+    ) -> Result<bool, DecodeError> {
+        if let Some(kernel) = kernel()
+            && kernel(self, input, ip, out, op, window)?
+        {
+            return Ok(true);
+        }
+        Ok(
+            (out.len() - *op >= OUT_MARGIN && self.fast::<false>(input, ip, out, op, window)?)
+                || self.fast::<true>(input, ip, out, op, window)?,
+        )
+    }
+
     /// Decodes literals and matches while the margins allow. Returns
     /// whether it stopped at the end of the block.
     ///

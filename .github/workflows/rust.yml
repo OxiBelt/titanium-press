@@ -176,11 +176,11 @@ jobs:
       - name: x86-64 kernels
         env:
           RUSTFLAGS: >-
-            -C target-feature=+sse4.1,+pclmulqdq,+avx2,+vpclmulqdq,+avx512f,+avx512bw,+avx512vnni
+            -C target-feature=+sse4.1,+pclmulqdq,+avx2,+vpclmulqdq,+avx512f,+avx512bw,+avx512vnni,+bmi1,+bmi2,+ssse3
         run: >-
           cargo miri test -p titanium-press --lib --locked --
           checksum::crc32::tests::kernels checksum::crc32::x86_64
-          checksum::adler32::tests::kernels
+          checksum::adler32::tests::kernels deflate::fast::
 
       - name: aarch64 kernels
         env:

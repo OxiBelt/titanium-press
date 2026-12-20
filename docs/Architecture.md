@@ -169,6 +169,7 @@ The kernels so far:
 | Family | Kernels, the best first | Kinds |
 |---|---|---|
 | CRC-32 | x86-64: VPCLMULQDQ on four 512-bit (AVX-512) or 256-bit (AVX2) vectors, PCLMULQDQ on four 128-bit lanes with a Barrett reduction; aarch64: the CRC32X instruction on three interleaved streams combined with PMULL, or on one stream | Dedicated; the VPCLMULQDQ ones also SIMD |
+| Inflate | x86-64: BMI1/BMI2 with SSSE3 match copies, BMI1/BMI2 alone | Dedicated; the first also SIMD |
 | Adler-32 | x86-64: AVX-512 with VNNI (VPDPBUSD), AVX-512BW, AVX2 (PSADBW byte sums, PMADDUBSW weighted sums); aarch64: Advanced SIMD | SIMD |
 
 Inputs shorter than a kernel's minimum (32 bytes for CRC-32 on x86-64,
@@ -176,6 +177,17 @@ Inputs shorter than a kernel's minimum (32 bytes for CRC-32 on x86-64,
 reports the kernel used for longer ones. The CRC-32 folding and shift
 constants are derived in the modules' documentation and recomputed from
 the polynomial by the tests.
+
+The decoder's kernels run the portable fast loop's decoding, on the same
+tables with the same checks in the same order, with the next table entry
+looked up before each refill, bit fields extracted with `shrx` and
+`bzhi`, input loads and literal stores without bounds checks, and
+(SSSE3) 16-byte match copies with a `pshufb` repeat for distances below
+16. Their bounds follow from the loop's input and output margins,
+checked once per iteration; table lookups and matches that reach into
+the streaming window stay bounds-checked. A kernel stops at its own,
+larger output margin (291 bytes) and leaves the rest of the block to the
+portable loop. aarch64 uses the portable loop.
 
 ### Unsafe code
 

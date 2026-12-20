@@ -14,7 +14,7 @@
 //! after the end of the stream stay unconsumed for a container trailer.
 
 use super::DecodeError;
-use super::fast::{IN_MARGIN, OUT_MARGIN, copy_match};
+use super::fast::{IN_MARGIN, copy_match};
 use super::huffman::{
     self, DIST_BITS, DIST_ENOUGH, DIST_TEMPLATES, END_OF_BLOCK, EXCEPTIONAL, Kind, LITERAL,
     LITLEN_BITS, LITLEN_ENOUGH, LITLEN_TEMPLATES, PRECODE_BITS, PRECODE_ENOUGH, PRECODE_TEMPLATES,
@@ -302,10 +302,7 @@ impl Core {
                 }
                 State::Body => {
                     if input.len() - *ip >= IN_MARGIN {
-                        let end = (out.len() - *op >= OUT_MARGIN
-                            && self.fast::<false>(input, ip, out, op, window)?)
-                            || self.fast::<true>(input, ip, out, op, window)?;
-                        if end {
+                        if self.fast_any(input, ip, out, op, window)? {
                             self.end_block(ip);
                             continue;
                         }
