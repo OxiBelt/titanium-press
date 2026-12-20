@@ -6,6 +6,14 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: the raw DEFLATE encoder (`deflate::Deflater`,
+  `deflate::deflate`) with levels 0 to 9 (`deflate::Level`): stored
+  blocks at level 0, greedy hash-chain matching at levels 1 to 3 and lazy
+  matching at levels 4 to 9, with each block emitted as the smallest of a
+  stored, fixed or dynamic block. Its output does not depend on how the
+  input is split; `flush` makes a sync flush. The zlib (`zlib::Encoder`,
+  `zlib::compress`, with preset dictionaries) and gzip (`gzip::Encoder`,
+  `gzip::compress`, with optional header fields) writers wrap it.
 - `titanium-press`: zlib (RFC 1950) and gzip (RFC 1952) decoders, streaming
   (`zlib::Decoder`, `gzip::Decoder`) and one-shot (`zlib::decompress`,
   `zlib::decompress_with_dictionary`, `gzip::decompress`). zlib: header

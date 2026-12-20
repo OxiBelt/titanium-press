@@ -8,7 +8,7 @@ it.
 
 | Crate | Published | Status |
 |---|---|---|
-| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection and the DEFLATE, zlib and gzip decoders implemented; other codecs planned |
+| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection and the DEFLATE, zlib and gzip decoders and encoders implemented; other codecs planned |
 | `titanium-press-e2e` | No (test tooling) | The [Docker end-to-end](../tests/e2e/README.md) peer; reports no capabilities yet |
 
 The project starts with a single published crate. Splitting a format into
@@ -78,7 +78,7 @@ history and keeps no window.
 ## zlib and gzip decoders
 
 `titanium_press::zlib` and `titanium_press::gzip` wrap the DEFLATE decoder;
-they are implemented, in `decode.rs` files beside the planned encoders.
+they are implemented in `decode.rs` files beside the encoders.
 Their streaming decoders read the container fields in pieces of any size
 and pass the body to an `Inflater`, checksumming its output as it goes;
 the one-shot functions decode the body into one vector.
@@ -94,3 +94,23 @@ the one-shot functions decode the body into one vector.
   file name and comment are bounded by `GzipOptions`; the first member's
   header is reported. Bytes after a member that do not start another one
   are trailing data.
+
+## DEFLATE encoder
+
+`titanium_press::deflate::Deflater` (streaming) and `deflate::deflate`
+(one shot) compress at a `Level` from 0 to 9, in `deflate/encode/`:
+
+- `matcher`: a 64 KiB sliding window with 3-byte hash chains (zlib's
+  level table: greedy parsing at levels 1 to 3, lazy matching at 4 to
+  9). Every candidate match is compared byte by byte; a hash hit alone
+  proves nothing.
+- `block`: blocks of at most 16384 symbols, each written as the
+  smallest of a stored, fixed or dynamic block by exact bit count.
+- `huffman`: length-limited canonical codes (15 bits, 7 for the
+  code-length code), always complete.
+- `writer`: the 64-bit bit writer.
+
+The parser only advances with a full lookahead and the window slides at
+fixed positions, so the output does not depend on how the input is
+split, except at a `flush` (a sync flush). `zlib::Encoder` (with preset
+dictionaries) and `gzip::Encoder` (with optional header fields) wrap it.

@@ -21,5 +21,7 @@
 //! ```
 
 mod decode;
+mod encode;
 
 pub use decode::{Decoder, decompress, decompress_with_dictionary};
+pub use encode::{Encoder, compress};

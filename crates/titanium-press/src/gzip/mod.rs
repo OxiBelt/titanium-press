@@ -28,9 +28,11 @@
 //! ```
 
 mod decode;
+mod encode;
 mod header;
 
 pub use decode::{Decoder, GzipOptions, decompress, decompress_with};
+pub use encode::{Encoder, EncoderBuilder, HeaderFieldError, compress};
 
 /// The fields of a gzip member header.
 ///

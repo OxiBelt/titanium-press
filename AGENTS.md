@@ -5,7 +5,7 @@ gzip containers, Zstandard, Brotli, xz, bzip2 and LZ4. Its architecture is
 described in [Architecture](docs/Architecture.md) and its status in
 [Roadmap](docs/Roadmap.md). The repository foundation, the `Format` type
 (format names and magic-byte detection) and the DEFLATE, zlib and gzip
-decoders exist; no encoder is implemented yet.
+decoders and encoders exist; the other formats are not implemented yet.
 
 ## Source of truth
 

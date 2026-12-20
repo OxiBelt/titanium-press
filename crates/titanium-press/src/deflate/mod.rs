@@ -1,4 +1,7 @@
-//! Raw DEFLATE decoding (RFC 1951).
+//! Raw DEFLATE (RFC 1951): decoding and encoding.
+//!
+//! [`Deflater`] and [`deflate`] compress at a [`Level`] from 0 (stored)
+//! to 9.
 //!
 //! [`Inflater`] is a streaming decoder without I/O: it takes input and
 //! output slices of any size and gives the same result however they are
@@ -30,12 +33,14 @@
 //! against the history that exists; malformed input is an error, never
 //! a panic. [`InflateOptions::max_output`] bounds the decoded size.
 
+mod encode;
 mod error;
 mod fast;
 mod huffman;
 mod inflate;
 mod window;
 
+pub use encode::{Deflater, Level, deflate};
 pub use error::DecodeError;
 pub use inflate::Status;
 
