@@ -4,8 +4,9 @@ members = [
   "crates/titanium-press",
   "crates/titanium-press-e2e",
 ]
-# The cargo-fuzz project has its own workspace and lockfile (fuzz/README.md).
-exclude = ["fuzz"]
+# The cargo-fuzz project and the benchmark harness have their own workspaces
+# and lockfiles (fuzz/README.md, bench/README.md).
+exclude = ["bench", "fuzz"]
 
 [workspace.package]
 # Development version: releases stage the tag version in a disposable

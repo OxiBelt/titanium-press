@@ -6,6 +6,8 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- Benchmark harness (`bench/`, unpublished): titanium-press against zlib-rs,
+  miniz_oxide and libdeflate, and the history-window experiments.
 - End-to-end tests: the `titanium-press-e2e` peer compresses and
   decompresses `gzip` and `zlib` (standard input to standard output,
   streaming, default level), so the titanium-press scenarios of both

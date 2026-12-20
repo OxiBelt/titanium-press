@@ -1,0 +1,30 @@
+# Benchmark harness for titanium-press: DEFLATE, zlib and gzip against
+# zlib-rs (through flate2), miniz_oxide and libdeflate (C), plus the
+# history-window experiments ported from the Lean research. It is not a
+# member of the workspace (the root Cargo.toml excludes it): it has its own
+# lockfile and is never published. See README.md.
+[package]
+name = "titanium-press-bench"
+description = "Throughput and ratio benchmarks of titanium-press against other DEFLATE implementations"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100.0"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+titanium-press = { path = "../crates/titanium-press" }
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+miniz_oxide = "0.8"
+libdeflater = "1.27"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+debug = "line-tables-only"
+
+[lints.rust]
+# The counting allocator implements `GlobalAlloc`, which is unsafe.
+unsafe_code = "allow"

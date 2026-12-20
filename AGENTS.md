@@ -29,6 +29,9 @@ Current layout:
   fuzz findings.
 - `tests/scripts/`: portable repository checks and their regression tests.
 - `tests/e2e/`: Docker end-to-end matrix and its harness tests.
+- `bench/`: throughput benchmarks against other DEFLATE implementations,
+  outside the workspace with its own lockfile
+  ([Benchmarks](bench/README.md)).
 - `fuzz/`: cargo-fuzz targets for the format detection, decoders and
   encoders, outside the workspace with its own lockfile
   ([Fuzz targets](fuzz/README.md)).
