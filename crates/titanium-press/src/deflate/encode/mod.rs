@@ -184,6 +184,16 @@ fn write_level0(pending: &mut Vec<u8>, mut input: &[u8], w: &mut BitWriter, out:
 #[must_use]
 pub fn deflate(input: &[u8], level: Level) -> Vec<u8> {
     let mut output = Vec::with_capacity(output_estimate(input.len(), level));
+    // Only this entry point knows the input cannot grow or be
+    // preceded by a dictionary. Every link index fits the smaller
+    // table, so every lookup agrees with the streaming parser.
+    if input.len() <= chain::SHORT_INPUT && level.get() >= 2 {
+        let mut stream = Stream::new(chain::ShortChain::new(level.config()));
+        let mut writer = BitWriter::new();
+        stream.write(input, &mut writer, &mut output);
+        stream.finish(&mut writer, &mut output);
+        return output;
+    }
     let mut deflater = Deflater::new(level);
     deflater.write(input, &mut output);
     deflater.finish(&mut output);
@@ -247,6 +257,25 @@ mod tests {
         assert_eq!(deflate(b"", Level::NONE), [0x01, 0x00, 0x00, 0xff, 0xff]);
         for level in levels().skip(1) {
             assert_eq!(deflate(b"", level), [0x03, 0x00], "{level:?}");
+        }
+    }
+
+    #[test]
+    fn short_one_shot_uses_the_same_links_as_streaming() {
+        let limit = chain::SHORT_INPUT;
+        let mut data: Vec<u8> = (0..=limit).map(|i| (i % 5) as u8).collect();
+        for (i, byte) in data[..limit / 2].iter_mut().enumerate() {
+            *byte = (i.wrapping_mul(113) ^ (i >> 8)) as u8;
+        }
+        for n in [0, 1, 3, 4, 265, 266, limit - 1, limit, limit + 1] {
+            for level in levels() {
+                let input = &data[..n];
+                assert_eq!(
+                    deflate(input, level),
+                    chunked(input, level, &[1, 255, 7, 4097]),
+                    "{n} {level:?}"
+                );
+            }
         }
     }
 

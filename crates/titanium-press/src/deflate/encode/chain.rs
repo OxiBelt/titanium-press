@@ -1,18 +1,18 @@
 //! Levels 2 to 9: greedy or lazy parsing with hash chains.
 //!
-//! Every table holds positions in the ring of the [`Window`], as at
-//! level 1. A table of the latest position of each 3-byte hash finds the
-//! 3-byte matches. A table of the latest position of each 4-byte hash,
-//! and for every position the ones before it with its hash, form the
-//! chains that find the longer ones. A chain is followed while its
-//! positions are in the window: an entry that is older names a position
-//! that holds other bytes of the stream, and like every candidate it
-//! only counts when the bytes there match.
+//! The tables hold positions in the ring of the [`Window`]. A 3-byte
+//! hash finds nearby triples. A chain normally links positions with the
+//! same 4-byte hash. When very few symbols make literals cheap and
+//! 4-byte prefixes common, the parser switches to an 8-byte key.
+//! Entries from another key width or an earlier turn of the ring can
+//! give false candidates. Every match still needs a valid distance and
+//! a byte comparison.
 //!
-//! How short a match may be depends on the block before: a match is
-//! taken if matches that short cost less there than their bytes would
-//! as literals. In DNA or digits, whose literals take few bits, short
-//! matches cost more than that.
+//! The preceding block predicts the useful match length. A small
+//! sample of the actual lookahead can override this prediction within
+//! the block. Probes are tied to parse positions, never write sizes.
+
+mod search;
 
 use super::block::MatchCosts;
 use super::huffman::build_lengths;
@@ -21,6 +21,12 @@ use super::ring::{RING_SIZE, Ring, SPAN, View};
 use super::window::{BLOCK_BYTES, BLOCK_SEQS, MAX_MATCH, Parser, WSIZE, Window};
 
 const MIN_MATCH: usize = 3;
+/// For four equally likely symbols, nine literals cost about as much
+/// as the fallback 18-bit match. Index most of that prefix at once.
+const LONG_KEY: usize = 8;
+const LONG_MIN: usize = 9;
+const PROBE_INTERVAL: usize = 4096;
+const PROBE_BYTES: usize = 256;
 const HASH3_BITS: u32 = 15;
 const HASH3_SIZE: usize = 1 << HASH3_BITS;
 /// A 3-byte match counts only this near: farther back it costs more
@@ -37,6 +43,7 @@ const INPUT_SAMPLE: usize = 4096;
 const MATCH_BITS: u32 = 18 * 16;
 
 const _: () = assert!(MAX_MATCH + 8 <= SPAN);
+const _: () = assert!(PROBE_BYTES <= MAX_MATCH);
 
 /// The hashes of the 3 and of the 4 bytes of `bytes`, little-endian.
 #[inline(always)]
@@ -77,21 +84,21 @@ fn u32_in(span: &[u8; SPAN], at: usize) -> u32 {
 struct Heads {
     /// The latest position with its 3-byte hash.
     near: u16,
-    /// Its link: the four latest positions with its 4-byte hash.
+    /// Its link: the four latest positions with its chain hash.
     link: u64,
 }
 
 /// The hash tables.
 #[derive(Clone)]
-struct Tables {
+struct Tables<const N: usize = WSIZE> {
     /// The latest position of each 3-byte hash.
     head3: Box<[u16; HASH3_SIZE]>,
-    /// The latest position of each 4-byte hash.
+    /// The latest position of each chain hash.
     head4: Box<[u16; RING_SIZE]>,
-    /// The link of each of the last 32 KiB positions: the four positions
-    /// before it in its chain, the nearest one in the low 16 bits. A
-    /// walk reads memory once in four steps, and can read ahead.
-    links: Box<[u64; WSIZE]>,
+    /// Each link holds the four preceding positions in its chain,
+    /// nearest first in the low 16 bits. A walk reads memory once
+    /// in four steps and can read ahead.
+    links: Box<[u64; N]>,
 }
 
 fn table<T: Copy + Default, const N: usize>() -> Box<[T; N]> {
@@ -101,8 +108,8 @@ fn table<T: Copy + Default, const N: usize>() -> Box<[T; N]> {
         .unwrap_or_else(|_| Box::new([T::default(); N]))
 }
 
-impl Tables {
-    fn refs(&mut self) -> Refs<'_> {
+impl<const N: usize> Tables<N> {
+    fn refs(&mut self) -> Refs<'_, N> {
         Refs {
             head3: &mut self.head3,
             head4: &mut self.head4,
@@ -113,17 +120,17 @@ impl Tables {
 
 /// The tables of [`Tables`]. A parser works through this, so that their
 /// addresses stay in registers.
-struct Refs<'a> {
+struct Refs<'a, const N: usize> {
     head3: &'a mut [u16; HASH3_SIZE],
     head4: &'a mut [u16; RING_SIZE],
-    links: &'a mut [u64; WSIZE],
+    links: &'a mut [u64; N],
 }
 
-impl Refs<'_> {
-    /// The link of the position `at`, if it is one of the last 32 KiB.
+impl<const N: usize> Refs<'_, N> {
+    /// The link at `at` if still in the last `N` positions.
     #[inline(always)]
     fn link(&self, at: u16) -> u64 {
-        self.links[usize::from(at) % WSIZE]
+        self.links[usize::from(at) % N]
     }
 
     /// Enters the position `at`, where `bytes` are the next 4 bytes.
@@ -131,87 +138,41 @@ impl Refs<'_> {
     fn insert(&mut self, at: u16, bytes: u32) -> Heads {
         let (h3, h4) = hashes(bytes);
         let near = core::mem::replace(&mut self.head3[h3], at);
-        let first = core::mem::replace(&mut self.head4[usize::from(h4)], at);
-        let link = self.link(first) << 16 | u64::from(first);
-        self.links[usize::from(at) % WSIZE] = link;
-        Heads { near, link }
+        self.push(at, h4, near)
     }
 
-    /// Looks for the longest match at the position `at` of `ring` that
-    /// is longer than `best`, which is at least 2: returns its length
-    /// and its distance, or `best` and 0. `heads` is what the tables
-    /// held when `at` was entered. The search follows at most `depth`
-    /// links of the chain and stops at a match of `nice` bytes.
+    // Reuse the chain table across key changes. A position entered
+    // one step ahead may still have the preceding key. Skipping the
+    // near table here saves a write per byte when triples cannot win.
     #[inline(always)]
-    fn longest_match(
-        &self,
-        ring: View<'_>,
-        at: u16,
-        heads: Heads,
-        mut best: usize,
-        mut depth: u32,
-        nice: usize,
-    ) -> (usize, u16) {
-        let x = ring.span(at);
-        let here = u32_in(x, 0);
-        let mut best_dist = 0;
-        if best < MIN_MATCH {
-            let dist = at.wrapping_sub(heads.near);
-            let near = usize::from(dist.wrapping_sub(1)) < NEAR;
-            if near && (ring.u32_at(heads.near) ^ here) << 8 == 0 {
-                best = MIN_MATCH;
-                best_dist = dist;
-            }
+    fn enter<const LONG: bool>(&mut self, at: u16, ring: View<'_>) -> Heads {
+        if LONG {
+            let hash = ring.u64_at(at).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 48;
+            self.push(at, hash as u16, 0)
+        } else {
+            self.insert(at, ring.u32_at(at))
         }
-        // A longer match has the same 4 bytes that end one past the best
-        // length, and the same first 4 bytes.
-        let mut tail = best.saturating_sub(3).min(MAX_MATCH - 3);
-        let mut want = u32_in(x, tail);
-        let mut link = heads.link;
-        'walk: while depth != 0 {
-            depth -= 1;
-            // The link of the last position is read before the walk gets
-            // there.
-            let link_after = self.link((link >> 48) as u16);
-            for hop in 0..4 {
-                // A position that is not in the window ends the chain:
-                // the link there is that of another position.
-                let from = (link >> (16 * hop)) as u16;
-                let dist = at.wrapping_sub(from);
-                if usize::from(dist.wrapping_sub(1)) >= WSIZE {
-                    break 'walk;
-                }
-                let y = ring.span(from);
-                if u32_in(y, tail) == want && u32_in(y, 0) == here {
-                    let len = extend(x, y, 4);
-                    if len > best {
-                        best = len;
-                        best_dist = dist;
-                        if len >= nice {
-                            break 'walk;
-                        }
-                        tail = (len - 3).min(MAX_MATCH - 3);
-                        want = u32_in(x, tail);
-                    }
-                }
-            }
-            link = link_after;
-        }
-        (best, best_dist)
+    }
+
+    #[inline(always)]
+    fn push(&mut self, at: u16, h4: u16, near: u16) -> Heads {
+        let first = core::mem::replace(&mut self.head4[usize::from(h4)], at);
+        let link = self.link(first) << 16 | u64::from(first);
+        self.links[usize::from(at) % N] = link;
+        Heads { near, link }
     }
 }
 
-/// Searches at the stream offset `p`, which at least 4 bytes follow, as
-/// [`Refs::longest_match`], and enters the position after it if as many
-/// follow that. With `TAIL`, the input ends at `end`, and so does a
-/// match.
+/// Search at stream offset `p` with a full key available. Enter the
+/// next position if its key also fits. With `TAIL`, cap the match at
+/// the actual input end.
 #[inline(always)]
 #[allow(
     clippy::too_many_arguments,
     reason = "the state of the hot loop, in registers"
 )]
-fn search<const TAIL: bool>(
-    tables: &mut Refs<'_>,
+fn search<const TAIL: bool, const LONG: bool, const N: usize>(
+    tables: &mut Refs<'_, N>,
     ring: View<'_>,
     ahead: &mut Ahead,
     end: usize,
@@ -224,14 +185,14 @@ fn search<const TAIL: bool>(
     let heads = if ahead.entered {
         ahead.heads
     } else {
-        tables.insert(at, ring.u32_at(at))
+        tables.enter::<LONG>(at, ring)
     };
-    ahead.entered = !TAIL || end - p > 4;
+    ahead.entered = !TAIL || end - p > key_len::<LONG>();
     if ahead.entered {
         let after = at.wrapping_add(1);
-        ahead.heads = tables.insert(after, ring.u32_at(after));
+        ahead.heads = tables.enter::<LONG>(after, ring);
     }
-    let (len, dist) = tables.longest_match(ring, at, heads, best, depth, nice);
+    let (len, dist) = tables.longest_match::<LONG>(ring, p, heads, best, depth, nice);
     if TAIL {
         (len.min(end - p), dist)
     } else {
@@ -239,10 +200,10 @@ fn search<const TAIL: bool>(
     }
 }
 
-/// The position after the last one searched, when the tables have it
-/// already. Entering a position before the search at the one before it
-/// starts the reads of its table entries early; the search does not see
-/// it, because the chains only lead back.
+/// Save the heads of the next position to start its table reads
+/// early. The current search starts from the preceding snapshot.
+/// An interior key may use the new entry but must still point back
+/// after subtracting the key offset.
 #[derive(Clone, Copy, Default)]
 struct Ahead {
     entered: bool,
@@ -250,10 +211,18 @@ struct Ahead {
     heads: Heads,
 }
 
-/// The parser of the levels 2 to 9.
+/// Streaming always keeps a whole window of links.
+pub(super) type Chain = Chains<WSIZE>;
+
+/// The short one-shot parser can only enter positions below this bound.
+pub(super) const SHORT_INPUT: usize = NEAR;
+pub(super) type ShortChain = Chains<SHORT_INPUT>;
+
+/// The parser of levels 2 to 9, with one link per possible position
+/// up to the window size. All other tables have their usual sizes.
 #[derive(Clone)]
-pub(super) struct Chain {
-    tables: Tables,
+pub(super) struct Chains<const N: usize> {
+    tables: Tables<N>,
     /// Whether the tables have the parse position.
     ahead: Ahead,
     /// The length of the match found one position back that is not
@@ -267,15 +236,19 @@ pub(super) struct Chain {
     nice: usize,
     /// Whether a match waits for the search at the next position.
     lazy: bool,
-    /// A shorter match is not taken in the current block.
+    /// The minimum predicted from the preceding block.
     min_len: usize,
     /// The bits, in sixteenths, of a literal of the block that ends, in
     /// a code of literals alone; 0 if the block is too short to tell,
     /// under 4096 bytes.
     literal_bits: u32,
+    /// Next probe relative to the block, independent of ring rebasing.
+    next_sample: usize,
+    /// Key width until the next probe, including a possible short tail.
+    long: bool,
 }
 
-impl Chain {
+impl<const N: usize> Chains<N> {
     pub(super) fn new(config: Config) -> Self {
         Self {
             tables: Tables {
@@ -291,14 +264,16 @@ impl Chain {
             lazy: config.strategy == Strategy::Lazy,
             min_len: MIN_MATCH,
             literal_bits: 0,
+            next_sample: 0,
+            long: false,
         }
     }
 }
 
-impl Parser for Chain {
+impl<const N: usize> Parser for Chains<N> {
     /// The rest of a longest match that starts one position back, and
-    /// the 4 bytes that the hash of its last position covers.
-    const LOOKAHEAD: usize = MAX_MATCH + 4;
+    /// the longest hash key at the following position.
+    const LOOKAHEAD: usize = MAX_MATCH + LONG_KEY;
     /// A match that starts one position back reaches 32 KiB before it.
     const BACK: usize = WSIZE + 1;
 
@@ -328,25 +303,91 @@ impl Parser for Chain {
     }
 
     fn block_written(&mut self, costs: Option<MatchCosts>) {
+        self.next_sample = 0;
         self.min_len = shortest_match(self.literal_bits, costs);
     }
 
     #[inline(always)]
     fn run<const TAIL: bool>(&mut self, window: &mut Window, stop: usize) -> bool {
+        loop {
+            let mut limit = stop;
+            if !TAIL {
+                let relative = window.pos - window.block_start;
+                // Only normal parsing guarantees the entire sample.
+                // Recheck after the sampled span, at the next parse
+                // position. A short run of zeroes may be followed by
+                // quite different bytes.
+                if relative >= self.next_sample {
+                    self.long = few_symbols(window.ring.view().span(window.pos as u16));
+                    self.next_sample = relative
+                        + if self.long {
+                            PROBE_BYTES
+                        } else {
+                            PROBE_INTERVAL
+                        };
+                }
+                limit = limit.min(window.block_start + self.next_sample - 1);
+            }
+            let full = if self.long {
+                self.parse::<TAIL, true>(window, limit)
+            } else {
+                self.parse::<TAIL, false>(window, limit)
+            };
+            if full || window.pos > stop {
+                return full;
+            }
+        }
+    }
+}
+
+const fn key_len<const LONG: bool>() -> usize {
+    if LONG { LONG_KEY } else { 4 }
+}
+
+/// A fifth symbol allows occasional outliers. Stop at the sixth,
+/// usually after just a few bytes of a heterogeneous input.
+fn few_symbols(span: &[u8; SPAN]) -> bool {
+    let mut seen = [false; 256];
+    let mut count = 0;
+    for &byte in &span[..PROBE_BYTES] {
+        if !core::mem::replace(&mut seen[usize::from(byte)], true) {
+            count += 1;
+            if count > 5 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+impl<const N: usize> Chains<N> {
+    fn parse<const TAIL: bool, const LONG: bool>(
+        &mut self,
+        window: &mut Window,
+        stop: usize,
+    ) -> bool {
         let ring = window.ring.view();
         let tables = &mut self.tables.refs();
         let block = &mut window.block;
         let end = window.end;
         let (depth, nice, lazy) = (self.depth, self.nice, self.lazy);
-        let min_len = self.min_len;
+        // On leaving a small alphabet, an eight- or nine-byte
+        // prediction can hide useful matches for almost a full block.
+        let min_len = if LONG {
+            LONG_MIN
+        } else if self.min_len >= LONG_KEY {
+            MIN_MATCH
+        } else {
+            self.min_len
+        };
         let block_end = window.block_start + BLOCK_BYTES;
         let mut pos = window.pos;
         let mut run_start = window.run_start;
         let (mut held_len, mut held_dist) = (self.held_len, self.held_dist);
         let mut ahead = self.ahead;
         let full = loop {
-            // Fewer than 4 bytes cannot be hashed.
-            let short = TAIL && end - pos < 4;
+            // At the tail a whole key may no longer fit.
+            let short = TAIL && end - pos < key_len::<LONG>();
             if held_len == 0 {
                 if pos >= block_end || block.seq_count() >= BLOCK_SEQS {
                     break true;
@@ -357,7 +398,16 @@ impl Parser for Chain {
                 let (len, dist) = if short {
                     (0, 0)
                 } else {
-                    search::<TAIL>(tables, ring, &mut ahead, end, pos, min_len - 1, depth, nice)
+                    search::<TAIL, LONG, N>(
+                        tables,
+                        ring,
+                        &mut ahead,
+                        end,
+                        pos,
+                        min_len - 1,
+                        depth,
+                        nice,
+                    )
                 };
                 pos += 1;
                 if len < min_len {
@@ -381,7 +431,7 @@ impl Parser for Chain {
                     break false;
                 }
                 if !short {
-                    let (len, dist) = search::<TAIL>(
+                    let (len, dist) = search::<TAIL, LONG, N>(
                         tables,
                         ring,
                         &mut ahead,
@@ -405,16 +455,16 @@ impl Parser for Chain {
             block.seq(start - run_start, held_len, usize::from(held_dist));
             let next = start + held_len;
             let last = if TAIL {
-                next.min(end.saturating_sub(3))
+                next.min(end.saturating_sub(key_len::<LONG>() - 1))
             } else {
                 next
             };
             for p in pos + usize::from(ahead.entered)..last {
-                tables.insert(p as u16, ring.u32_at(p as u16));
+                tables.enter::<LONG>(p as u16, ring);
             }
-            ahead.entered = !TAIL || end - next >= 4;
+            ahead.entered = !TAIL || end - next >= key_len::<LONG>();
             if ahead.entered {
-                ahead.heads = tables.insert(next as u16, ring.u32_at(next as u16));
+                ahead.heads = tables.enter::<LONG>(next as u16, ring);
             }
             pos = next;
             run_start = next;
@@ -506,6 +556,23 @@ mod tests {
     }
 
     #[test]
+    fn the_local_probe_counts_the_whole_span() {
+        let mut data = [0; SPAN];
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = (i % 5) as u8;
+        }
+        data[PROBE_BYTES] = 6;
+        assert!(few_symbols(&data));
+        data[PROBE_BYTES - 1] = 5;
+        assert!(!few_symbols(&data));
+        // A stride-three sample would see only the zeroes.
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = if i % 3 == 0 { 0 } else { i as u8 };
+        }
+        assert!(!few_symbols(&data));
+    }
+
+    #[test]
     fn hashes_stay_in_range() {
         let mut next = rng(1);
         for _ in 0..10_000 {
@@ -552,7 +619,7 @@ mod tests {
                 continue;
             }
             // More links than a chain can have.
-            let (len, dist) = tables.longest_match(view, at, heads, 2, 10_000, MAX_MATCH);
+            let (len, dist) = tables.longest_match::<false>(view, p, heads, 2, 10_000, MAX_MATCH);
             let expected = brute_force(&data, p);
             if expected >= 4 {
                 assert_eq!(len, expected, "{p}");
@@ -594,14 +661,18 @@ mod tests {
         for p in 0..=last {
             heads = tables.insert(p, view.u32_at(p));
         }
-        let search = |depth, nice| tables.longest_match(view, last, heads, 2, depth, nice);
+        let search = |depth, nice| {
+            tables.longest_match::<false>(view, usize::from(last), heads, 2, depth, nice)
+        };
         assert_eq!(search(1, MAX_MATCH), (MAX_MATCH, 1000));
         assert_eq!(search(8, MAX_MATCH), (MAX_MATCH, 1000));
         // Without the chain, the 3-byte table still finds its match.
         assert_eq!(search(0, MAX_MATCH), (3, 1000));
         assert_eq!(search(8, 4), (MAX_MATCH, 1000));
         // A match of the best length so far or less is no result.
-        let held = |best| tables.longest_match(view, last, heads, best, 8, MAX_MATCH);
+        let held = |best| {
+            tables.longest_match::<false>(view, usize::from(last), heads, best, 8, MAX_MATCH)
+        };
         assert_eq!(held(MAX_MATCH - 1), (MAX_MATCH, 1000));
         assert_eq!(held(MAX_MATCH), (MAX_MATCH, 0));
     }
@@ -625,11 +696,11 @@ mod tests {
             for p in 0..=pos as u16 {
                 heads = tables.insert(p, view.u32_at(p));
             }
-            let result = tables.longest_match(view, pos as u16, heads, 2, 8, MAX_MATCH);
+            let result = tables.longest_match::<false>(view, pos, heads, 2, 8, MAX_MATCH);
             let expected = if found { (3, dist as u16) } else { (2, 0) };
             assert_eq!(result, expected, "{dist}");
             // A held match of 3 bytes or more needs a longer one.
-            let result = tables.longest_match(view, pos as u16, heads, 3, 8, MAX_MATCH);
+            let result = tables.longest_match::<false>(view, pos, heads, 3, 8, MAX_MATCH);
             assert_eq!(result, (3, 0), "{dist}");
         }
     }
@@ -665,7 +736,14 @@ mod tests {
                 link,
             };
             let best = 2 + next() as usize % 8;
-            let (len, dist) = tables.longest_match(view, at, heads, best, 40, MAX_MATCH);
+            let (len, dist) = tables.longest_match::<false>(
+                view,
+                RING_SIZE + usize::from(at),
+                heads,
+                best,
+                40,
+                MAX_MATCH,
+            );
             if dist == 0 {
                 assert_eq!(len, best);
                 continue;

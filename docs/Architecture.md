@@ -130,16 +130,24 @@ the one-shot functions decode the body into one vector.
 - `fast` (level 1): greedy parsing with a table of the two latest
   positions of each 4-byte hash.
 - `chain` (levels 2 to 9): greedy parsing at levels 2 and 3 and lazy
-  matching at 4 to 9, with 4-byte hash chains and the latest position of
-  each 3-byte hash for nearby 3-byte matches. The link of a position
-  holds the four positions before it in its chain, so a search reads
-  memory once in four steps and reads the next link ahead, and the next
-  position is entered into the tables before the search at the current
-  one, which starts its memory reads early. The shortest match taken in
-  a block is 3 to 9 bytes: the shortest that cost less in the block
-  before it, by that block's codes, than its bytes would as literals in
-  a code of their own. Text does without matches of 3 bytes that way,
-  and DNA without matches under 8 or 9.
+  matching at 4 to 9. A three-byte hash finds nearby triples. The main
+  chains normally hash four bytes. A link holds four earlier positions.
+  The search reads the next link ahead and stops when that link would
+  repeat the same four candidates. At levels 8 and 9, after 16 positions
+  a deep search with a known prefix of at least seven bytes may instead
+  probe the middle and end of the prefix it needs. It follows the chain
+  starting furthest back for the rest of the same budget. The shifted
+  source must be within the actual history, including at stream start.
+- The minimum match length comes from the previous block's codes and a
+  literal-only estimate. Levels 2 to 9 also check 256 bytes of lookahead
+  at the start of a block and after about 4 KiB of ordinary parsing.
+  With at most five distinct bytes, they use an eight-byte key, omit
+  near-table updates and seek at least nine bytes. They check again
+  after 256 bytes in this mode. On richer input an old prediction of
+  eight or nine falls back to three. A pending lazy match may cross
+  the change. The two key widths share storage. Stale entries may
+  miss opportunities, but every match is verified. Short tails keep
+  the current mode and final blocks skip unused prediction work.
 - `block`: blocks of at most 48 KiB of input and 16384 matches, kept as
   the matches with the number of literals before each, and written as
   the smallest of a stored, fixed or dynamic block by exact bit count.
@@ -154,8 +162,14 @@ The parsers only advance with a full lookahead and blocks end at
 positions that depend only on the data, so the output does not depend on
 how the input is split, except at a `flush` (a sync flush).
 `zlib::Encoder` (with preset dictionaries) and `gzip::Encoder` (with
-optional header fields) wrap it. An encoder uses about 640 KiB, or 320
-KiB at level 1.
+optional header fields) wrap it. Sequence storage is reserved from
+the first write and grows as needed. On x86-64 a new encoder at
+levels 2 to 9 requests about 513 KiB of heap, or 193 KiB at level 1,
+plus up to 128 KiB of sequence entries for a full block. This excludes
+caller output. Raw one-shot compression at levels 2 to 9 uses 8,192
+links for messages up to 8 KiB. All inserted positions fit that table,
+so the choices are identical to streaming with 32,768 links.
+See the [encoder measurements](../bench/research/deflate.md).
 
 ## Hardware acceleration
 
@@ -178,10 +192,9 @@ or not (`Policy::ACCELERATED`, the default, allows both;
 Every kernel gives exactly the portable code's output, so changing the
 policy mid-stream is harmless and compressed output does not depend on
 the processor. `--cfg titanium_press_force_soft` removes every kernel at
-build time. No x86-64 level beyond the target's default is required: a
-build with `-C target-cpu=x86-64-v3` or `native` still detects the
-instructions at run time, and alone did not change the crate's throughput
-measurably, since its hot loops are serial.
+build time. The
+Linux x86-64 release build targets x86-64-v3 for GNU and musl.
+Instructions beyond v3 require run-time support. AVX-512 is optional.
 
 The kernels so far:
 
@@ -208,10 +221,9 @@ the streaming window stay bounds-checked. A kernel stops at its own,
 larger output margin (291 bytes) and leaves the rest of the block to the
 portable loop. aarch64 uses the portable loop.
 
-The encoder's match search has no kernel: its time goes to memory
-reads that depend on each other, and building it for x86-64-v3 did not
-change its throughput measurably. The encoders still use the checksum
-kernels.
+The encoder's match search uses safe Rust. Most candidates fail the
+four-byte tests. A trial accelerating longer matches with AVX2 had
+a narrow benefit. The encoders still use the checksum kernels.
 
 The fuzz targets `inflate_accel` and `deflate_accel` compare the
 backends that `accel::Policy` selects (portable, all kinds, no SIMD, no

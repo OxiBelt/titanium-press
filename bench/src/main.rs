@@ -19,6 +19,7 @@
 mod alloc;
 mod checksums;
 mod codecs;
+mod encode;
 mod experiments;
 mod timing;
 
@@ -81,6 +82,9 @@ fn usage() -> ! {
 }
 
 fn main() {
+    if env::args().nth(1).as_deref() == Some("--encode") {
+        return encode::run();
+    }
     let mut corpus: Vec<PathBuf> = Vec::new();
     let mut out = PathBuf::from("results.csv");
     let mut only: Vec<String> = Vec::new();

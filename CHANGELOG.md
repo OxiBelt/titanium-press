@@ -6,12 +6,21 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- Raise the minimum supported Rust version to 1.100.1. Document the
+  x86-64-v3 Linux release baseline for GNU and musl.
+- `titanium-press`: DEFLATE levels 2 to 9 stop repeated chain walks
+  and use a longer hash key locally on small alphabets. Deep searches
+  can switch keys within the required prefix. Compressed bytes may
+  change. Write splits without a flush still give the same stream.
+  Levels 1 to 9 size initial sequence storage from the first write.
+  At levels 2 to 9, raw one-shot messages up to 8 KiB use a smaller
+  link table with the same results as streaming.
+
 - Fuzzing: the `inflate_accel` and `deflate_accel` targets check that
   every acceleration policy, including a policy that changes mid-stream,
   decodes and compresses exactly like the portable code.
-- `titanium-press`: DEFLATE levels 2 to 9 take no match that cost more
-  in the block before than its bytes would as literals, which makes
-  text, DNA, digits and the like compress smaller.
+- `titanium-press`: DEFLATE levels 2 to 9 estimate a useful match
+  length from the previous block's codes and literal costs.
 - `titanium-press`: DEFLATE levels 2 to 9 use a new match search: hash
   chains in the ring window of level 1, whose links hold four positions
   each, with level settings of their own instead of zlib's. Most levels

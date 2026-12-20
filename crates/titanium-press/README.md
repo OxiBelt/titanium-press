@@ -12,5 +12,5 @@ levels 0 to 9 (`deflate::deflate`, `zlib::compress`, `gzip::compress` and
 the streaming `Deflater` and `Encoder`s). It has no dependencies. See the
 [project README](https://github.com/OxiBelt/titanium-press#readme).
 
-Rust 1.100.0 or newer is required. Licensed under
+Rust 1.100.1 or newer is required. Licensed under
 [Apache-2.0](https://github.com/OxiBelt/titanium-press/blob/main/LICENSE).

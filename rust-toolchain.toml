@@ -1,6 +1,6 @@
 # The pinned toolchain is also the MSRV (`rust-version` in Cargo.toml).
 # CI checks that the two stay equal and tests newer toolchains on top.
 [toolchain]
-channel = "1.100.0"
+channel = "1.100.1"
 profile = "minimal"
 components = ["rustfmt", "clippy"]
