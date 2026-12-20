@@ -20,13 +20,14 @@ pub(crate) fn run(experiment: &str, inputs: &[Input], config: &Config) -> Vec<Ro
             "containers" => containers(input, config, &mut rows),
             "history" => history(input, config, &mut rows),
             "small" => small(input, config, &mut rows),
+            "checksum" => crate::checksums::checksum(input, config, &mut rows),
             _ => unreachable!("unknown experiment"),
         }
     }
     rows
 }
 
-fn fail(what: &str) -> ! {
+pub(crate) fn fail(what: &str) -> ! {
     eprintln!("VERIFICATION FAILED: {what}");
     process::exit(1)
 }
@@ -39,7 +40,7 @@ fn allocated<T>(f: impl FnOnce() -> T) -> u64 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn row(
+pub(crate) fn row(
     experiment: &'static str,
     input: &Input,
     implementation: &str,

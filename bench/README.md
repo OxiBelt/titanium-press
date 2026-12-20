@@ -24,7 +24,9 @@ Without `--corpus` a deterministic 12 MiB synthetic corpus (text, runs
 and copies, random bytes) is used. `--only EXPERIMENT` (repeatable)
 selects experiments, `--min-time SECONDS` sets the least time per
 measurement (default 1) and `--quick` shortens everything for a smoke
-test. Pin the CPU frequency and run on an otherwise idle machine for
+test. `--accel portable` runs titanium-press with its portable code only
+(no SIMD or dedicated-instruction kernels); the summary names the backend
+of each family. Pin the CPU frequency and run on an otherwise idle machine for
 numbers worth comparing; record the CPU, kernel and `rustc -vV`.
 
 ## Experiments
@@ -42,6 +44,7 @@ the total requested from the allocator by one run (per message in
 | `stream` | Streaming decoding through a 4 KiB and a 64 KiB output buffer. |
 | `containers` | The same as `decompress` for zlib and gzip, with checksums. |
 | `history` | titanium-press streaming at output buffers of 1 KiB to 1 MiB under every growth policy and window transfer. |
+| `checksum` | CRC-32 and Adler-32 of each input: titanium-press under the chosen policy and with the portable code only, and libdeflate. |
 | `small` | Inputs cut into 256 B to 16 KiB messages, each its own stream with a fresh decoder: every implementation, and titanium-press streaming under every growth policy. |
 
 [zlib-rs]: https://github.com/trifectatechfoundation/zlib-rs

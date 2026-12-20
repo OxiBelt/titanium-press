@@ -5,15 +5,19 @@
 //! ```text
 //! titanium-press-bench [--corpus PATH]... [--out FILE.csv]
 //!     [--only EXPERIMENT]... [--min-time SECONDS] [--quick]
+//!     [--accel accelerated|portable]
 //! ```
 //!
 //! Each `--corpus` is a file or a directory (its regular files, not
 //! recursive). Without one, a synthetic corpus is generated. Results go
 //! to the CSV file (default `results.csv`) and a summary to standard
 //! output. The experiments are `compress`, `decompress`, `stream`,
-//! `containers`, `history` and `small`; see README.md.
+//! `containers`, `history`, `small` and `checksum`; see README.md.
+//! `--accel portable` runs titanium-press with its portable code only
+//! (`titanium_press::accel::Policy::PORTABLE`).
 
 mod alloc;
+mod checksums;
 mod codecs;
 mod experiments;
 mod timing;
@@ -24,6 +28,7 @@ use std::{env, fs, process};
 
 use alloc::Counting;
 use timing::Budget;
+use titanium_press::accel::{self, Family, Policy};
 
 #[global_allocator]
 static GLOBAL: Counting = Counting;
@@ -62,12 +67,14 @@ const EXPERIMENTS: &[&str] = &[
     "containers",
     "history",
     "small",
+    "checksum",
 ];
 
 fn usage() -> ! {
     eprintln!(
         "usage: titanium-press-bench [--corpus PATH]... [--out FILE.csv] \
-         [--only {}]... [--min-time SECONDS] [--quick]",
+         [--only {}]... [--min-time SECONDS] [--quick] \
+         [--accel accelerated|portable]",
         EXPERIMENTS.join("|")
     );
     process::exit(2)
@@ -92,6 +99,11 @@ fn main() {
                     .unwrap_or_else(|| usage())
             }
             "--quick" => quick = true,
+            "--accel" => match args.next().as_deref() {
+                Some("accelerated") => accel::set_policy(Policy::ACCELERATED),
+                Some("portable") => accel::set_policy(Policy::PORTABLE),
+                _ => usage(),
+            },
             _ => usage(),
         }
     }
@@ -119,6 +131,12 @@ fn main() {
         inputs.len(),
         inputs.iter().map(|i| i.data.len()).sum::<usize>()
     );
+    let backends: Vec<String> = Family::ALL
+        .iter()
+        .map(|&f| format!("{f:?}: {}", accel::backend(f)))
+        .collect();
+    eprintln!("titanium-press backends: {}", backends.join(", "));
+    println!("titanium-press backends: {}", backends.join(", "));
     let mut rows = Vec::new();
     for &experiment in EXPERIMENTS {
         if !only.is_empty() && !only.iter().any(|o| o == experiment) {
