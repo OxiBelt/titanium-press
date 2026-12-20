@@ -9,6 +9,9 @@ published crate of the workspace (docs/Maintenance.md#releases).
 - Fuzzing: the `inflate_accel` and `deflate_accel` targets check that
   every acceleration policy, including a policy that changes mid-stream,
   decodes and compresses exactly like the portable code.
+- `titanium-press`: DEFLATE levels 2 to 9 take no match that cost more
+  in the block before than its bytes would as literals, which makes
+  text, DNA, digits and the like compress smaller.
 - `titanium-press`: DEFLATE levels 2 to 9 use a new match search: hash
   chains in the ring window of level 1, whose links hold four positions
   each, with level settings of their own instead of zlib's. Most levels

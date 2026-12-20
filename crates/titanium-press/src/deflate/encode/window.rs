@@ -12,7 +12,7 @@
 //! positions that depend only on the data, so the output does not depend
 //! on how the input was split into calls.
 
-use super::block::Block;
+use super::block::{Block, MatchCosts};
 use super::ring::{RING_SIZE, Ring};
 use super::writer::BitWriter;
 
@@ -65,6 +65,15 @@ pub(super) trait Parser {
     /// than [`Parser::LOOKAHEAD`] bytes may follow a position, and the
     /// parse position moves unless the block is full.
     fn run<const TAIL: bool>(&mut self, window: &mut Window, stop: usize) -> bool;
+
+    /// Takes note of the block that is about to be written, for the
+    /// parse of the next one: the counts of its literals, and the `len`
+    /// bytes of its input from the stream offset `start` in `ring`.
+    fn block_parsed(&mut self, _literals: &[u32; 256], _ring: &Ring, _start: usize, _len: usize) {}
+
+    /// Takes note of what the short matches of the block just written
+    /// cost, if it had enough matches to tell.
+    fn block_written(&mut self, _costs: Option<MatchCosts>) {}
 }
 
 /// A parser and its input: the state of a [`Deflater`](super::Deflater)
@@ -176,9 +185,13 @@ impl<P: Parser> Stream<P> {
         let window = &mut self.window;
         let len = window.pos - window.block_start;
         debug_assert!(len < BLOCK_BYTES + MAX_MATCH);
-        window
+        let literals = window.block.literal_counts();
+        self.parser
+            .block_parsed(literals, &window.ring, window.block_start, len);
+        let costs = window
             .block
             .emit(w, out, &window.ring, window.block_start, len, last);
+        self.parser.block_written(costs);
         window.block_start = window.pos;
         window.run_start = window.pos;
     }

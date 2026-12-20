@@ -70,7 +70,40 @@ struct Freqs {
     dist: [u32; DIST_CODES],
 }
 
+/// The bits, in sixteenths, of a match of 3 to 8 bytes in a block: its
+/// length symbol and a distance.
+pub(super) type MatchCosts = [u32; 6];
+
+/// Fewer matches than this say too little about their cost.
+const MATCH_SAMPLE: u64 = 16;
+
 impl Freqs {
+    /// What a match of 3 to 8 bytes costs under the given code lengths:
+    /// the code of its length, or of the average length where the block
+    /// has no match that long, and the average code and extra bits of a
+    /// distance. `None` where the matches are too few to tell.
+    fn match_costs(&self, litlen: &[u8], dist: &[u8]) -> Option<MatchCosts> {
+        let matches: u64 = self.dist.iter().map(|&f| u64::from(f)).sum();
+        if matches < MATCH_SAMPLE {
+            return None;
+        }
+        let distances: u64 = (self.dist.iter().zip(dist).zip(DIST_EXTRA))
+            .map(|((&f, &len), extra)| u64::from(f) * u64::from(len + extra))
+            .sum();
+        let lengths: u64 = (self.litlen.iter().zip(litlen).skip(257))
+            .map(|(&f, &len)| u64::from(f) * u64::from(len))
+            .sum();
+        let mut costs = [0; 6];
+        for (cost, &len) in costs.iter_mut().zip(litlen.iter().skip(257)) {
+            let length = match len {
+                0 => lengths,
+                len => u64::from(len) * matches,
+            };
+            *cost = (16 * (length + distances) / matches) as u32;
+        }
+        Some(costs)
+    }
+
     /// The bits of the extra fields of the lengths and distances.
     fn extra_bits(&self) -> u64 {
         let lengths = self.litlen[257..]
@@ -139,7 +172,8 @@ impl Block {
     /// Emits the block as the smallest of a stored, fixed or dynamic block
     /// (by exact bit count), then clears it. The block covers the `len`
     /// bytes of input from the stream offset `start` in `ring`, and
-    /// every literal among them is counted. `last` sets BFINAL.
+    /// every literal among them is counted. `last` sets BFINAL. Returns
+    /// what its short matches cost under its dynamic codes.
     pub(super) fn emit(
         &mut self,
         w: &mut BitWriter,
@@ -148,7 +182,7 @@ impl Block {
         start: usize,
         len: usize,
         last: bool,
-    ) {
+    ) -> Option<MatchCosts> {
         let freqs = self.count();
         let extra = freqs.extra_bits();
         let fixed_bits =
@@ -172,6 +206,7 @@ impl Block {
         }
         self.seqs.clear();
         self.literal_freq = [0; 256];
+        freqs.match_costs(&dynamic.litlen_lens[..LITLEN_CODES], &dynamic.dist_lens)
     }
 
     /// Counts the symbols of the block, with its end of block, and notes
@@ -562,6 +597,33 @@ mod tests {
     fn inflate(stream: &[u8]) -> Vec<u8> {
         let options = crate::deflate::InflateOptions::default();
         crate::deflate::inflate(stream, &options).unwrap_or_default()
+    }
+
+    #[test]
+    fn short_matches_cost_their_length_code_and_a_distance() {
+        let mut freqs = Freqs {
+            litlen: [0; LITLEN_CODES],
+            dist: [0; DIST_CODES],
+        };
+        let mut litlen = [0; LITLEN_CODES];
+        let mut dist = [0; DIST_CODES];
+        // 10 matches of 3 bytes with a 2-bit code, 30 of 5 bytes with a
+        // 6-bit code: a length takes 5 bits on average.
+        (freqs.litlen[257], litlen[257]) = (10, 2);
+        (freqs.litlen[259], litlen[259]) = (30, 6);
+        // 15 distances of 4 bits (symbol 0), too few to tell.
+        (freqs.dist[0], dist[0]) = (15, 4);
+        assert_eq!(freqs.match_costs(&litlen, &dist), None);
+        // And 25 of 7 bits with 9 extra bits (symbol 20): 11.5 bits on
+        // average.
+        (freqs.dist[20], dist[20]) = (25, 7);
+        let bits = |length: u32| 16 * length + 16 * 23 / 2;
+        let other = bits(5);
+        let expected = [bits(2), other, bits(6), other, other, other];
+        assert_eq!(freqs.match_costs(&litlen, &dist), Some(expected));
+        // The length of 9 bytes has a code, but is not a short match.
+        (freqs.litlen[263], litlen[263]) = (0, 1);
+        assert_eq!(freqs.match_costs(&litlen, &dist), Some(expected));
     }
 
     #[test]

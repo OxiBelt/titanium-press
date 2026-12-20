@@ -8,7 +8,14 @@
 //! positions are in the window: an entry that is older names a position
 //! that holds other bytes of the stream, and like every candidate it
 //! only counts when the bytes there match.
+//!
+//! How short a match may be depends on the block before: a match is
+//! taken if matches that short cost less there than their bytes would
+//! as literals. In DNA or digits, whose literals take few bits, short
+//! matches cost more than that.
 
+use super::block::MatchCosts;
+use super::huffman::build_lengths;
 use super::level::{Config, Strategy};
 use super::ring::{RING_SIZE, Ring, SPAN, View};
 use super::window::{BLOCK_BYTES, BLOCK_SEQS, MAX_MATCH, Parser, WSIZE, Window};
@@ -19,6 +26,15 @@ const HASH3_SIZE: usize = 1 << HASH3_BITS;
 /// A 3-byte match counts only this near: farther back it costs more
 /// bits than its literals.
 const NEAR: usize = 8192;
+
+/// Fewer literals than this say too little about a block.
+const LITERAL_SAMPLE: u32 = 256;
+/// About as many bytes of a block are counted beside its literals, and
+/// a block of fewer bytes says too little.
+const INPUT_SAMPLE: usize = 4096;
+/// The bits, in sixteenths, of a short match in a block that had too
+/// few matches to tell.
+const MATCH_BITS: u32 = 18 * 16;
 
 const _: () = assert!(MAX_MATCH + 8 <= SPAN);
 
@@ -251,6 +267,12 @@ pub(super) struct Chain {
     nice: usize,
     /// Whether a match waits for the search at the next position.
     lazy: bool,
+    /// A shorter match is not taken in the current block.
+    min_len: usize,
+    /// The bits, in sixteenths, of a literal of the block that ends, in
+    /// a code of literals alone; 0 if the block is too short to tell,
+    /// under 4096 bytes.
+    literal_bits: u32,
 }
 
 impl Chain {
@@ -267,6 +289,8 @@ impl Chain {
             depth: config.depth.div_ceil(4),
             nice: config.nice,
             lazy: config.strategy == Strategy::Lazy,
+            min_len: MIN_MATCH,
+            literal_bits: 0,
         }
     }
 }
@@ -285,6 +309,28 @@ impl Parser for Chain {
         }
     }
 
+    fn block_parsed(&mut self, literals: &[u32; 256], ring: &Ring, start: usize, len: usize) {
+        // A short block, as between two flushes, says too little.
+        if len < INPUT_SAMPLE {
+            self.literal_bits = 0;
+            return;
+        }
+        // The bytes under the short matches are not always like the
+        // literals between them, and a run of one byte is no measure of
+        // the rest: the larger of the literals' bits and of the bits of
+        // some bytes of the block counts. Where the block kept too few
+        // literals to tell, its bytes decide alone.
+        let mut sample = [0; 256];
+        for p in (start..start + len).step_by((len / INPUT_SAMPLE) | 1) {
+            sample[usize::from(ring.u32_at(p as u16) as u8)] += 1;
+        }
+        self.literal_bits = code_bits(literals).max(code_bits(&sample));
+    }
+
+    fn block_written(&mut self, costs: Option<MatchCosts>) {
+        self.min_len = shortest_match(self.literal_bits, costs);
+    }
+
     #[inline(always)]
     fn run<const TAIL: bool>(&mut self, window: &mut Window, stop: usize) -> bool {
         let ring = window.ring.view();
@@ -292,6 +338,7 @@ impl Parser for Chain {
         let block = &mut window.block;
         let end = window.end;
         let (depth, nice, lazy) = (self.depth, self.nice, self.lazy);
+        let min_len = self.min_len;
         let block_end = window.block_start + BLOCK_BYTES;
         let mut pos = window.pos;
         let mut run_start = window.run_start;
@@ -310,19 +357,10 @@ impl Parser for Chain {
                 let (len, dist) = if short {
                     (0, 0)
                 } else {
-                    search::<TAIL>(
-                        tables,
-                        ring,
-                        &mut ahead,
-                        end,
-                        pos,
-                        MIN_MATCH - 1,
-                        depth,
-                        nice,
-                    )
+                    search::<TAIL>(tables, ring, &mut ahead, end, pos, min_len - 1, depth, nice)
                 };
                 pos += 1;
-                if len < MIN_MATCH {
+                if len < min_len {
                     block.count_literal(ring.u32_at((pos - 1) as u16) as u8);
                     continue;
                 }
@@ -389,6 +427,39 @@ impl Parser for Chain {
         self.ahead = ahead;
         full
     }
+}
+
+/// The bits, in sixteenths, that one of the bytes counted in `counts`
+/// takes on average in a code of its own, or 0 if they are too few to
+/// tell.
+fn code_bits(counts: &[u32; 256]) -> u32 {
+    let total: u32 = counts.iter().sum();
+    if total < LITERAL_SAMPLE {
+        return 0;
+    }
+    let mut lens = [0; 256];
+    build_lengths(counts, 15, &mut lens);
+    let bits: u64 = (counts.iter().zip(lens))
+        .map(|(&count, len)| u64::from(count) * u64::from(len))
+        .sum();
+    (16 * bits / u64::from(total)) as u32
+}
+
+/// The shortest match worth taking in the block after one whose
+/// literals take `literal_bits` each and whose short matches cost
+/// `costs`: the shortest that costs less than its bytes as literals, up
+/// to 9. Where the literals are of few byte values, as in DNA or digits,
+/// their codes are short, and a short match costs more than the
+/// literals it replaces.
+fn shortest_match(literal_bits: u32, costs: Option<MatchCosts>) -> usize {
+    if literal_bits == 0 {
+        return MIN_MATCH;
+    }
+    let costs = costs.unwrap_or([MATCH_BITS; 6]);
+    (MIN_MATCH..)
+        .zip(costs)
+        .find(|&(len, cost)| cost < len as u32 * literal_bits)
+        .map_or(9, |(len, _)| len)
 }
 
 /// Whether a match of `len` bytes at `dist` is worth more than the match
@@ -681,6 +752,72 @@ mod tests {
                 // The match of the block's last position ends it.
                 assert_eq!(window.pos, BLOCK_BYTES + lead + 2, "{level}");
             }
+        }
+    }
+
+    #[test]
+    fn a_code_of_few_values_is_short() {
+        let counts = |values: usize, each: u32| {
+            let mut counts = [0; 256];
+            counts[..values].fill(each);
+            counts
+        };
+        // Too few to tell.
+        assert_eq!(code_bits(&[0; 256]), 0);
+        assert_eq!(code_bits(&counts(4, 63)), 0);
+        assert_eq!(code_bits(&counts(4, 64)), 2 * 16);
+        assert_eq!(code_bits(&counts(16, 100)), 4 * 16);
+        assert_eq!(code_bits(&[9; 256]), 8 * 16);
+        // Half of the bytes take one bit, the others three.
+        let mut skewed = counts(5, 100);
+        skewed[0] = 400;
+        assert_eq!(code_bits(&skewed), 2 * 16);
+    }
+
+    #[test]
+    fn a_match_must_cost_less_than_its_bytes() {
+        // Nothing known about the literals: every match is taken.
+        assert_eq!(shortest_match(0, None), 3);
+        assert_eq!(shortest_match(0, Some([1000; 6])), 3);
+        // Matches of 18 bits against literals of 8, 5, 4 and 2 bits.
+        assert_eq!(shortest_match(8 * 16, None), 3);
+        assert_eq!(shortest_match(5 * 16, None), 4);
+        assert_eq!(shortest_match(4 * 16, None), 5);
+        assert_eq!(shortest_match(2 * 16, None), 9);
+        // The cost of each length counts: here 3 bytes cost 14 bits,
+        // and 4 to 8 bytes 20.
+        let costs = Some([14 * 16, 20 * 16, 20 * 16, 20 * 16, 20 * 16, 20 * 16]);
+        assert_eq!(shortest_match(5 * 16, costs), 3);
+        assert_eq!(shortest_match(14 * 16 / 3, costs), 5);
+        assert_eq!(shortest_match(3 * 16, costs), 7);
+        assert_eq!(shortest_match(5 * 8, costs), 9);
+    }
+
+    #[test]
+    fn four_letters_compress_without_short_matches() {
+        // Random letters of four hold 2 bits each, and a short match
+        // costs more than that: from the second block on, none is taken.
+        // At level 2 the first block is all matches, and its bytes are
+        // counted in place of its literals.
+        use super::super::level::Level;
+        use super::super::window::Stream;
+        use super::super::writer::BitWriter;
+        let mut next = rng(21);
+        let input: Vec<u8> = (0..400_000)
+            .map(|_| b"ACGT"[(next() >> 7) as usize % 4])
+            .collect();
+        for level in [Level::new(2), Some(Level::DEFAULT)].into_iter().flatten() {
+            let mut stream = Stream::new(Chain::new(level.config()));
+            let mut w = BitWriter::new();
+            let mut out = Vec::new();
+            stream.write(&input, &mut w, &mut out);
+            assert!(stream.parser_mut().min_len >= 8, "{level:?}");
+            stream.finish(&mut w, &mut out);
+            let options = crate::deflate::InflateOptions::default();
+            let decoded = crate::deflate::inflate(&out, &options);
+            assert!(decoded.is_ok_and(|d| d == input), "{level:?}");
+            // With matches of 3 bytes and more it takes over 118 000.
+            assert!(out.len() < 114_000, "{level:?} {}", out.len());
         }
     }
 

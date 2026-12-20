@@ -135,7 +135,11 @@ the one-shot functions decode the body into one vector.
   holds the four positions before it in its chain, so a search reads
   memory once in four steps and reads the next link ahead, and the next
   position is entered into the tables before the search at the current
-  one, which starts its memory reads early.
+  one, which starts its memory reads early. The shortest match taken in
+  a block is 3 to 9 bytes: the shortest that cost less in the block
+  before it, by that block's codes, than its bytes would as literals in
+  a code of their own. Text does without matches of 3 bytes that way,
+  and DNA without matches under 8 or 9.
 - `block`: blocks of at most 48 KiB of input and 16384 matches, kept as
   the matches with the number of literals before each, and written as
   the smallest of a stored, fixed or dynamic block by exact bit count.
