@@ -5,9 +5,41 @@
 //! sparse multiple of the polynomial ([`fold`]); shorter ones, and what
 //! the fold leaves, go through table-driven code ([`braid`]). Both are
 //! plain safe Rust; the fold is vectorized by the compiler.
+//!
+//! Inputs of at least [`KERNEL_MIN_LEN`] bytes go to a kernel instead when
+//! [`crate::accel`] selects one: carry-less multiplication on x86-64
+//! (`x86_64`), the CRC-32 instructions on aarch64 (`aarch64`).
 
+#[cfg(target_arch = "aarch64")]
+mod aarch64;
 mod braid;
 mod fold;
+#[cfg(target_arch = "x86_64")]
+mod x86_64;
+
+use crate::accel::{self, Backend, Candidate};
+
+/// A kernel: feeds the bytes to the register (the complement of the CRC
+/// value) and returns the new register. A kernel takes any length; short
+/// inputs may go through the braid.
+type Kernel = fn(u32, &[u8]) -> u32;
+
+/// The kernels of this target, the best first.
+#[cfg(target_arch = "x86_64")]
+const CANDIDATES: &[Candidate<Kernel>] = &x86_64::CANDIDATES;
+#[cfg(target_arch = "aarch64")]
+const CANDIDATES: &[Candidate<Kernel>] = &aarch64::CANDIDATES;
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+const CANDIDATES: &[Candidate<Kernel>] = &[];
+
+/// The shortest input given to a kernel; shorter ones, such as the bytes
+/// of a gzip header, go through the braid without asking [`accel`].
+#[cfg(target_arch = "x86_64")]
+const KERNEL_MIN_LEN: usize = x86_64::MIN_LEN;
+#[cfg(target_arch = "aarch64")]
+const KERNEL_MIN_LEN: usize = aarch64::MIN_LEN;
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+const KERNEL_MIN_LEN: usize = usize::MAX;
 
 /// The reflected CRC-32 polynomial.
 const POLY: u32 = 0xEDB8_8320;
@@ -52,10 +84,15 @@ impl Crc32 {
     /// Feeds `data`.
     pub fn update(&mut self, data: &[u8]) {
         let crc = !self.state;
-        let crc = if data.len() >= fold::MIN_LEN {
-            fold::update(crc, data)
+        let kernel = if data.len() >= KERNEL_MIN_LEN {
+            accel::select(CANDIDATES)
         } else {
-            braid::update(crc, data)
+            None
+        };
+        let crc = if let Some((_, kernel)) = kernel {
+            kernel(crc, data)
+        } else {
+            update_portable(crc, data)
         };
         self.state = !crc;
     }
@@ -67,9 +104,19 @@ impl Crc32 {
     }
 }
 
-/// The backend that [`Crc32::update`] uses now ([`crate::accel`]).
-pub(crate) fn backend() -> crate::accel::Backend {
-    crate::accel::select::<()>(&[]).map_or(crate::accel::Backend::PORTABLE, |(b, ())| b)
+/// Feeds `data` to the register `crc` with the portable code.
+fn update_portable(crc: u32, data: &[u8]) -> u32 {
+    if data.len() >= fold::MIN_LEN {
+        fold::update(crc, data)
+    } else {
+        braid::update(crc, data)
+    }
+}
+
+/// The backend that [`Crc32::update`] uses now ([`crate::accel`]) for
+/// inputs of at least [`KERNEL_MIN_LEN`] bytes.
+pub(crate) fn backend() -> Backend {
+    accel::select(CANDIDATES).map_or(Backend::PORTABLE, |(backend, _)| backend)
 }
 
 #[cfg(test)]

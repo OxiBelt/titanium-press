@@ -149,3 +149,137 @@ fn zero_bytes_and_all_ones() {
         }
     }
 }
+
+/// `x^n` modulo the CRC polynomial in its normal (unreflected) form.
+fn x_pow_mod_p(n: usize) -> u32 {
+    (0..n).fold(1u32, |r, _| {
+        let carry = r & 0x8000_0000 != 0;
+        let r = r << 1;
+        if carry { r ^ 0x04C1_1DB7 } else { r }
+    })
+}
+
+/// `x^n mod P` bit-reflected into 33 bits: a folding constant of the
+/// carry-less multiplication kernels.
+#[allow(dead_code, reason = "used by the tests of some targets only")]
+pub(super) fn fold_constant(n: usize) -> u64 {
+    u64::from(x_pow_mod_p(n).reverse_bits()) << 1
+}
+
+/// `x^n mod P` bit-reflected into 32 bits.
+#[allow(dead_code, reason = "used by the tests of some targets only")]
+pub(super) fn shift_constant(n: usize) -> u32 {
+    x_pow_mod_p(n).reverse_bits()
+}
+
+/// `floor(x^64 / P)` (degree 32) bit-reflected into 33 bits, by long
+/// division.
+#[allow(dead_code, reason = "used by the tests of some targets only")]
+pub(super) fn barrett_mu() -> u64 {
+    let p: u128 = 0x1_04C1_1DB7;
+    let mut rem: u128 = 1 << 64;
+    let mut quotient: u64 = 0;
+    for i in (32..=64).rev() {
+        if rem >> i & 1 == 1 {
+            rem ^= p << (i - 32);
+            quotient |= 1 << (i - 32);
+        }
+    }
+    quotient.reverse_bits() >> 31
+}
+
+#[test]
+fn polynomial_helpers_agree_with_the_tables() {
+    // From a zero register, one byte `b` gives `b * x^32 mod P`, and the
+    // byte 1 (its first bit set) stands for `x^7`.
+    assert_eq!(shift_constant(7 + 32), braid::update(0, &[1]));
+    assert_eq!(fold_constant(32), u64::from(POLY) << 1);
+}
+
+/// Lengths for the kernels: every length up to 300 and a few around each
+/// block size and threshold of the kernels.
+fn kernel_lengths() -> Vec<usize> {
+    if cfg!(miri) {
+        let mut lengths: Vec<usize> = (0..=70).collect();
+        for base in [128, 256, 384, 512, 1024, 3072] {
+            lengths.extend([base - 1, base, base + 17]);
+        }
+        return lengths;
+    }
+    let mut lengths: Vec<usize> = (0..=300).collect();
+    let bases = [
+        384, 512, 768, 1024, 1536, 2048, 3072, 4096, 6144, 7168, 8192, 9216,
+    ];
+    for base in bases {
+        lengths.extend(base - 17..=base + 17);
+    }
+    lengths.push((1 << 16) + 13);
+    lengths
+}
+
+#[test]
+fn kernels_match_portable() {
+    let lengths = kernel_lengths();
+    let max = lengths.iter().max().copied().unwrap_or_default();
+    let all = noise(max + 16, 0x2545_F491_4F6C_DD1D);
+    let starts: &[usize] = if cfg!(miri) {
+        &[0, 3]
+    } else {
+        &[0, 1, 4, 8, 15]
+    };
+    for (backend, kernel) in accel::supported(CANDIDATES) {
+        for &start in starts {
+            let data = &all[start..];
+            let want = prefix_crcs(data);
+            for &len in &lengths {
+                let got = !kernel(!0, &data[..len]);
+                assert_eq!(got, want[len], "{backend} start {start} length {len}");
+            }
+            for register in [0, 0x1234_5678, !0] {
+                for &len in lengths.iter().step_by(7) {
+                    let data = &data[..len];
+                    let got = kernel(register, data);
+                    let want = braid::update(register, data);
+                    assert_eq!(got, want, "{backend} register {register:#x} length {len}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn kernels_match_portable_in_pieces() {
+    let len = if cfg!(miri) { 3000 } else { 100_000 };
+    let data = noise(len, 3);
+    let want = prefix_crcs(&data);
+    let scale = if cfg!(miri) { 4 } else { 37 };
+    for (backend, kernel) in accel::supported(CANDIDATES) {
+        let mut sizes = noise(4096, 5).into_iter().map(usize::from);
+        let mut register = !0;
+        let mut at = 0;
+        let mut turn = 0;
+        while at < data.len() {
+            let size = (sizes.next().unwrap_or(1) * scale).min(data.len() - at);
+            let piece = &data[at..at + size];
+            // Alternating with the portable code, as a policy change
+            // between calls would.
+            register = if turn % 3 == 2 {
+                update_portable(register, piece)
+            } else {
+                kernel(register, piece)
+            };
+            at += size;
+            turn += 1;
+            assert_eq!(!register, want[at], "{backend} at {at}");
+        }
+    }
+}
+
+#[test]
+fn backend_is_the_selected_kernel() {
+    let selected = accel::select(CANDIDATES).map(|(backend, _)| backend);
+    assert_eq!(backend(), selected.unwrap_or(Backend::PORTABLE));
+    if cfg!(titanium_press_force_soft) {
+        assert!(!backend().is_accelerated());
+    }
+}

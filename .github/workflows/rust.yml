@@ -150,6 +150,44 @@ jobs:
           RUSTFLAGS: --cfg titanium_press_force_soft -D warnings
         run: cargo test --workspace --all-features --locked
 
+  # Miri runs the tests of the acceleration kernels with their
+  # instructions enabled at compile time, which is what std's feature
+  # detection reports under Miri (without them the kernel tests pass
+  # vacuously). Only those tests: Miri is too slow for the long ones.
+  miri:
+    name: Miri (acceleration kernels)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      RUST_TOOLCHAIN: nightly-2026-11-30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust and Miri
+        run: |
+          scripts/ci/install-rust.sh
+          rustup component add --toolchain "${RUST_TOOLCHAIN}" miri rust-src
+
+      - name: x86-64 kernels
+        env:
+          RUSTFLAGS: -C target-feature=+sse4.1,+pclmulqdq,+avx2,+vpclmulqdq,+avx512f,+avx512bw
+        run: >-
+          cargo miri test -p titanium-press --lib --locked --
+          checksum::crc32::tests::kernels checksum::crc32::x86_64
+
+      - name: aarch64 kernels
+        env:
+          RUSTFLAGS: -C target-feature=+crc,+aes
+        run: >-
+          cargo miri test --target aarch64-unknown-linux-gnu -p titanium-press
+          --lib --locked --
+          checksum::crc32::tests::kernels checksum::crc32::aarch64
+
   # The released crates must package and build from their package contents
   # alone, as crates.io will build them. The development tree publishes
   # nothing, so the release tooling stages HEAD as a release first

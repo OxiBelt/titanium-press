@@ -6,6 +6,9 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: CRC-32 uses carry-less multiplication when the
+  processor has it: PCLMULQDQ, and VPCLMULQDQ with AVX2 or AVX-512, on
+  x86-64; the Armv8 CRC-32 instructions with PMULL on aarch64.
 - `titanium-press`: `accel` reports and restricts the hardware acceleration
   of the codecs: a process-wide `Policy` allows SIMD and dedicated
   instructions or not, and `accel::backend` names the backend each family
