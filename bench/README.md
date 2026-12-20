@@ -101,4 +101,3 @@ system load before launch. `init_bytes` counts heap requests at
 `Deflater::new` for titanium-press only. `alloc_bytes` measures a
 separate complete encode including the output, counting reallocations
 as growth. These are neither resident sizes nor external C allocations.
-See the [DEFLATE experiment notes](research/deflate.md).
