@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod checksum;
 mod format;
 
 pub use format::{Format, ParseFormatError};
