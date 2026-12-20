@@ -169,12 +169,13 @@ The kernels so far:
 | Family | Kernels, the best first | Kinds |
 |---|---|---|
 | CRC-32 | x86-64: VPCLMULQDQ on four 512-bit (AVX-512) or 256-bit (AVX2) vectors, PCLMULQDQ on four 128-bit lanes with a Barrett reduction; aarch64: the CRC32X instruction on three interleaved streams combined with PMULL, or on one stream | Dedicated; the VPCLMULQDQ ones also SIMD |
+| Adler-32 | x86-64: AVX-512 with VNNI (VPDPBUSD), AVX-512BW, AVX2 (PSADBW byte sums, PMADDUBSW weighted sums); aarch64: Advanced SIMD | SIMD |
 
 Inputs shorter than a kernel's minimum (32 bytes for CRC-32 on x86-64,
-16 on aarch64) take the portable code; `accel::backend` reports the
-kernel used for longer ones. The CRC-32 folding and shift constants are
-derived in the modules' documentation and recomputed from the polynomial
-by the tests.
+16 on aarch64, 64 for Adler-32) take the portable code; `accel::backend`
+reports the kernel used for longer ones. The CRC-32 folding and shift
+constants are derived in the modules' documentation and recomputed from
+the polynomial by the tests.
 
 ### Unsafe code
 

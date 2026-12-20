@@ -175,10 +175,12 @@ jobs:
 
       - name: x86-64 kernels
         env:
-          RUSTFLAGS: -C target-feature=+sse4.1,+pclmulqdq,+avx2,+vpclmulqdq,+avx512f,+avx512bw
+          RUSTFLAGS: >-
+            -C target-feature=+sse4.1,+pclmulqdq,+avx2,+vpclmulqdq,+avx512f,+avx512bw,+avx512vnni
         run: >-
           cargo miri test -p titanium-press --lib --locked --
           checksum::crc32::tests::kernels checksum::crc32::x86_64
+          checksum::adler32::tests::kernels
 
       - name: aarch64 kernels
         env:
@@ -187,6 +189,7 @@ jobs:
           cargo miri test --target aarch64-unknown-linux-gnu -p titanium-press
           --lib --locked --
           checksum::crc32::tests::kernels checksum::crc32::aarch64
+          checksum::adler32::tests::kernels
 
   # The released crates must package and build from their package contents
   # alone, as crates.io will build them. The development tree publishes
