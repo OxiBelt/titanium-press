@@ -16,8 +16,12 @@
 //! | 16..=31 | literal, length or distance base, or subtable start |
 //!
 //! Lengths in a subtable entry count the bits after the primary index.
-//! The table construction follows zlib's `inflate_table`, and so do the
-//! table sizes (`enough` of zlib's `examples/enough.c`).
+//! The primary part is filled like libdeflate's tables: each code up to
+//! `root` bits is written once, shortest first, and the filled part is
+//! doubled by copying before the next length, which repeats the shorter
+//! codes. A table of a small block costs little more than a copy of its
+//! primary part. The subtables follow zlib's `inflate_table`, and the
+//! table sizes zlib's `enough` (`examples/enough.c`).
 
 use super::DecodeError;
 
@@ -231,23 +235,78 @@ pub(crate) fn build(
             *slot += 1;
         }
     }
+    let used_symbols = usize::from(offsets[MAX_LEN + 1]);
 
-    let root_mask = (root_size - 1) as u32;
+    // The codes up to the root length, shortest first. The first 2^len
+    // entries hold every code of at most len bits, each repeated with
+    // the period of its length: a code of len bits takes the one entry
+    // of its bit-reversed value, and doubling the filled part repeats the
+    // shorter codes for len + 1. Every entry is written (the incomplete
+    // codes were filled with invalid entries above), most by copying.
+    let root_len = root as usize;
     let mut huff: u32 = 0; // the current code, bit-reversed
     let mut sym = 0usize;
-    let mut len = min;
-    let mut next = 0usize; // start of the current (sub)table
-    let mut curr = root as usize; // index width of the current table
-    let mut drop = 0usize; // bits the current table skips
+    let mut filled = 1usize << min.min(root_len);
+    for (len, &n) in count
+        .iter()
+        .enumerate()
+        .take(max.min(root_len) + 1)
+        .skip(min)
+    {
+        while filled < 1 << len {
+            table.copy_within(..filled, filled);
+            filled *= 2;
+        }
+        let bits = len as u32;
+        for _ in 0..n {
+            let symbol = usize::from(sorted[sym]);
+            table[huff as usize] = templates[symbol] + bits + (bits << 8);
+            huff = next_code(huff, len);
+            sym += 1;
+        }
+    }
+    while filled < root_size {
+        table.copy_within(..filled, filled);
+        filled *= 2;
+    }
+
+    // Longer codes go through subtables, as in zlib's `inflate_table`:
+    // each takes the codes that share its primary index.
+    let root_mask = (root_size - 1) as u32;
+    let mut next = 0usize; // start of the current subtable
+    let mut size = root_size; // its size
     let mut low = u32::MAX; // primary index of the current subtable
     let mut used = root_size;
-    loop {
+    while sym < used_symbols {
         let symbol = usize::from(sorted[sym]);
-        let bits = (len - drop) as u32;
+        let len = usize::from(lens[symbol]);
+        if huff & root_mask != low {
+            next += size;
+            // The subtable's index width: enough for the codes left
+            // under this primary index.
+            let mut curr = len - root_len;
+            let mut left: i32 = 1 << curr;
+            while curr + root_len < max {
+                left -= i32::from(count[curr + root_len]);
+                if left <= 0 {
+                    break;
+                }
+                curr += 1;
+                left <<= 1;
+            }
+            size = 1 << curr;
+            used += size;
+            if used > table.len() {
+                return Err(DecodeError::InvalidCodeLengths);
+            }
+            low = huff & root_mask;
+            table[low as usize] =
+                EXCEPTIONAL | SUBTABLE | ((next as u32) << 16) | ((curr as u32) << 8) | root;
+        }
+        let bits = (len - root_len) as u32;
         let entry = templates[symbol] + bits + (bits << 8);
-        let incr = 1usize << (len - drop);
-        let size = 1usize << curr;
-        let base = next + (huff as usize >> drop);
+        let incr = 1usize << (len - root_len);
+        let base = next + (huff as usize >> root_len);
         let mut fill = size;
         loop {
             fill -= incr;
@@ -256,50 +315,25 @@ pub(crate) fn build(
                 break;
             }
         }
-        // Advance the bit-reversed code.
-        let mut inc = 1u32 << (len - 1);
-        while huff & inc != 0 {
-            inc >>= 1;
-        }
-        if inc == 0 {
-            huff = 0;
-        } else {
-            huff &= inc - 1;
-            huff += inc;
-        }
-        sym += 1;
+        huff = next_code(huff, len);
         count[len] -= 1;
-        if count[len] == 0 {
-            if len == max {
-                break;
-            }
-            len = usize::from(lens[usize::from(sorted[sym])]);
-        }
-        if len > root as usize && (huff & root_mask) != low {
-            if drop == 0 {
-                drop = root as usize;
-            }
-            next += size;
-            curr = len - drop;
-            let mut left: i32 = 1 << curr;
-            while curr + drop < max {
-                left -= i32::from(count[curr + drop]);
-                if left <= 0 {
-                    break;
-                }
-                curr += 1;
-                left <<= 1;
-            }
-            used += 1 << curr;
-            if used > table.len() {
-                return Err(DecodeError::InvalidCodeLengths);
-            }
-            low = huff & root_mask;
-            table[low as usize] =
-                EXCEPTIONAL | SUBTABLE | ((next as u32) << 16) | ((curr as u32) << 8) | root;
-        }
+        sym += 1;
     }
     Ok(false)
+}
+
+/// The bit-reversed code after `huff` among the codes of `len` bits.
+#[inline(always)]
+fn next_code(huff: u32, len: usize) -> u32 {
+    let mut inc = 1u32 << (len - 1);
+    while huff & inc != 0 {
+        inc >>= 1;
+    }
+    if inc == 0 {
+        0
+    } else {
+        (huff & (inc - 1)) + inc
+    }
 }
 
 /// Looks up the code at the start of `bits`, of which `avail` are valid.
@@ -468,6 +502,68 @@ mod tests {
                 let (e, pre) = peek(&table, root, bits, u32::from(len)).unwrap();
                 assert_eq!(pre + code_bits(e), u32::from(len));
                 assert_eq!(e & !0xfff, tmpl[sym] & !0xfff, "symbol {sym}");
+            }
+        }
+    }
+
+    /// Every 15-bit pattern starts with exactly one code word of a
+    /// complete code; the table must find it, wherever the doubling and
+    /// the subtables put its entry.
+    #[test]
+    fn every_bit_pattern_finds_its_code() {
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut rand = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for trial in 0..200 {
+            let (syms, root, size, tmpl): (usize, u32, usize, &[u32]) = if trial % 2 == 0 {
+                (288, LITLEN_BITS, LITLEN_ENOUGH, &LITLEN_TEMPLATES)
+            } else {
+                (32, DIST_BITS, DIST_ENOUGH, &DIST_TEMPLATES)
+            };
+            // Split random leaves of a code tree, as above.
+            let n = 2 + rand(syms - 1);
+            let mut leaves = vec![0u8];
+            while leaves.len() < n {
+                let k = rand(leaves.len());
+                if leaves[k] < 15 {
+                    leaves[k] += 1;
+                    leaves.push(leaves[k]);
+                } else if leaves.iter().all(|&l| l == 15) {
+                    break;
+                }
+            }
+            let mut lens = vec![0u8; syms];
+            for (sym, &leaf) in leaves.iter().enumerate() {
+                lens[(sym * 7 + trial) % syms] = leaf;
+            }
+            // Stale entries would survive from an earlier table.
+            let mut table = vec![u32::MAX; size];
+            build(&mut table, &lens, root, tmpl, Kind::Symbols).unwrap();
+            let mut codes = std::collections::HashMap::new();
+            let mut next = [0u32; 17];
+            let mut code = 0u32;
+            for (len, slot) in next.iter_mut().enumerate().take(16).skip(1) {
+                let count = lens.iter().filter(|&&l| usize::from(l) == len).count() as u32;
+                *slot = code;
+                code = (code + count) << 1;
+            }
+            for (sym, &len) in lens.iter().enumerate() {
+                if len != 0 {
+                    let c = next[usize::from(len)];
+                    next[usize::from(len)] += 1;
+                    let reversed = c.reverse_bits() >> (32 - u32::from(len));
+                    codes.insert((reversed, u32::from(len)), sym);
+                }
+            }
+            for pattern in 0..1u32 << 15 {
+                let (e, pre) = peek(&table, root, u64::from(pattern), 15).unwrap();
+                let len = pre + code_bits(e);
+                let sym = codes[&(pattern & ((1 << len) - 1), len)];
+                assert_eq!(e & !0xfff, tmpl[sym] & !0xfff, "{trial} {pattern}");
             }
         }
     }

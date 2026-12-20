@@ -52,9 +52,13 @@ implemented. Its modules:
   subtables for longer codes; each entry packs the symbol value, its code
   length and its extra bits, so a literal or a length decodes in one
   lookup. Incomplete codes are accepted only where zlib accepts them.
+  The primary part is built by writing each code once and doubling the
+  filled part, so a small block's tables cost little to build.
 - `inflate`: the state machine. Each step either completes or leaves the
   state untouched, so input and output can be split anywhere; input is
-  taken a byte at a time only when a step needs it.
+  taken a byte at a time only when a step needs it, except that the code
+  lengths of a dynamic block are read eight bytes at a time while eight
+  remain, giving back the whole bytes read ahead.
 - `fast`: the inner loop, used while at least 15 input and 280 output
   bytes remain. It refills a 64-bit bit buffer eight bytes at a time,
   decodes up to three literals per refill and copies matches, from the

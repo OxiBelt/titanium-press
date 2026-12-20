@@ -626,3 +626,32 @@ fn small_outputs_and_window_copies_match_one_shot() {
         }
     }
 }
+
+/// The code lengths decode alike whether eight bytes at a time or byte
+/// by byte, invalid repeats included.
+#[test]
+fn code_length_errors_with_input_to_spare() {
+    let mut pre = [0; 19];
+    for s in [0, 1, 16, 18] {
+        pre[s] = 2;
+    }
+    let mut first = Bits::new();
+    dynamic(&mut first, 257, 1, &pre);
+    first.code(0b10, 2).put(0, 2);
+    let mut past = Bits::new();
+    dynamic(&mut past, 257, 1, &pre);
+    past.code(0b11, 2).put(127, 7).code(0b11, 2).put(127, 7);
+    // 16 after some lengths, repeating past the end.
+    let mut late = Bits::new();
+    dynamic(&mut late, 257, 1, &pre);
+    late.code(0b11, 2).put(127, 7).code(0b11, 2).put(105, 7);
+    late.code(0b01, 2).code(0b10, 2).put(3, 2);
+    for mut b in [first, past, late] {
+        let input = b.finish();
+        for pad in [0, 1, 7, 8, 9, 40] {
+            let mut padded = input.clone();
+            padded.resize(input.len() + pad, 0);
+            assert_eq!(both(&padded), Err(DecodeError::InvalidRepeat), "{pad}");
+        }
+    }
+}

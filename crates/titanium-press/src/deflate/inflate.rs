@@ -8,10 +8,10 @@
 //!
 //! Every step either completes or leaves the state untouched, so the input
 //! and output can be split anywhere. Input is taken one byte at a time
-//! here, only when the step needs more bits, and the fast loop gives back
-//! the whole bytes it read ahead. So the bits held between calls always
-//! belong to the next step, and the bytes after the end of the stream stay
-//! unconsumed for a container trailer.
+//! here, only when the step needs more bits, and the fast loop and the
+//! code length reader give back the whole bytes they read ahead. So the
+//! bits held between calls always belong to the next step, and the bytes
+//! after the end of the stream stay unconsumed for a container trailer.
 
 use super::DecodeError;
 use super::fast::{IN_MARGIN, OUT_MARGIN, copy_match};
@@ -292,6 +292,10 @@ impl Core {
                     self.state = State::Precode(i + 1);
                 }
                 State::Lengths(i) => {
+                    if input.len() - *ip >= 8 && i < self.hlit + self.hdist {
+                        self.fast_lengths(i, input, ip)?;
+                        continue;
+                    }
                     if !self.read_length(i, input, ip)? {
                         return Ok(Status::NeedsInput);
                     }
@@ -372,6 +376,63 @@ impl Core {
             )
         });
         self.fixed = built.is_ok();
+    }
+
+    /// Reads code length instructions from the `i`th length on while at
+    /// least eight input bytes remain, refilling the bit buffer eight
+    /// bytes at a time; gives back the whole bytes it read ahead.
+    fn fast_lengths(&mut self, i: usize, input: &[u8], ip: &mut usize) -> Result<(), DecodeError> {
+        let total = self.hlit + self.hdist;
+        let t = &mut *self.tables;
+        let (mut bits, mut count) = (self.bits, self.count);
+        let (mut i, mut at) = (i, *ip);
+        let first = at;
+        let result = 'refill: loop {
+            if i == total || input.len() - at < 8 {
+                break Ok(());
+            }
+            let mut word = [0u8; 8];
+            word.copy_from_slice(&input[at..at + 8]);
+            bits |= u64::from_le_bytes(word) << count;
+            at += ((63 - count) >> 3) as usize;
+            count |= 56;
+            // An instruction takes at most 7 + 7 bits: four fit.
+            for _ in 0..4 {
+                let entry = t.precode[(bits & mask(PRECODE_BITS)) as usize];
+                let n = total_bits(entry);
+                let extra = ((bits & mask(n)) >> code_bits(entry)) as usize;
+                bits >>= n;
+                count -= n;
+                let sym = value(entry) as u8;
+                if sym < 16 {
+                    t.lens[i] = sym;
+                    i += 1;
+                } else {
+                    let (fill, run) = match sym {
+                        16 if i == 0 => break 'refill Err(DecodeError::InvalidRepeat),
+                        16 => (t.lens[i - 1], 3 + extra),
+                        17 => (0, 3 + extra),
+                        _ => (0, 11 + extra),
+                    };
+                    if i + run > total {
+                        break 'refill Err(DecodeError::InvalidRepeat);
+                    }
+                    t.lens[i..i + run].fill(fill);
+                    i += run;
+                }
+                if i == total {
+                    break 'refill Ok(());
+                }
+            }
+        };
+        let back = ((count >> 3) as usize).min(at - first);
+        at -= back;
+        count -= (back as u32) << 3;
+        self.bits = bits & mask(count);
+        self.count = count;
+        *ip = at;
+        self.state = State::Lengths(i);
+        result
     }
 
     /// Reads one code length instruction; false if more input is needed.
