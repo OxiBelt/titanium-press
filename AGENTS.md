@@ -3,9 +3,9 @@
 titanium-press is a Rust compression library project: DEFLATE with its zlib and
 gzip containers, Zstandard, Brotli, xz, bzip2 and LZ4. Its architecture is
 described in [Architecture](docs/Architecture.md) and its status in
-[Roadmap](docs/Roadmap.md). Only the repository foundation and the `Format`
-type (format names and magic-byte detection) exist; no encoder or decoder
-is implemented yet.
+[Roadmap](docs/Roadmap.md). The repository foundation, the `Format` type
+(format names and magic-byte detection) and the raw DEFLATE decoder exist;
+no encoder is implemented yet.
 
 ## Source of truth
 

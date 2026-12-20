@@ -8,7 +8,7 @@ it.
 
 | Crate | Published | Status |
 |---|---|---|
-| `titanium-press` | Yes, from release tags | `Format` and magic-byte detection implemented; codecs planned |
+| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection and the raw DEFLATE decoder implemented; other codecs planned |
 | `titanium-press-e2e` | No (test tooling) | The [Docker end-to-end](../tests/e2e/README.md) peer; reports no capabilities yet |
 
 The project starts with a single published crate. Splitting a format into
@@ -41,3 +41,36 @@ Brotli have no magic bytes and are never detected.
   without `std` later.
 - Interoperability is checked against the reference implementation of
   each format in the end-to-end matrix, both ways.
+
+## DEFLATE decoder
+
+`titanium_press::deflate` decodes raw DEFLATE (RFC 1951); it is
+implemented. Its modules:
+
+- `huffman`: canonical Huffman decoding tables. An 11-bit primary
+  literal/length table and an 8-bit primary distance table with
+  subtables for longer codes; each entry packs the symbol value, its code
+  length and its extra bits, so a literal or a length decodes in one
+  lookup. Incomplete codes are accepted only where zlib accepts them.
+- `inflate`: the state machine. Each step either completes or leaves the
+  state untouched, so input and output can be split anywhere; input is
+  taken a byte at a time only when a step needs it.
+- `fast`: the inner loop, used while at least 15 input and 280 output
+  bytes remain. It refills a 64-bit bit buffer eight bytes at a time,
+  decodes up to three literals per refill and copies matches in chunks
+  that may overrun the match end into the output slack; it gives back
+  the whole bytes it read ahead.
+- `window`: the history ring of the streaming decoder.
+
+The streaming `Inflater` writes directly into the caller's output; a
+match that reaches before the current output reads the window, which is
+updated from each call's output afterwards. The window keeps the ceiling
+(32 KiB), its capacity, the live history and the cursor apart. Its
+capacity follows a `HistoryPolicy` as the demand `min(output, ceiling)`
+grows (`Eager`, or the `Powers`, `Minimax` and `Terminal` reservation
+schedules of the project's Lean research), and growth copies the live
+history in order. With `WindowTransfer::Compact` a batch larger than the
+window writes only its last window's worth of bytes and advances the
+cursor by the batch length modulo the capacity; `Every` writes every byte.
+The one-shot `inflate` decodes into a growing vector that is its own
+history and keeps no window.
