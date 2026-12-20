@@ -6,6 +6,12 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- Fuzzing: the `inflate`, `zlib_decode` and `gzip_decode` targets check
+  that the one-shot and streaming decoders agree however input and output
+  are split, that output limits are exact and that decoded data
+  round-trips through the encoders; `deflate_roundtrip` checks the raw
+  DEFLATE, zlib and gzip encoders across levels, input splits, sync
+  flushes, dictionaries and gzip header fields.
 - `titanium-press`: the raw DEFLATE encoder (`deflate::Deflater`,
   `deflate::deflate`) with levels 0 to 9 (`deflate::Level`): stored
   blocks at level 0, greedy hash-chain matching at levels 1 to 3 and lazy

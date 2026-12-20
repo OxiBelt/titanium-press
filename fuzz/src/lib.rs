@@ -10,16 +10,25 @@
 //! A panic (including a failed property check), an abort (for example an
 //! allocation beyond the fuzzer's memory limit) or a timeout is a finding.
 //! The harnesses check properties of what the library returns, not only
-//! that it returns: once decoders and encoders exist, round trips through
-//! them, results that do not depend on how the input was split, and bounds
-//! on the memory a compressed stream can make a decoder use.
+//! that it returns: round trips through the encoders and decoders, results
+//! that do not depend on how the input was split, and the output limits of
+//! the decoders.
 
 pub mod input;
 pub mod seeds;
 
+mod deflate_roundtrip;
 mod format_detect;
+mod gzip_decode;
+mod inflate;
+mod stream;
+mod zlib_decode;
 
+pub use deflate_roundtrip::deflate_roundtrip;
 pub use format_detect::format_detect;
+pub use gzip_decode::gzip_decode;
+pub use inflate::inflate;
+pub use zlib_decode::zlib_decode;
 
 /// The pieces `data` is split into: the next byte of `sizes` gives the
 /// length of each piece (0 stands for 256), and once `sizes` runs out the

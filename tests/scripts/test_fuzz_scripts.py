@@ -51,13 +51,21 @@ class PlanTests(unittest.TestCase):
 
     def test_changed_sources_select_their_targets(self):
         self.assertEqual(targets(["crates/titanium-press/src/format.rs"]), {"format_detect"})
+        self.assertEqual(
+            targets(["crates/titanium-press/src/deflate/inflate.rs"]),
+            {"inflate", "zlib_decode", "gzip_decode", "deflate_roundtrip"},
+        )
+        self.assertEqual(
+            targets(["crates/titanium-press/src/gzip/header.rs"]),
+            {"gzip_decode", "deflate_roundtrip"},
+        )
 
     def test_changed_harness_selects_its_targets(self):
         self.assertEqual(targets(["fuzz/src/format_detect.rs"]), {"format_detect"})
         self.assertEqual(targets(["fuzz/fuzz_targets/format_detect.rs"]), {"format_detect"})
 
     def test_crate_manifest_selects_that_crates_targets(self):
-        self.assertEqual(targets(["crates/titanium-press/Cargo.toml"]), {"format_detect"})
+        self.assertEqual(targets(["crates/titanium-press/Cargo.toml"]), set(PLAN.load_targets()))
         self.assertEqual(targets(["crates/titanium-press-e2e/Cargo.toml"]), set())
 
     def test_shared_infrastructure_selects_everything(self):

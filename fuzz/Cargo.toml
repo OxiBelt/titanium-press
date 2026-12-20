@@ -41,3 +41,31 @@ path = "fuzz_targets/format_detect.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "inflate"
+path = "fuzz_targets/inflate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "zlib_decode"
+path = "fuzz_targets/zlib_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gzip_decode"
+path = "fuzz_targets/gzip_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deflate_roundtrip"
+path = "fuzz_targets/deflate_roundtrip.rs"
+test = false
+doc = false
+bench = false

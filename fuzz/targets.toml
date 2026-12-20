@@ -15,3 +15,34 @@
 [targets.format_detect]
 topic = "format"
 sources = ["crates/titanium-press/src/format.rs"]
+
+# The DEFLATE family. The decoder targets also re-encode what they decode,
+# so the encoder is among their sources.
+[targets.inflate]
+topic = "deflate"
+sources = ["crates/titanium-press/src/deflate/**"]
+
+[targets.zlib_decode]
+topic = "deflate"
+sources = [
+  "crates/titanium-press/src/deflate/**",
+  "crates/titanium-press/src/zlib/**",
+  "crates/titanium-press/src/checksum/adler32.rs",
+]
+
+[targets.gzip_decode]
+topic = "deflate"
+sources = [
+  "crates/titanium-press/src/deflate/**",
+  "crates/titanium-press/src/gzip/**",
+  "crates/titanium-press/src/checksum/crc32.rs",
+]
+
+[targets.deflate_roundtrip]
+topic = "deflate"
+sources = [
+  "crates/titanium-press/src/deflate/**",
+  "crates/titanium-press/src/zlib/**",
+  "crates/titanium-press/src/gzip/**",
+  "crates/titanium-press/src/checksum/**",
+]

@@ -1,8 +1,9 @@
 # Fuzz targets
 
 A [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) project for the
-untrusted-input surfaces of titanium-press: today the format detection of
-`titanium_press::Format`, and the decoders and encoders as they land
+untrusted-input surfaces of titanium-press: the format detection of
+`titanium_press::Format` and the DEFLATE, zlib and gzip decoders and
+encoders, and the other formats as they land
 ([Roadmap](../docs/Roadmap.md)).
 
 The project is not a member of the workspace (the root `Cargo.toml`
@@ -18,11 +19,24 @@ returns without panicking.
 | Target | Topic | Input | Checks |
 |---|---|---|---|
 | `format_detect` | format | any bytes | `Format::detect` depends only on the first `Format::DETECT_LEN` bytes and never reports raw DEFLATE or Brotli; detected formats and any input that parses as a format name round-trip through `Format::name` |
+| `inflate` | deflate | decoder options, input and output split sizes, a level, then a raw DEFLATE stream | `deflate::inflate` and an `Inflater` with the fuzzed `HistoryPolicy`, `WindowTransfer` and output limit, fed in fuzzed input pieces and output slices, give the same output or the same error; the streaming contract holds on every call; the output limit is exact; decoded data round-trips through `deflate::deflate` |
+| `zlib_decode` | deflate | as `inflate`, with an optional preset dictionary, then a zlib stream | the same agreement between `zlib::decompress` (or `decompress_with_dictionary`) and `zlib::Decoder`; decoded data round-trips through `zlib::Encoder` with the same dictionary, which matches `zlib::compress` without one |
+| `gzip_decode` | deflate | as `inflate`, with `GzipOptions` (multi-member, field limits), then a gzip stream | the same agreement between `gzip::decompress_with` (and `gzip::decompress` for the default options) and `gzip::Decoder`; header fields stay within their limits; decoded data round-trips through `gzip::Encoder` with the first member's header fields, which read back unchanged |
+| `deflate_roundtrip` | deflate | a container (raw, zlib, gzip), a level, a repeat count, piece sizes and sync flush points, a zlib dictionary or gzip header fields, then data | the output decodes back to the data, one-shot and streaming; after each `flush` the output so far decodes to all the data so far; without flushes the output equals one write of the whole data and the one-shot function; gzip header fields read back unchanged and a name or comment with a zero byte is refused at that byte |
 
 `src/lib.rs` holds the shared helpers: `input::Input` reads a fuzz input as
 a program (every read succeeds, so any input is valid), and `split` cuts
 bytes into fuzzed pieces, for decoders that must give the same result
-however their input is split.
+however their input is split. `src/stream.rs` serves the DEFLATE family:
+decoder options read from the input and a driver that runs a streaming
+decoder over fuzzed input pieces and output slices, checks the streaming
+contract on every call and reports the result a one-shot decoder gives.
+
+The DEFLATE-family harnesses bound their work so that every run stays
+fast: they decode streams of at most 64 KiB with an output limit of at
+most 1 MiB (or none for a stream of at most 1 KiB, which cannot decode to
+much more), re-encode at most 64 KiB of decoded data and compress at most
+64 KiB.
 
 ## Adding a target
 
@@ -164,12 +178,13 @@ with the change it supports.
 
 ## Follow-ups
 
-- A target per decoder as it lands: arbitrary input must fail cleanly
-  within its memory and output limits, input split into fuzzed pieces must
-  decode as the whole does, and output re-encoded by titanium-press must decode
-  back.
-- A target per encoder: arbitrary data and options must round-trip through
-  the matching decoder.
+- A target per decoder of the later formats as it lands, as `inflate`,
+  `zlib_decode` and `gzip_decode` do for the DEFLATE family: arbitrary
+  input must fail cleanly within its memory and output limits, input split
+  into fuzzed pieces must decode as the whole does, and output re-encoded
+  by titanium-press must decode back.
+- A target per encoder of the later formats, as `deflate_roundtrip`:
+  arbitrary data and options must round-trip through the matching decoder.
 - A public API coverage check, as
   [browntls](https://github.com/OxiBelt/browntls) has
   (`scripts/fuzz/api_coverage.py` there): build the harnesses with
