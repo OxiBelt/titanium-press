@@ -26,6 +26,11 @@ tests, fuzz targets and the matching
   independent of input splitting), and the `decompress:` and `compress:`
   capabilities of `gzip` and `zlib` in the end-to-end peer.
 
+All of it has landed: `deflate`, `zlib` and `gzip` in `titanium-press`,
+the `inflate`, `zlib_decode`, `gzip_decode` and `deflate_roundtrip` fuzz
+targets ([Fuzz targets](../fuzz/README.md)), and the four capabilities of
+the peer.
+
 ## Later milestones
 
 The order is not fixed yet:

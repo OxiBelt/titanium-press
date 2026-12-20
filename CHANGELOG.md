@@ -6,6 +6,10 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- End-to-end tests: the `titanium-press-e2e` peer compresses and
+  decompresses `gzip` and `zlib` (standard input to standard output,
+  streaming, default level), so the titanium-press scenarios of both
+  formats run against the reference tools and BusyBox.
 - Fuzzing: the `inflate`, `zlib_decode` and `gzip_decode` targets check
   that the one-shot and streaming decoders agree however input and output
   are split, that output limits are exact and that decoded data

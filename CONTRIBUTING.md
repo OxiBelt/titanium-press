@@ -142,7 +142,8 @@ with titanium-press and with the reference tools of each format (GNU gzip, pigz,
 Zstandard, XZ Utils, bzip2, Brotli, LZ4) and BusyBox, each in its own
 container, on Linux x86-64 and Linux aarch64 runners only; it does not run on
 Windows or macOS. Its titanium-press scenarios run for the operations
-titanium-press implements (none so far) and are pending for the others. It
+titanium-press implements (gzip and zlib so far) and are pending for the
+others. It
 needs a Linux host with Docker and the musl target of the host; see
 [Docker end-to-end tests](tests/e2e/README.md):
 

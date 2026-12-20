@@ -50,16 +50,21 @@ zeros and every byte value. Every scenario runs over every input.
   the run fails if the binary reports a capability no scenario needs.
 
 The capability names are `compress:<format>` and `decompress:<format>`.
-titanium-press implements no format yet, so every titanium-press scenario is
-pending.
+The peer reports `compress:gzip`, `decompress:gzip`, `compress:zlib` and
+`decompress:zlib`; the scenarios of the other formats are pending.
 The peer's commands are `compress <format>` and `decompress <format>`, from
-standard input to standard output. When an operation lands, add it to
+standard input to standard output. They stream through the crate's
+encoders and decoders with fixed-size buffers and compress at the default
+level; decompression reads every gzip member and fails on truncated input
+and on bytes after the stream. When an operation lands, add it to
 `CAPABILITIES` and to the command in the same change; the harness unit
-tests check that every capability is one a scenario needs.
+tests check that every capability is one a scenario needs, and the peer's
+unit tests (`cargo test -p titanium-press-e2e`) round-trip every
+capability.
 
 Every run builds the `titanium-press-e2e` image (a static musl binary in a
 `scratch` image) and checks its version, so the image pipeline is tested on
-each architecture even while every titanium-press scenario is pending.
+each architecture whatever titanium-press implements.
 
 Every tool runs with `--network none`, a read-only root file system, no
 capabilities, `no-new-privileges`, user 65532 and memory and process

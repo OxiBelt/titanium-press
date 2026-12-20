@@ -9,7 +9,7 @@ it.
 | Crate | Published | Status |
 |---|---|---|
 | `titanium-press` | Yes, from release tags | `Format`, magic-byte detection and the DEFLATE, zlib and gzip decoders and encoders implemented; other codecs planned |
-| `titanium-press-e2e` | No (test tooling) | The [Docker end-to-end](../tests/e2e/README.md) peer; reports no capabilities yet |
+| `titanium-press-e2e` | No (test tooling) | The [Docker end-to-end](../tests/e2e/README.md) peer; compresses and decompresses gzip and zlib |
 
 The project starts with a single published crate. Splitting a format into
 a crate of its own (for example to let applications depend on one decoder
