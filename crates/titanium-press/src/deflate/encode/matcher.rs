@@ -28,6 +28,9 @@ const MIN_LOOKAHEAD: usize = MAX_MATCH + MIN_MATCH + 1;
 const MAX_DIST: usize = WSIZE - MIN_LOOKAHEAD;
 /// The window buffer size.
 const BUF_SIZE: usize = 2 * WSIZE;
+/// The window buffer with padding past its end, so that a position below
+/// [`BUF_SIZE`] can read a few bytes ahead without a bounds check.
+const BUF_PADDED: usize = BUF_SIZE + 8;
 /// The parse position at which the window slides.
 const SLIDE_AT: usize = WSIZE + MAX_DIST;
 const HASH_BITS: u32 = 15;
@@ -41,10 +44,25 @@ const NIL: u16 = 0;
 const _: () = assert!(BUF_SIZE <= 1 << 16);
 const _: () = assert!(SLIDE_AT + MIN_LOOKAHEAD == BUF_SIZE);
 
-/// The hash of the 3 bytes at the start of `bytes`.
+/// The 2 bytes at `p` in `buf`, little-endian. `p` is taken modulo
+/// [`BUF_SIZE`], which with the padding needs no bounds check.
 #[inline(always)]
-fn hash3(bytes: &[u8]) -> usize {
-    let v = u32::from(bytes[0]) | u32::from(bytes[1]) << 8 | u32::from(bytes[2]) << 16;
+fn read_u16(buf: &[u8; BUF_PADDED], p: usize) -> u16 {
+    let p = p % BUF_SIZE;
+    u16::from_le_bytes([buf[p], buf[p + 1]])
+}
+
+/// The 4 bytes at `p` in `buf`, little-endian, as for [`read_u16`].
+#[inline(always)]
+fn read_u32(buf: &[u8; BUF_PADDED], p: usize) -> u32 {
+    let p = p % BUF_SIZE;
+    u32::from_le_bytes([buf[p], buf[p + 1], buf[p + 2], buf[p + 3]])
+}
+
+/// The hash of the 3 bytes at `p` in `buf`.
+#[inline(always)]
+fn hash3(buf: &[u8; BUF_PADDED], p: usize) -> usize {
+    let v = read_u32(buf, p) & 0x00ff_ffff;
     (v.wrapping_mul(0x9E37_79B1) >> (32 - HASH_BITS)) as usize
 }
 
@@ -72,14 +90,17 @@ fn common_prefix(a: &[u8], b: &[u8]) -> usize {
 #[derive(Clone)]
 pub(super) struct Lz {
     config: Config,
-    /// The window: history followed by unparsed input.
-    buf: Vec<u8>,
+    /// The window: history followed by unparsed input, in `buf[..end]`;
+    /// the rest is zero or stale.
+    buf: Box<[u8; BUF_PADDED]>,
+    /// The end of the input in `buf`.
+    end: usize,
     /// The parse position in `buf`.
     pos: usize,
     /// The most recent position of each hash value.
-    head: Vec<u16>,
+    head: Box<[u16; HASH_SIZE]>,
     /// The previous position with the same hash, by position mod 32 KiB.
-    prev: Vec<u16>,
+    prev: Box<[u16; WSIZE]>,
     /// The first position not inserted into the chains because fewer
     /// than 3 bytes followed it at the time, if any.
     uninserted: Option<usize>,
@@ -109,10 +130,11 @@ impl Lz {
     pub(super) fn new(config: Config) -> Self {
         Self {
             config,
-            buf: Vec::with_capacity(BUF_SIZE),
+            buf: Box::new([0; BUF_PADDED]),
+            end: 0,
             pos: 0,
-            head: vec![NIL; HASH_SIZE],
-            prev: vec![NIL; WSIZE],
+            head: Box::new([NIL; HASH_SIZE]),
+            prev: Box::new([NIL; WSIZE]),
             uninserted: None,
             match_available: false,
             match_len: MIN_MATCH - 1,
@@ -124,13 +146,15 @@ impl Lz {
 
     /// Primes the window with the end of `dictionary`, before any input.
     pub(super) fn set_dictionary(&mut self, dictionary: &[u8]) {
-        debug_assert!(self.buf.is_empty());
+        debug_assert!(self.end == 0);
         let start = dictionary.len().saturating_sub(MAX_DIST);
-        self.buf.extend_from_slice(&dictionary[start..]);
-        for p in 0..self.buf.len() {
+        let dictionary = &dictionary[start..];
+        self.buf[..dictionary.len()].copy_from_slice(dictionary);
+        self.end = dictionary.len();
+        for p in 0..self.end {
             self.try_insert(p);
         }
-        self.pos = self.buf.len();
+        self.pos = self.end;
         self.block_start = Some(self.pos);
     }
 
@@ -139,9 +163,10 @@ impl Lz {
         while !input.is_empty() {
             // The parse leaves fewer than MIN_LOOKAHEAD bytes, and slides
             // once it is past SLIDE_AT, so there is room.
-            let room = BUF_SIZE - self.buf.len();
+            let room = BUF_SIZE - self.end;
             let (now, later) = input.split_at(room.min(input.len()));
-            self.buf.extend_from_slice(now);
+            self.buf[self.end..self.end + now.len()].copy_from_slice(now);
+            self.end += now.len();
             input = later;
             self.parse(w, out, false);
         }
@@ -166,6 +191,7 @@ impl Lz {
 
     /// Emits the current block, which covers the input up to `end`.
     fn emit_block(&mut self, end: usize, last: bool, w: &mut BitWriter, out: &mut Vec<u8>) {
+        debug_assert!(end <= self.end);
         let raw = self.block_start.and_then(|start| self.buf.get(start..end));
         self.block.emit(w, out, raw, last);
         self.block_start = Some(end);
@@ -176,7 +202,7 @@ impl Lz {
         if self.block.is_full() {
             self.emit_block(at, false, w, out);
         }
-        self.block.literal(self.buf[at]);
+        self.block.literal(self.buf[at % BUF_SIZE]);
     }
 
     #[inline(always)]
@@ -195,10 +221,11 @@ impl Lz {
     }
 
     /// Inserts position `p` into its hash chain and returns the previous
-    /// head of the chain. `p + 3` is at most the buffer length.
+    /// head of the chain. `p + 3` is at most the input end.
     #[inline(always)]
     fn insert(&mut self, p: usize) -> usize {
-        let h = hash3(&self.buf[p..p + MIN_MATCH]);
+        debug_assert!(p + MIN_MATCH <= self.end);
+        let h = hash3(&self.buf, p);
         let old = self.head[h];
         self.prev[p & WMASK] = old;
         self.head[h] = p as u16;
@@ -208,7 +235,7 @@ impl Lz {
     /// Inserts `p` when 3 bytes follow it, or records it as uninserted.
     #[inline(always)]
     fn try_insert(&mut self, p: usize) {
-        if p + MIN_MATCH <= self.buf.len() {
+        if p + MIN_MATCH <= self.end {
             self.insert(p);
         } else if self.uninserted.is_none() {
             self.uninserted = Some(p);
@@ -217,8 +244,8 @@ impl Lz {
 
     /// Slides the window down by 32 KiB.
     fn slide(&mut self) {
-        self.buf.copy_within(WSIZE.., 0);
-        self.buf.truncate(self.buf.len() - WSIZE);
+        self.buf.copy_within(WSIZE..self.end, 0);
+        self.end -= WSIZE;
         self.pos -= WSIZE;
         self.block_start = self.block_start.and_then(|s| s.checked_sub(WSIZE));
         self.uninserted = self.uninserted.and_then(|p| p.checked_sub(WSIZE));
@@ -248,7 +275,9 @@ impl Lz {
     /// The longest match at `pos` longer than `best_len`, following the
     /// hash chain from `candidate`: `(length, distance)`, or `(0, 0)`.
     /// Every candidate is compared byte by byte, so hash collisions never
-    /// produce a false match.
+    /// produce a false match. A candidate is only compared in full when
+    /// its 2 bytes at the start and the 2 bytes ending at `best_len`
+    /// match, which any longer match must (`best_len` is at least 2).
     #[inline(always)]
     fn longest_match(
         &self,
@@ -256,8 +285,9 @@ impl Lz {
         mut candidate: usize,
         mut best_len: usize,
     ) -> (usize, usize) {
+        debug_assert!(best_len >= MIN_MATCH - 1);
         let config = &self.config;
-        let max_len = MAX_MATCH.min(self.buf.len() - pos);
+        let max_len = MAX_MATCH.min(self.end - pos);
         if best_len >= max_len {
             return (0, 0);
         }
@@ -267,22 +297,28 @@ impl Lz {
             chain = (chain >> 2).max(1);
         }
         let limit = pos.saturating_sub(MAX_DIST);
-        let scan = &self.buf[pos..pos + max_len];
+        let buf = &*self.buf;
+        let prev = &*self.prev;
+        let scan = &buf[pos..pos + max_len];
+        let scan_start = read_u16(buf, pos);
+        let mut scan_end = read_u16(buf, pos + best_len - 1);
         let mut best_dist = 0;
         loop {
             debug_assert!(candidate < pos && candidate >= limit);
-            let found = &self.buf[candidate..candidate + max_len];
-            if found[best_len] == scan[best_len] && found[0] == scan[0] {
-                let len = common_prefix(scan, found);
+            if read_u16(buf, candidate + best_len - 1) == scan_end
+                && read_u16(buf, candidate) == scan_start
+            {
+                let len = common_prefix(scan, &buf[candidate..candidate + max_len]);
                 if len > best_len {
                     best_len = len;
                     best_dist = pos - candidate;
                     if len >= nice {
                         break;
                     }
+                    scan_end = read_u16(buf, pos + best_len - 1);
                 }
             }
-            let next = usize::from(self.prev[candidate & WMASK]);
+            let next = usize::from(prev[candidate % WSIZE]);
             chain -= 1;
             if next <= limit || next >= candidate || chain == 0 {
                 break;
@@ -304,7 +340,7 @@ impl Lz {
                 self.slide();
             }
             let pos = self.pos;
-            let lookahead = self.buf.len() - pos;
+            let lookahead = self.end - pos;
             if lookahead < MIN_LOOKAHEAD && (!flush || lookahead == 0) {
                 break;
             }
@@ -343,7 +379,7 @@ impl Lz {
                 self.slide();
             }
             let pos = self.pos;
-            let lookahead = self.buf.len() - pos;
+            let lookahead = self.end - pos;
             if lookahead < MIN_LOOKAHEAD && (!flush || lookahead == 0) {
                 break;
             }
@@ -367,7 +403,7 @@ impl Lz {
                 self.push_match(pos - 1, prev_len, prev_dist, w, out);
                 let next = pos - 1 + prev_len;
                 for p in pos + 1..next {
-                    if p + MIN_MATCH <= self.buf.len() {
+                    if p + MIN_MATCH <= self.end {
                         self.insert(p);
                     }
                 }
@@ -397,8 +433,8 @@ impl Lz {
     /// After parsing to the end of the input, records the last positions
     /// that could not be inserted for lack of following bytes.
     fn note_uninserted(&mut self) {
-        let first = self.buf.len().saturating_sub(MIN_MATCH - 1);
-        if self.uninserted.is_none() && first < self.buf.len() {
+        let first = self.end.saturating_sub(MIN_MATCH - 1);
+        if self.uninserted.is_none() && first < self.end {
             self.uninserted = Some(first);
         }
     }
@@ -425,7 +461,10 @@ mod tests {
     #[test]
     fn hash_stays_in_range() {
         for v in [[0u8; 3], [255; 3], [1, 2, 3]] {
-            assert!(hash3(&v) < HASH_SIZE);
+            let mut buf = Box::new([0; BUF_PADDED]);
+            buf[BUF_SIZE - 1..BUF_SIZE + 2].copy_from_slice(&v);
+            assert!(hash3(&buf, BUF_SIZE - 1) < HASH_SIZE);
+            assert!(hash3(&buf, 0) < HASH_SIZE);
         }
     }
 }
