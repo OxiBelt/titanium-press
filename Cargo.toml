@@ -28,6 +28,8 @@ titanium-press = { path = "crates/titanium-press", version = "=0.0.0-dev" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
+# `--cfg titanium_press_force_soft` removes the accelerated backends.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(titanium_press_force_soft)"] }
 missing_docs = "warn"
 missing_debug_implementations = "warn"
 rust_2018_idioms = { level = "warn", priority = -1 }
@@ -36,6 +38,7 @@ unused_qualifications = "warn"
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "warn"
 cast_lossless = "warn"
 manual_assert = "warn"
 unwrap_used = "warn"

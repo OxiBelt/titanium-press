@@ -38,6 +38,9 @@ jobs:
       - name: Check Markdown and Rust comment line width
         run: python3 -B tests/scripts/check_line_width.py --repo-root .
 
+      - name: Check that unsafe code stays in the architecture backends
+        run: python3 -B tests/scripts/check_unsafe_scope.py --repo-root .
+
       - name: Check whitespace
         run: git show --format= --check HEAD
 

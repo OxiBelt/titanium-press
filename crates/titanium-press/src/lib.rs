@@ -7,8 +7,11 @@
 //! containers; see the
 //! [roadmap](https://github.com/OxiBelt/titanium-press/blob/main/docs/Roadmap.md).
 
-#![forbid(unsafe_code)]
+// `unsafe_code` is denied by the workspace lints. Only the architecture
+// backend modules (`x86_64.rs` and `aarch64.rs` files) allow it; see
+// docs/Architecture.md, "Unsafe code".
 
+pub mod accel;
 pub mod checksum;
 pub mod deflate;
 mod format;

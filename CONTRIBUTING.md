@@ -52,6 +52,7 @@ python3 -B -m unittest discover -s tests/scripts -p 'test_*.py'
 python3 -B tests/scripts/check_markdown_links.py --repo-root .
 python3 -B tests/scripts/check_line_width.py --repo-root .
 python3 -B tests/scripts/check_rust_line_count.py --repo-root .
+python3 -B tests/scripts/check_unsafe_scope.py --repo-root .
 python3 -B scripts/ci/check_msrv.py --repo-root .
 python3 -B scripts/release/release_contract.py check-dev "$(git rev-parse HEAD)"
 actionlint -shellcheck= -pyflakes=
@@ -240,7 +241,9 @@ solely to split a hot path.
 First-party Rust denies unsafe code by default (`unsafe_code = "deny"` in the
 workspace lints). Any unsafe or FFI boundary needs a documented narrow
 exception, safety invariants, a named non-author reviewer, and relevant Miri,
-sanitizer, or fuzz evidence with applicability limits.
+sanitizer, or fuzz evidence with applicability limits. The one exception so
+far, the architecture kernels of `titanium-press`, is described in
+[Architecture](docs/Architecture.md#unsafe-code).
 
 Review direct and transitive dependencies, features, sources, build scripts,
 licenses, maintenance, and unsafe code; record the review in

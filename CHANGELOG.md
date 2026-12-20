@@ -6,6 +6,12 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: `accel` reports and restricts the hardware acceleration
+  of the codecs: a process-wide `Policy` allows SIMD and dedicated
+  instructions or not, and `accel::backend` names the backend each family
+  uses. Kernels are detected at run time and give exactly the portable
+  code's output; `--cfg titanium_press_force_soft` removes them. The crate
+  now allows `unsafe` code in its architecture backend modules only.
 - Benchmark harness (`bench/`, unpublished): titanium-press against zlib-rs,
   miniz_oxide and libdeflate, and the history-window experiments.
 - End-to-end tests: the `titanium-press-e2e` peer compresses and

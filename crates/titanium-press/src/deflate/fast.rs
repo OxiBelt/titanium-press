@@ -25,6 +25,11 @@ pub(super) const IN_MARGIN: usize = 15;
 /// overrun of its last chunk.
 pub(crate) const OUT_MARGIN: usize = 2 + 258 + 16 + 4;
 
+/// The backend of the decoding loop now ([`crate::accel`]).
+pub(crate) fn backend() -> crate::accel::Backend {
+    crate::accel::select::<()>(&[]).map_or(crate::accel::Backend::PORTABLE, |(b, ())| b)
+}
+
 /// Loads eight little-endian bytes.
 #[inline(always)]
 fn load_u64(input: &[u8], at: usize) -> u64 {

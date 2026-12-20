@@ -17,6 +17,8 @@ pub use level::Level;
 use block::{MAX_STORED, write_stored};
 use level::Parser;
 use matcher::Lz;
+
+pub(crate) use matcher::backend as match_backend;
 use writer::BitWriter;
 
 /// A streaming raw DEFLATE encoder.

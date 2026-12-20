@@ -53,6 +53,13 @@ and `unsafe` code, and record the reason for it here.
 
 The workspace crates have no external dependencies.
 
+The architecture kernels of `titanium-press` are the workspace's only
+`unsafe` code ([Architecture](Architecture.md#unsafe-code)). The exception
+is owned by the maintainer, tracked in
+[issue 23](https://github.com/OxiBelt/titanium-press/issues/23), and due for
+review by 2027-06-18 and whenever a kernel is added or its invariants
+change.
+
 | Manifest | Lockfile | Checked by |
 |---|---|---|
 | `Cargo.toml` (workspace) | `Cargo.lock` | Every Rust CI job with `--locked`; `cargo deny` |

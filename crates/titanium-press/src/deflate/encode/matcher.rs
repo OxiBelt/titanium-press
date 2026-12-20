@@ -24,6 +24,11 @@ use super::block::Block;
 use super::level::{Config, Parser};
 use super::writer::BitWriter;
 
+/// The backend of the match search now ([`crate::accel`]).
+pub(crate) fn backend() -> crate::accel::Backend {
+    crate::accel::select::<()>(&[]).map_or(crate::accel::Backend::PORTABLE, |(b, ())| b)
+}
+
 /// The DEFLATE window size.
 const WSIZE: usize = 1 << 15;
 const WMASK: usize = WSIZE - 1;

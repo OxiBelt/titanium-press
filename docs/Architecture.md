@@ -28,8 +28,10 @@ Brotli have no magic bytes and are never detected.
 
 ## Design principles
 
-- Pure Rust, no `unsafe` code (`unsafe_code = "deny"` in the workspace,
-  `forbid` in `titanium-press`). An exception needs the review described in the
+- Pure Rust, `unsafe` code denied (`unsafe_code = "deny"` in the workspace)
+  except in the architecture backend modules of `titanium-press`
+  ([Unsafe code](#unsafe-code)). Any other exception needs the review
+  described in the
   [contributor guide](../CONTRIBUTING.md#security-requirements).
 - Compressed input is untrusted: decoders bound the memory and work a
   stream can cause (window sizes, dictionary sizes, output limits that the
@@ -135,3 +137,53 @@ The parser only advances with a full lookahead and the window slides at
 fixed positions, so the output does not depend on how the input is
 split, except at a `flush` (a sync flush). `zlib::Encoder` (with preset
 dictionaries) and `gzip::Encoder` (with optional header fields) wrap it.
+
+## Hardware acceleration
+
+`titanium_press::accel` chooses, on each call, a backend for each family of
+hot loops: CRC-32, Adler-32, the DEFLATE decoder's main loop and the
+encoder's match search. A backend is the portable Rust code or a kernel
+that uses processor instructions of one or both kinds:
+
+| Kind | Instructions |
+|---|---|
+| SIMD | SSE, AVX2 and AVX-512 on x86-64; Advanced SIMD (NEON) on aarch64 |
+| Dedicated | PCLMULQDQ, VPCLMULQDQ, BMI1/BMI2; the Armv8 CRC-32 and PMULL instructions |
+
+The first kernel of a family (the best first) that the processor supports,
+detected at run time with `std::arch::is_x86_feature_detected!` or
+`is_aarch64_feature_detected!`, and that the process-wide `accel::Policy`
+permits is used; otherwise the portable code. The policy allows each kind
+or not (`Policy::ACCELERATED`, the default, allows both;
+`Policy::PORTABLE` neither), and `accel::backend` reports the choice.
+Every kernel gives exactly the portable code's output, so changing the
+policy mid-stream is harmless and compressed output does not depend on
+the processor. `--cfg titanium_press_force_soft` removes every kernel at
+build time. No x86-64 level beyond the target's default is required: a
+build with `-C target-cpu=x86-64-v3` or `native` still detects the
+instructions at run time, and alone did not change the crate's throughput
+measurably, since its hot loops are serial.
+
+### Unsafe code
+
+The kernels need `core::arch` intrinsics, and calling a
+`#[target_feature]` function, or an intrinsic that loads or stores through
+a raw pointer, is `unsafe`. That is the crate's only exception to
+`unsafe_code = "deny"`
+([tracking issue](https://github.com/OxiBelt/titanium-press/issues/23)):
+
+- Only files named `x86_64.rs` or `aarch64.rs` under
+  `crates/titanium-press/src/` may carry `#![allow(unsafe_code)]`;
+  `tests/scripts/check_unsafe_scope.py` enforces it in CI.
+- Each such module states its invariants at its top, and every `unsafe`
+  block has a `SAFETY` comment (`clippy::undocumented_unsafe_blocks` is
+  denied). A `#[target_feature]` function is called only after the
+  detection of every feature it enables.
+- Memory is reached through slices; raw pointers come only from a slice
+  whose length the block has checked, and never outlive it.
+- The unit tests compare every kernel the processor supports with the
+  portable code, whatever the policy; CI runs them on x86-64 and aarch64
+  runners, under Miri where Miri implements the intrinsics, and without
+  kernels (`titanium_press_force_soft`).
+- Each kernel is reviewed by a non-author before it lands
+  ([independent review](../CONTRIBUTING.md#independent-review)).

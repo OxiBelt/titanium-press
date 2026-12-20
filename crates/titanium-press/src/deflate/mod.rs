@@ -45,6 +45,9 @@ pub use error::DecodeError;
 pub use inflate::Status;
 
 use inflate::Core;
+
+pub(crate) use encode::match_backend;
+pub(crate) use fast::backend as inflate_backend;
 use window::Window;
 
 /// The DEFLATE window: the farthest a match may reach.

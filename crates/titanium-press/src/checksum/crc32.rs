@@ -67,5 +67,10 @@ impl Crc32 {
     }
 }
 
+/// The backend that [`Crc32::update`] uses now ([`crate::accel`]).
+pub(crate) fn backend() -> crate::accel::Backend {
+    crate::accel::select::<()>(&[]).map_or(crate::accel::Backend::PORTABLE, |(b, ())| b)
+}
+
 #[cfg(test)]
 mod tests;

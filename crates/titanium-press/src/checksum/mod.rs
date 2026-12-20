@@ -9,3 +9,6 @@ mod crc32;
 
 pub use adler32::Adler32;
 pub use crc32::Crc32;
+
+pub(crate) use adler32::backend as adler32_backend;
+pub(crate) use crc32::backend as crc32_backend;
