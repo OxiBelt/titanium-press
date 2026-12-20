@@ -2,7 +2,7 @@
 
 use crate::checksum::Adler32;
 use crate::deflate::{
-    DecodeError, InflateOptions, Inflater, Progress, Status, WINDOW_SIZE, inflate_append,
+    DecodeError, Expect, InflateOptions, Inflater, Progress, Status, WINDOW_SIZE, inflate_append,
 };
 
 /// The DEFLATE compression method.
@@ -311,7 +311,7 @@ fn decode(
         options.max_output,
         window,
         preset,
-        true,
+        Expect::Input,
     )?;
     let expected = read_be(input, pos)?;
     let actual = Adler32::checksum(&out);

@@ -73,7 +73,12 @@ history in order. With `WindowTransfer::Compact` a batch larger than the
 window writes only its last window's worth of bytes and advances the
 cursor by the batch length modulo the capacity; `Every` writes every byte.
 The one-shot `inflate` decodes into a growing vector that is its own
-history and keeps no window.
+history and keeps no window. Since the decoder writes into initialized
+output, the vector grows in zeroed steps that double up to 256 KiB, so
+zeroing stays a step ahead of the output and in cache; stored blocks are
+appended straight from the input without zeroing. The capacity is
+reserved from the expected size (twice the input, or a size the
+container claims) up to 64 MiB, and doubles beyond it.
 
 ## zlib and gzip decoders
 
@@ -93,7 +98,12 @@ the one-shot functions decode the body into one vector.
   kept with its full 32-bit state over the whole header. The extra field,
   file name and comment are bounded by `GzipOptions`; the first member's
   header is reported. Bytes after a member that do not start another one
-  are trailing data.
+  are trailing data. The one-shot function takes the size field at the
+  end of the input as a hint for the first member's capacity, ignored
+  beyond the 1032:1 ratio DEFLATE allows; it is never trusted otherwise.
+  A forged size field can still make one call reserve, without touching,
+  up to 64 MiB (at most 1032 times the input and the output limit),
+  which counts against systems that commit memory on reservation.
 
 ## DEFLATE encoder
 

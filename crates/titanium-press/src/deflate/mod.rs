@@ -264,24 +264,98 @@ impl Inflater {
 /// [`InflateOptions::max_output`].
 pub fn inflate(input: &[u8], options: &InflateOptions) -> Result<Vec<u8>, DecodeError> {
     let mut out = Vec::new();
-    let consumed = inflate_append(input, &mut out, options.max_output, WINDOW_SIZE, None, true)?;
+    let consumed = inflate_append(
+        input,
+        &mut out,
+        options.max_output,
+        WINDOW_SIZE,
+        None,
+        Expect::Input,
+    )?;
     if consumed != input.len() {
         return Err(DecodeError::TrailingData);
     }
     Ok(out)
 }
 
+/// What the one-shot decoder expects of the decoded size. It only sizes
+/// allocations: any stream decodes the same whatever it expects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Expect {
+    /// Nothing: the input also holds what follows the stream (the later
+    /// gzip members), so its length says nothing about this stream.
+    Nothing,
+    /// The stream is most of the input: twice its length.
+    Input,
+    /// The size a container claims (the gzip ISIZE). It is untrusted: a
+    /// claim beyond what the input can decode to counts as
+    /// [`Expect::Input`].
+    Claimed(u64),
+}
+
+/// The most capacity the one-shot decoder reserves before it has output
+/// to show for it.
+const RESERVE_CAP: usize = 1 << 26;
+/// The most output of one DEFLATE input byte: four matches of 258 bytes,
+/// each in two bits.
+const MAX_RATIO: usize = 1032;
+/// The one-shot output grows in zeroed steps of at most this many
+/// bytes, which stay in cache until the decoder overwrites them.
+const MAX_STEP: usize = 1 << 18;
+/// The first step of the one-shot output.
+const MIN_STEP: usize = 1 << 10;
+
+impl Expect {
+    /// The expected decoded size of a stream that starts `input`.
+    fn size(self, input: usize) -> usize {
+        let guess = input.saturating_mul(2);
+        match self {
+            Self::Nothing => 0,
+            Self::Input => guess,
+            Self::Claimed(claim) => match usize::try_from(claim) {
+                Ok(claim) if claim <= input.saturating_mul(MAX_RATIO) => claim,
+                _ => guess,
+            },
+        }
+    }
+}
+
+/// The next length of the one-shot output after `len` bytes: steps that
+/// double up to [`MAX_STEP`], stopping once at the expected size plus
+/// the room the fast loop needs. The first step goes there if it is not
+/// too far.
+fn next_len(len: usize, expected: usize, limit: usize) -> usize {
+    let target = match expected {
+        0 => 0,
+        _ => expected.saturating_add(fast::OUT_MARGIN),
+    };
+    let step = if len == 0 { target } else { len };
+    let mut next = len.saturating_add(step.clamp(MIN_STEP, MAX_STEP));
+    if len < target {
+        next = next.min(target);
+    }
+    next.min(limit)
+}
+
 /// Decodes one raw DEFLATE stream from the start of `input`, appending it
 /// to `out`, whose earlier contents are not history. Returns the input
-/// bytes consumed. `limit` bounds the appended bytes. `first` is false for
-/// the later streams of the input (gzip members).
+/// bytes consumed. `limit` bounds the appended bytes.
+///
+/// The decoder needs initialized output, so the vector grows in zeroed
+/// steps: zeroing is limited to a step past the end of the output, and a
+/// step is still in cache when the decoder overwrites it. The capacity
+/// is reserved from the expected size, bounded by [`RESERVE_CAP`] and
+/// `limit`; beyond it, the vector grows by doubling. Only the first
+/// stream of an input can expect anything from its length: `input` also
+/// holds the streams after this one (gzip members), and sizing every
+/// stream from all of it would make many small members quadratic.
 pub(crate) fn inflate_append(
     input: &[u8],
     out: &mut Vec<u8>,
     limit: Option<u64>,
     ceiling: usize,
     dict: Option<&[u8]>,
-    first: bool,
+    expect: Expect,
 ) -> Result<usize, DecodeError> {
     let base = out.len();
     let limit = limit.map_or(usize::MAX, |l| usize::try_from(l).unwrap_or(usize::MAX));
@@ -290,41 +364,98 @@ pub(crate) fn inflate_append(
     if let Some(dict) = dict {
         window.preset(dict);
     }
-    // A first guess of the output size; it doubles as needed. The buffer
-    // is replaced by a zeroed allocation, which the allocator can map
-    // lazily, rather than grown and filled. Only the first stream guesses
-    // from the input length: `input` also holds the streams after this one
-    // (gzip members), and zero-filling a guess from all of it for every
-    // stream would make many small members quadratic.
-    let guess = if first {
-        input.len().saturating_mul(4)
-    } else {
-        0
-    };
-    let mut size = guess.clamp(1024, 1 << 26).min(limit);
-    let (mut ip, mut op) = (0, 0);
+    let expected = expect.size(input.len());
+    // The step that ends at the expected size adds the fast loop's room;
+    // reserving it too keeps that step from doubling the capacity.
+    if expected > 0 {
+        out.reserve(
+            expected
+                .saturating_add(fast::OUT_MARGIN)
+                .min(RESERVE_CAP)
+                .min(limit),
+        );
+    }
+    // `out[base..base + size]` is the output so far, `op` bytes, then
+    // zeroed room. The first call has no room: an empty stream needs
+    // none, and a stored block goes straight to the output.
+    let (mut ip, mut op, mut size) = (0, 0, 0);
     loop {
-        if out.capacity() >= base + size {
-            out.resize(base + size, 0);
-        } else {
-            let mut bigger = vec![0u8; base + size];
-            bigger[..base + op].copy_from_slice(&out[..base + op]);
-            *out = bigger;
-        }
         let error = match core.run(input, &mut ip, &mut out[base..], &mut op, &window) {
             Ok(Status::Done) => {
                 out.truncate(base + op);
                 return Ok(ip);
             }
             Ok(Status::NeedsInput) => DecodeError::Truncated,
-            Ok(Status::NeedsOutput) if size >= limit => DecodeError::OutputLimit,
             Ok(Status::NeedsOutput) => {
-                size = size.saturating_mul(2).min(limit);
-                continue;
+                let stored = core.take_stored(input, &mut ip, limit - size);
+                if !stored.is_empty() {
+                    out.extend_from_slice(stored);
+                    op += stored.len();
+                    size += stored.len();
+                    continue;
+                }
+                if size >= limit {
+                    DecodeError::OutputLimit
+                } else {
+                    size = next_len(size, expected, limit);
+                    out.resize(base + size, 0);
+                    continue;
+                }
             }
             Err(error) => error,
         };
         out.truncate(base);
         return Err(error);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claims_are_bounded_by_the_input() {
+        assert_eq!(Expect::Nothing.size(1000), 0);
+        assert_eq!(Expect::Input.size(1000), 2000);
+        assert_eq!(Expect::Claimed(5000).size(1000), 5000);
+        assert_eq!(Expect::Claimed(0).size(1000), 0);
+        assert_eq!(Expect::Claimed(1_032_000).size(1000), 1_032_000);
+        // More than the input can decode to: the guess from its length.
+        assert_eq!(Expect::Claimed(1_032_001).size(1000), 2000);
+        assert_eq!(Expect::Claimed(u64::from(u32::MAX)).size(20), 40);
+        assert_eq!(Expect::Claimed(u64::MAX).size(usize::MAX), usize::MAX);
+    }
+
+    #[test]
+    fn steps_grow_and_stop_at_the_expected_size_and_limit() {
+        for expected in [0, 1, 500, 5000, 300_000, 10_000_000] {
+            for limit in [0, 1, 4000, 1 << 20, usize::MAX] {
+                let target = if expected == 0 {
+                    0
+                } else {
+                    expected + fast::OUT_MARGIN
+                };
+                let mut len = 0;
+                let mut steps = 0;
+                while len < limit && len < 50_000_000 {
+                    let next = next_len(len, expected, limit);
+                    assert!(next > len, "{expected} {limit} {len}");
+                    assert!(next <= limit);
+                    assert!(next - len <= MAX_STEP);
+                    if len < target && target <= limit {
+                        assert!(next <= target, "{expected} {limit} {len}");
+                    }
+                    len = next;
+                    steps += 1;
+                }
+                // Doubling up to the largest step, then linear.
+                assert!(steps <= 20 + 50_000_000 / MAX_STEP);
+            }
+        }
+        // A first step reaches a small expected size and its slack.
+        assert_eq!(next_len(0, 500, usize::MAX), 500 + fast::OUT_MARGIN);
+        assert_eq!(next_len(0, 1000, usize::MAX), 1000 + fast::OUT_MARGIN);
+        assert_eq!(next_len(0, 0, usize::MAX), MIN_STEP);
+        assert_eq!(next_len(0, 0, 10), 10);
     }
 }

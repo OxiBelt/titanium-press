@@ -136,6 +136,29 @@ impl Core {
         self.state == State::Done
     }
 
+    /// Inside a stored block, takes up to `max` of its bytes straight
+    /// from the input, for the caller to append to the output. Empty
+    /// outside a stored block, and while bytes of the block are still in
+    /// the bit buffer ([`Core::run`] copies those).
+    pub(crate) fn take_stored<'a>(
+        &mut self,
+        input: &'a [u8],
+        ip: &mut usize,
+        max: usize,
+    ) -> &'a [u8] {
+        let State::Stored(left) = self.state else {
+            return &[];
+        };
+        if self.count >= 8 {
+            return &[];
+        }
+        let n = left.min(max).min(input.len() - *ip);
+        let taken = &input[*ip..*ip + n];
+        *ip += n;
+        self.state = State::Stored(left - n);
+        taken
+    }
+
     /// Takes input bytes until `n` bits are available; false if the input
     /// runs out first.
     #[inline]

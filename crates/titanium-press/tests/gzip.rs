@@ -7,7 +7,9 @@ mod common;
 
 use common::{Bits, HELLO, drive, gzip_header, gzip_member, text};
 use titanium_press::checksum::Crc32;
-use titanium_press::deflate::{DecodeError, HistoryPolicy, InflateOptions, Status, WindowTransfer};
+use titanium_press::deflate::{
+    DecodeError, HistoryPolicy, InflateOptions, Level, Status, WindowTransfer, deflate,
+};
 use titanium_press::gzip::{Decoder, GzipOptions, Header, decompress, decompress_with};
 
 const HELLO_TEXT: &[u8] = b"hello hello hello";
@@ -436,4 +438,64 @@ fn many_empty_members_decode_quickly() {
         "{:?}",
         start.elapsed()
     );
+}
+
+fn member_of(data: &[u8]) -> Vec<u8> {
+    let raw = deflate(data, Level::DEFAULT);
+    gzip_member(&gzip_header(0, None, None, None, false), &raw, data)
+}
+
+/// An honest size field sizes the output once: the vector is not
+/// regrown, so its capacity stays close to the output.
+#[test]
+fn honest_size_field_reserves_once() {
+    for n in [1_000, 300_000, 3_000_000] {
+        let data = text(n, 7);
+        let out = decompress(&member_of(&data), &opts()).unwrap();
+        assert!(out == data);
+        assert!(out.capacity() < n + 4096, "{n}: {}", out.capacity());
+    }
+}
+
+/// The one-shot decoder takes the size field at the end of the input as a
+/// hint for the first member only: a wrong one changes nothing but the
+/// trailer check, and the output limit holds whatever it claims.
+#[test]
+fn size_field_is_only_a_hint() {
+    let data = text(200_000, 5);
+    let member = member_of(&data);
+    let n = data.len() as u32;
+    for claim in [0, 1, n / 2, n - 1, n + 1, n * 4, 1 << 30, u32::MAX] {
+        let mut lying = member.clone();
+        let at = lying.len() - 4;
+        lying[at..].copy_from_slice(&claim.to_le_bytes());
+        let mismatch = Err(DecodeError::LengthMismatch {
+            expected: claim,
+            actual: n,
+        });
+        assert_eq!(decompress(&lying, &opts()), mismatch, "{claim}");
+        for max in [0, 1, u64::from(n) / 2, u64::from(n) - 1] {
+            let o = InflateOptions {
+                max_output: Some(max),
+                ..opts()
+            };
+            let r = decompress(&lying, &o);
+            assert_eq!(r, Err(DecodeError::OutputLimit), "{claim} {max}");
+        }
+    }
+    // The size field of the last member misleads the first one.
+    let tiny = member_of(b"tiny");
+    let runs = vec![b'r'; 3_000_000];
+    for parts in [
+        [&data[..], b"tiny"],
+        [b"tiny", &data[..]],
+        [&runs[..], b"tiny"],
+        [b"tiny", &runs[..]],
+    ] {
+        let mut input = member_of(parts[0]);
+        input.extend_from_slice(&member_of(parts[1]));
+        let r = decompress(&input, &opts()).unwrap();
+        assert!(r == [parts[0], parts[1]].concat());
+    }
+    assert_eq!(decompress(&tiny, &opts()).as_deref(), Ok(&b"tiny"[..]));
 }

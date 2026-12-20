@@ -4,7 +4,7 @@ use super::Header;
 use super::header::HeaderParser;
 use crate::checksum::Crc32;
 use crate::deflate::{
-    DecodeError, InflateOptions, Inflater, Progress, Status, WINDOW_SIZE, inflate_append,
+    DecodeError, Expect, InflateOptions, Inflater, Progress, Status, WINDOW_SIZE, inflate_append,
 };
 
 /// Options of the gzip decoders beyond those of DEFLATE.
@@ -295,7 +295,14 @@ pub fn decompress_with(
         let limit = options
             .max_output
             .map(|max| max.saturating_sub(base as u64));
-        pos += inflate_append(&input[pos..], &mut out, limit, WINDOW_SIZE, None, !later)?;
+        // The size field at the end of the input belongs to the last
+        // member: for the first member it is only a hint, and the later
+        // members expect nothing.
+        let expect = match input.last_chunk::<4>() {
+            Some(&size) if !later => Expect::Claimed(u32::from_le_bytes(size).into()),
+            _ => Expect::Nothing,
+        };
+        pos += inflate_append(&input[pos..], &mut out, limit, WINDOW_SIZE, None, expect)?;
         let trailer = input
             .get(pos..pos + 8)
             .and_then(|t| <&[u8; 8]>::try_from(t).ok())

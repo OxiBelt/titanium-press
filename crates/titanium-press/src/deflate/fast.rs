@@ -20,7 +20,7 @@ use super::window::Window;
 pub(super) const IN_MARGIN: usize = 15;
 /// Output bytes the loop needs: two literals, a match of 258 bytes and the
 /// overrun of its last chunk.
-pub(super) const OUT_MARGIN: usize = 2 + 258 + 16 + 4;
+pub(crate) const OUT_MARGIN: usize = 2 + 258 + 16 + 4;
 
 /// Loads eight little-endian bytes.
 #[inline(always)]

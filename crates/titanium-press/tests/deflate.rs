@@ -8,7 +8,8 @@ mod common;
 use common::{Bits, drive, text};
 use titanium_press::checksum::Crc32;
 use titanium_press::deflate::{
-    DecodeError, HistoryPolicy, InflateOptions, Inflater, Status, WindowTransfer, inflate,
+    DecodeError, HistoryPolicy, InflateOptions, Inflater, Level, Status, WindowTransfer, deflate,
+    inflate,
 };
 
 const POLICIES: [HistoryPolicy; 4] = [
@@ -454,5 +455,93 @@ fn policies_and_transfers_agree_on_every_vector() {
                 assert!(r.as_ref() == Ok(&expected), "{name} {cuts:?} {outs:?}");
             }
         }
+    }
+}
+
+fn limited(max: usize) -> InflateOptions {
+    InflateOptions {
+        max_output: Some(max as u64),
+        ..opts()
+    }
+}
+
+/// The one-shot decoder grows its output in steps and appends stored
+/// blocks straight from the input. Streams of every block type that end
+/// on and around its step boundaries decode like the streaming decoder,
+/// and the output limit stays exact.
+#[test]
+fn one_shot_output_grows_across_its_steps() {
+    let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    let noise: Vec<u8> = (0..300_000)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as u8
+        })
+        .collect();
+    let runs: Vec<u8> = (0..300_000u32)
+        .map(|i| b'a' + (i / 700 % 5) as u8)
+        .collect();
+    let lens = [
+        0, 1, 1023, 1024, 1025, 1304, 1305, 70_000, 262_143, 262_144, 262_145, 300_000,
+    ];
+    for (name, data) in [("noise", &noise), ("runs", &runs)] {
+        for level in [0, 1, 6] {
+            for len in lens {
+                let data = &data[..len];
+                let packed = deflate(data, Level::new(level).unwrap());
+                let what = format!("{name} level {level} length {len}");
+                assert!(inflate(&packed, &opts()).as_deref() == Ok(data), "{what}");
+                assert!(
+                    inflate(&packed, &limited(len)).as_deref() == Ok(data),
+                    "{what}"
+                );
+                if len > 0 {
+                    let less = inflate(&packed, &limited(len - 1));
+                    assert_eq!(less, Err(DecodeError::OutputLimit), "{what}");
+                    let half = inflate(&packed, &limited(len / 2));
+                    assert_eq!(half, Err(DecodeError::OutputLimit), "{what}");
+                    let cut = inflate(&packed[..packed.len() - 1], &opts());
+                    assert_eq!(cut, Err(DecodeError::Truncated), "{what}");
+                }
+            }
+        }
+    }
+    // Far beyond the guess from the input length.
+    let long: Vec<u8> = runs.iter().copied().cycle().take(3_000_000).collect();
+    let packed = deflate(&long, Level::new(1).unwrap());
+    assert!(packed.len() * 100 < long.len());
+    assert!(inflate(&packed, &opts()) == Ok(long.clone()));
+    let streamed = drive(&mut Inflater::new(), &packed, &[packed.len()], &[1 << 16]);
+    assert!(streamed == Ok(long.clone()));
+    let less = inflate(&packed, &limited(long.len() - 1));
+    assert_eq!(less, Err(DecodeError::OutputLimit));
+}
+
+/// Stored blocks split by the output limit, and stored blocks after an
+/// unaligned block, through the one-shot decoder.
+#[test]
+fn one_shot_stored_blocks_respect_the_limit() {
+    let data: Vec<u8> = (0..190_000u32).map(|i| (i * 7 % 253) as u8).collect();
+    let mut b = Bits::new();
+    b.stored(false, &data[..65_535]);
+    b.header(false, 1).literal(data[65_535]).end_of_block();
+    b.stored(false, &data[65_536..131_071]);
+    b.stored(false, &[]);
+    b.stored(true, &data[131_071..]);
+    let input = b.finish();
+    assert!(inflate(&input, &opts()) == Ok(data.clone()));
+    for max in [0, 1, 65_534, 65_535, 65_536, 65_537, 131_071, 189_999] {
+        assert_eq!(
+            inflate(&input, &limited(max)),
+            Err(DecodeError::OutputLimit),
+            "{max}"
+        );
+    }
+    assert!(inflate(&input, &limited(190_000)) == Ok(data));
+    for end in [1, 5, 6, 1000, 65_540, 65_545, input.len() - 1] {
+        let r = inflate(&input[..end], &opts());
+        assert_eq!(r, Err(DecodeError::Truncated), "{end}");
     }
 }
