@@ -3,16 +3,19 @@
 //! The loop runs while at least [`IN_MARGIN`] input bytes and
 //! [`OUT_MARGIN`] output bytes remain, so that it can refill the bit
 //! buffer eight bytes at a time and copy matches in 16-byte chunks that
-//! may write past the end of the match, without checking either end per
-//! symbol. Near the ends of the buffers the state machine decodes one
-//! symbol at a time instead.
+//! may write past the end of the match, from the output or from the
+//! window, without checking either end per symbol. The same loop in its
+//! exact mode decodes the last output bytes of a buffer: it still
+//! refills eight bytes at a time but decodes one symbol per refill and
+//! copies exactly. Near the end of the input the state machine decodes
+//! one symbol at a time instead.
 
 use super::DecodeError;
 use super::huffman::{
     DIST_BITS, END_OF_BLOCK, EXCEPTIONAL, LITERAL, LITLEN_BITS, SUBTABLE, code_bits, mask,
     total_bits, value,
 };
-use super::inflate::{Core, copy_any};
+use super::inflate::{Core, State, copy_any};
 use super::window::Window;
 
 /// Input bytes the loop needs: two refills of eight bytes, the first of
@@ -33,7 +36,13 @@ fn load_u64(input: &[u8], at: usize) -> u64 {
 impl Core {
     /// Decodes literals and matches while the margins allow. Returns
     /// whether it stopped at the end of the block.
-    pub(super) fn fast(
+    ///
+    /// With `EXACT`, the loop needs only the input margin: it decodes one
+    /// symbol per refill and copies matches exactly until the output is
+    /// full, leaving a match that does not fit in [`State::Copy`]. It
+    /// decodes the end of a buffer too short for the fast loop, such as
+    /// the last [`OUT_MARGIN`] bytes of every streaming call.
+    pub(super) fn fast<const EXACT: bool>(
         &mut self,
         input: &[u8],
         ip: &mut usize,
@@ -51,6 +60,8 @@ impl Core {
         let mut o = *op;
         let first = i;
         let out_len = out.len();
+        let margin = if EXACT { 1 } else { OUT_MARGIN };
+        let mut rest = None;
 
         // Refills to at least 56 bits. The bytes above `count` are the
         // next input bytes, which the following refill ORs in again
@@ -71,7 +82,7 @@ impl Core {
         }
 
         let result = loop {
-            if input.len() - i < IN_MARGIN || out_len - o < OUT_MARGIN {
+            if input.len() - i < IN_MARGIN || out_len - o < margin {
                 break Ok(false);
             }
             refill!();
@@ -80,6 +91,9 @@ impl Core {
                 consume!(total_bits(entry));
                 out[o] = value(entry) as u8;
                 o += 1;
+                if EXACT {
+                    continue;
+                }
                 entry = litlen[(bits & mask(LITLEN_BITS)) as usize];
                 if entry & LITERAL != 0 {
                     consume!(total_bits(entry));
@@ -139,6 +153,19 @@ impl Core {
             consume!(total_bits(d));
             let dist = value(d) as usize + ((saved & mask(total_bits(d))) >> code_bits(d)) as usize;
 
+            if EXACT {
+                if dist > ceiling || dist > o + history {
+                    break Err(DecodeError::DistanceTooFarBack);
+                }
+                let n = len.min(out_len - o);
+                copy_any(out, o, dist, n, window);
+                o += n;
+                if n < len {
+                    rest = Some(State::Copy { len: len - n, dist });
+                    break Ok(false);
+                }
+                continue;
+            }
             if dist <= o {
                 if dist > ceiling {
                     break Err(DecodeError::DistanceTooFarBack);
@@ -148,7 +175,7 @@ impl Core {
                 if dist > ceiling || dist - o > history {
                     break Err(DecodeError::DistanceTooFarBack);
                 }
-                copy_any(out, o, dist, len, window);
+                copy_from_window(out, o, dist, len, window);
             }
             o += len;
         };
@@ -161,9 +188,42 @@ impl Core {
         bits &= mask(count);
         self.bits = bits;
         self.count = count;
+        if let Some(state) = rest {
+            self.state = state;
+        }
         *ip = i;
         *op = o;
         result
+    }
+}
+
+/// Copies a match whose source starts in the window (`dist > op`), in
+/// chunks that may write up to 16 bytes past its end, like
+/// [`copy_chunked`]. The chunks read only history of the current stream
+/// ([`Window::cells_back`]): where a chunk would run past it, the rest
+/// of the window part is copied exactly, and where the source wraps
+/// around the end of the ring, the whole copy is exact.
+#[inline(always)]
+fn copy_from_window(out: &mut [u8], op: usize, dist: usize, len: usize, window: &Window) {
+    let back = dist - op;
+    let from_window = back.min(len);
+    let src = window.cells_back(back);
+    if src.len() < from_window {
+        copy_any(out, op, dist, len, window);
+        return;
+    }
+    let mut done = 0;
+    while done < from_window {
+        if done + 16 > src.len() {
+            out[op + done..op + from_window].copy_from_slice(&src[done..from_window]);
+            break;
+        }
+        out[op + done..op + done + 16].copy_from_slice(&src[done..done + 16]);
+        done += 16;
+    }
+    if len > from_window {
+        // The rest starts at the beginning of `out`, `dist` bytes back.
+        copy_chunked(out, op + back, dist, len - back);
     }
 }
 

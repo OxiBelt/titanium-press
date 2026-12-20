@@ -426,6 +426,48 @@ fn every_error_is_reported() {
     }
 }
 
+/// A decoder reused after `reset` keeps its window cells; copies from the
+/// window must not carry the earlier stream's bytes into the output, not
+/// even past what a call reports as produced.
+#[test]
+fn reset_does_not_leak_the_previous_stream() {
+    let secret: Vec<u8> = (0..1000u32).map(|i| b'S' + (i % 3) as u8).collect();
+    let a = Bits::new().stored(true, &secret).finish();
+    let mut b = Bits::new();
+    b.header(true, 1);
+    for _ in 0..21 {
+        b.literal(b'b');
+    }
+    let mut b = b.fixed_match(3, 5).end_of_block().finish();
+    b.extend_from_slice(&[0; 20]);
+    for history in POLICIES {
+        for transfer in TRANSFERS {
+            let mut d = Inflater::with_options(InflateOptions {
+                history,
+                transfer,
+                ..InflateOptions::default()
+            });
+            let mut buf = [0u8; 500];
+            let p = d.decompress(&a, &mut buf).unwrap();
+            let q = d.decompress(&a[p.consumed..], &mut buf).unwrap();
+            assert_eq!(q.status, Status::Done);
+            d.reset();
+            let mut first = [0u8; 20];
+            let p = d.decompress(&b, &mut first).unwrap();
+            assert_eq!(p.status, Status::NeedsOutput);
+            let mut second = [0xee_u8; 1000];
+            let q = d.decompress(&b[p.consumed..], &mut second).unwrap();
+            assert_eq!(q.status, Status::Done);
+            assert_eq!(&second[..q.produced], b"bbbb");
+            assert!(
+                second.iter().all(|c| !b"STU".contains(c)),
+                "{history:?} {transfer:?}: {:?}",
+                &second[..32]
+            );
+        }
+    }
+}
+
 #[test]
 fn errors_stick_and_reset_clears_them() {
     let mut d = Inflater::new();
@@ -543,5 +585,44 @@ fn one_shot_stored_blocks_respect_the_limit() {
     for end in [1, 5, 6, 1000, 65_540, 65_545, input.len() - 1] {
         let r = inflate(&input[..end], &opts());
         assert_eq!(r, Err(DecodeError::Truncated), "{end}");
+    }
+}
+
+/// Streaming through output buffers smaller than the fast loop's margin
+/// and around it: the exact tail loop, matches cut by the end of the
+/// output, and window copies that wrap around the ring, under every
+/// growth policy and transfer, decode like the one-shot decoder.
+#[test]
+fn small_outputs_and_window_copies_match_one_shot() {
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let block: Vec<u8> = (0..32_768)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as u8
+        })
+        .collect();
+    // Matches 32 KiB back, the farthest the window reaches.
+    let mut far = block.repeat(3);
+    for k in (40_000..far.len()).step_by(997) {
+        far[k] ^= 0x55;
+    }
+    for (name, data) in [("text", text(60_000, 3)), ("far", far)] {
+        for level in [1, 6, 9] {
+            let packed = deflate(&data, Level::new(level).unwrap());
+            assert!(inflate(&packed, &opts()) == Ok(data.clone()), "{name}");
+            for (cuts, outs) in [
+                (&[packed.len()][..], &[4096usize][..]),
+                (&[packed.len()], &[279, 280, 281, 1, 300]),
+                (&[packed.len()], &[16, 17, 15, 258, 259]),
+                (&[999], &[1000, 3]),
+            ] {
+                for r in every_config(&packed, cuts, outs) {
+                    let what = format!("{name} level {level} {cuts:?} {outs:?}");
+                    assert!(r.as_ref() == Ok(&data), "{what}");
+                }
+            }
+        }
     }
 }

@@ -57,9 +57,12 @@ implemented. Its modules:
   taken a byte at a time only when a step needs it.
 - `fast`: the inner loop, used while at least 15 input and 280 output
   bytes remain. It refills a 64-bit bit buffer eight bytes at a time,
-  decodes up to three literals per refill and copies matches in chunks
-  that may overrun the match end into the output slack; it gives back
-  the whole bytes it read ahead.
+  decodes up to three literals per refill and copies matches, from the
+  output or the window, in chunks that may overrun the match end into the
+  output slack; it gives back the whole bytes it read ahead. Its exact
+  mode decodes the last 280 bytes of an output buffer one symbol per
+  refill with exact copies, so a streaming call leaves the slow path
+  only the end of the input.
 - `window`: the history ring of the streaming decoder.
 
 The streaming `Inflater` writes directly into the caller's output; a

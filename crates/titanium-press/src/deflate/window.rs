@@ -70,11 +70,41 @@ impl Window {
     /// (`dst.len() <= back <= self.len()`).
     pub(crate) fn copy_back(&self, back: usize, dst: &mut [u8]) {
         let cap = self.cells.len();
-        let start = (self.cursor + cap - back) % cap;
+        let start = self.start(back);
         let first = dst.len().min(cap - start);
         let (head, tail) = dst.split_at_mut(first);
         head.copy_from_slice(&self.cells[start..start + first]);
         tail.copy_from_slice(&self.cells[..tail.len()]);
+    }
+
+    /// The cell `back` bytes before the end of the history
+    /// (`0 < back <= self.len()`).
+    #[inline]
+    fn start(&self, back: usize) -> usize {
+        // The cursor is below the capacity, so one wrap at most.
+        if back <= self.cursor {
+            self.cursor - back
+        } else {
+            self.cursor + self.cells.len() - back
+        }
+    }
+
+    /// The history from `back` bytes before its end on, as far as it is
+    /// contiguous in the ring (`0 < back <= self.len()`), followed by
+    /// older history of the same stream when the ring is full. A ring
+    /// that is not full ends at the cursor: the cells past it hold no
+    /// history of this stream (those kept by [`Window::clear`] hold an
+    /// earlier stream's), and a copy that reads ahead must not expose
+    /// them.
+    #[inline]
+    pub(crate) fn cells_back(&self, back: usize) -> &[u8] {
+        let start = self.start(back);
+        let end = if start <= self.cursor && self.len < self.cells.len() {
+            self.cursor
+        } else {
+            self.cells.len()
+        };
+        &self.cells[start..end]
     }
 
     /// Appends a batch of output to the history.
