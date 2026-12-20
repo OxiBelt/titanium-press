@@ -1,8 +1,8 @@
 # Fuzz targets
 
 A [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) project for the
-untrusted-input surfaces of rcompress: today the format detection of
-`rcompress::Format`, and the decoders and encoders as they land
+untrusted-input surfaces of titanium-press: today the format detection of
+`titanium_press::Format`, and the decoders and encoders as they land
 ([Roadmap](../docs/Roadmap.md)).
 
 The project is not a member of the workspace (the root `Cargo.toml`
@@ -166,7 +166,7 @@ with the change it supports.
 
 - A target per decoder as it lands: arbitrary input must fail cleanly
   within its memory and output limits, input split into fuzzed pieces must
-  decode as the whole does, and output re-encoded by rcompress must decode
+  decode as the whole does, and output re-encoded by titanium-press must decode
   back.
 - A target per encoder: arbitrary data and options must round-trip through
   the matching decoder.

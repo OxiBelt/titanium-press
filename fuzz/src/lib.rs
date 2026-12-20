@@ -1,4 +1,4 @@
-//! Fuzz harnesses for rcompress.
+//! Fuzz harnesses for titanium-press.
 //!
 //! Each public function here is the body of the fuzz target of the same name
 //! in `fuzz_targets/`. Keeping the bodies in a library lets the pinned stable

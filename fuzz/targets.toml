@@ -14,4 +14,4 @@
 
 [targets.format_detect]
 topic = "format"
-sources = ["crates/rcompress/src/format.rs"]
+sources = ["crates/titanium-press/src/format.rs"]

@@ -2,9 +2,10 @@
 
 ## Scope and support
 
-rcompress is a Rust compression library project (DEFLATE, zlib, gzip, Zstandard,
-Brotli, xz, bzip2, LZ4). It is in initial development: the crates are unreleased
-and unaudited, and carry no production-readiness claim. Public APIs may change.
+titanium-press is a Rust compression library project (DEFLATE, zlib, gzip,
+Zstandard, Brotli, xz, bzip2, LZ4). It is in initial development: the crates
+are unreleased and unaudited, and carry no production-readiness claim. Public
+APIs may change.
 
 `main` is the supported development branch for triage and fixes; it is not a
 stable release. No released versions or backport commitments currently
@@ -14,8 +15,8 @@ publication (docs/Maintenance.md#releases).
 Reports affecting repository code, documentation, dependency choices, build
 and CI configuration, release automation, or official future artifacts are in
 scope when they establish a realistic unsafe outcome. A dependency issue
-matters when rcompress's use is affected. There are no blanket finding-class
-exclusions or accepted-risk waivers.
+matters when titanium-press's use is affected. There are no blanket
+finding-class exclusions or accepted-risk waivers.
 
 ## Threat boundaries and security requirements
 
@@ -49,8 +50,8 @@ meaningful findings.
 ## Private reporting
 
 Use [GitHub private vulnerability
-reporting](https://github.com/OxiBelt/rcompress/security/advisories/new). Do
-not disclose an unpatched vulnerability in public issues, discussions, pull
+reporting](https://github.com/OxiBelt/titanium-press/security/advisories/new).
+Do not disclose an unpatched vulnerability in public issues, discussions, pull
 requests, commits, or CI artifacts. If private reporting is unavailable, do
 not substitute a public channel containing vulnerability details; wait for
 maintainers to restore a private reporting route.
@@ -89,6 +90,6 @@ details or private evidence links in public contribution messages.
 Repository documentation and workflow checks do not establish codec
 correctness or a completed security assessment. The Docker end-to-end
 baselines check the test matrix against other implementations, not
-rcompress, until rcompress implements a format. Review and test each
+titanium-press, until titanium-press implements a format. Review and test each
 implemented trust boundary as it is introduced. Report unreviewed surfaces
 and unrun checks explicitly rather than claiming coverage.

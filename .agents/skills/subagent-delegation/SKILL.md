@@ -1,6 +1,6 @@
 ---
 name: subagent-delegation
-description: Delegate bounded rcompress engineering work to suitable available GPT or Claude workers when parallel investigation, isolated implementation, or independent review improves confidence or efficiency. Keep trivial and tightly coupled work local.
+description: Delegate bounded titanium-press engineering work to suitable available GPT or Claude workers when parallel investigation, isolated implementation, or independent review improves confidence or efficiency. Keep trivial and tightly coupled work local.
 ---
 
 # Subagent delegation
@@ -157,5 +157,5 @@ skill](https://github.com/OxiBelt/OxiBelt/blob/f0608e8249e837b41a392ffdd9974426b
 revision `f0608e8249e837b41a392ffdd9974426b949eaee`. Copyright 2026 OxiBelt
 contributors. Modified for browntls (capability-based routing, shared GPT/Claude
 use, permitted models, mandatory sensitive-change review) and adapted for
-hypertxt and then rcompress with compression-specific evidence. Licensed under
-[Apache-2.0](../../../LICENSE).
+hypertxt and then titanium-press with compression-specific evidence.
+Licensed under [Apache-2.0](../../../LICENSE).

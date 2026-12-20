@@ -76,15 +76,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
-name = "rcompress"
+name = "titanium-press"
 version = "0.0.0-dev"
 
 [[package]]
-name = "rcompress-fuzz"
+name = "titanium-press-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
- "rcompress",
+ "titanium-press",
 ]
 
 [[package]]

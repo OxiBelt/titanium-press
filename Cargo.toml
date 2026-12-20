@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
 members = [
-  "crates/rcompress",
-  "crates/rcompress-e2e",
+  "crates/titanium-press",
+  "crates/titanium-press-e2e",
 ]
 # The cargo-fuzz project has its own workspace and lockfile (fuzz/README.md).
 exclude = ["fuzz"]
@@ -15,7 +15,7 @@ edition = "2024"
 # The MSRV. rust-toolchain.toml pins the same version.
 rust-version = "1.100.0"
 license = "Apache-2.0"
-repository = "https://github.com/OxiBelt/rcompress"
+repository = "https://github.com/OxiBelt/titanium-press"
 # Nothing is published from the development tree; the release tooling sets
 # `publish = ["crates-io"]` on the released crates when it stages a release.
 publish = false
@@ -23,7 +23,7 @@ publish = false
 [workspace.dependencies]
 # Exact pins between the workspace crates: they are released together with
 # one version, which the release tooling stages in place of `0.0.0-dev`.
-rcompress = { path = "crates/rcompress", version = "=0.0.0-dev" }
+titanium-press = { path = "crates/titanium-press", version = "=0.0.0-dev" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

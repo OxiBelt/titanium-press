@@ -49,7 +49,7 @@ jobs:
             const digests = Buffer.from(process.env.RELEASE_DIGESTS, 'base64').toString('utf8')
             const normalize = value => (value || '').replace(/\r\n/g, '\n').replace(/\n$/, '')
             if (!body || !digests) { core.setFailed('validated release notes or digests are missing'); return }
-            core.summary.addHeading(`rcompress ${version}: crate archive digests`, 3).addCodeBlock(digests)
+            core.summary.addHeading(`titanium-press ${version}: crate archive digests`, 3).addCodeBlock(digests)
             await core.summary.write()
             const releases = await github.paginate(github.rest.repos.listReleases, {...context.repo, per_page: 100})
             const matches = releases.filter(release => release.tag_name === version)

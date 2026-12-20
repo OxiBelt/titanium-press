@@ -2,9 +2,9 @@
 
 ## Current baseline
 
-rcompress has a Cargo workspace (the crate applications depend on,
-`rcompress`, and the unpublished end-to-end peer `rcompress-e2e`) described
-in [Architecture](Architecture.md), with no published releases. The
+titanium-press has a Cargo workspace (the crate applications depend on,
+`titanium-press`, and the unpublished end-to-end peer `titanium-press-e2e`)
+described in [Architecture](Architecture.md), with no published releases. The
 [contributor guide](../CONTRIBUTING.md) owns workflow and commit rules; the
 [security policy](../SECURITY.md) owns disclosure and support.
 
@@ -60,12 +60,12 @@ The workspace crates have no external dependencies.
 
 | Dependency | Used by | Why | Review notes |
 |---|---|---|---|
-| `libfuzzer-sys` (`0.4`) | `fuzz/` only | The libFuzzer runtime and `fuzz_target!` of the cargo-fuzz targets | Development tooling, never part of a rcompress build. "(MIT OR Apache-2.0) AND NCSA": it bundles LLVM's libFuzzer (C++, NCSA licence), which `deny.toml` admits for the exact locked version only; the exception is due for review by 2027-06-11 and has to be revisited whenever the version changes. It builds the C++ sources with `cc` (with `jobserver`, `shlex`, `find-msvc-tools`) and depends on `arbitrary`; all MIT or Apache-2.0, from crates.io. |
+| `libfuzzer-sys` (`0.4`) | `fuzz/` only | The libFuzzer runtime and `fuzz_target!` of the cargo-fuzz targets | Development tooling, never part of a titanium-press build. "(MIT OR Apache-2.0) AND NCSA": it bundles LLVM's libFuzzer (C++, NCSA licence), which `deny.toml` admits for the exact locked version only; the exception is due for review by 2027-06-11 and has to be revisited whenever the version changes. It builds the C++ sources with `cc` (with `jobserver`, `shlex`, `find-msvc-tools`) and depends on `arbitrary`; all MIT or Apache-2.0, from crates.io. |
 
 ### Fuzzing
 
 [`fuzz/`](../fuzz/README.md) holds cargo-fuzz targets for the format
-detection and, as they land, the decoders and encoders of `rcompress`.
+detection and, as they land, the decoders and encoders of `titanium-press`.
 CI builds the harnesses with the pinned stable toolchain and runs them over
 generated seeds; the [Fuzz workflow](../.github/workflows/fuzz.yml) fuzzes
 the targets as a matrix with a pinned nightly toolchain: for two minutes on
@@ -95,11 +95,11 @@ token.
 The workspace version on `main` is always `0.0.0-dev`, the exact pins between
 the workspace crates are `=0.0.0-dev`, and nothing is published (`publish =
 false` in `[workspace.package]`). The released crates are listed in publication
-order in `RELEASE_CRATES` of `scripts/release/release_contract.py`: `rcompress`
-for now. `rcompress-e2e` is not released. The repository checks run
-`release_contract.py check-dev` on every change, and the Rust workflow's package
-job runs `release_contract.py package-check`, which stages HEAD as version
-`0.0.0` and packages and builds the released crates.
+order in `RELEASE_CRATES` of `scripts/release/release_contract.py`:
+`titanium-press` for now. `titanium-press-e2e` is not released. The
+repository checks run `release_contract.py check-dev` on every change, and the
+Rust workflow's package job runs `release_contract.py package-check`, which
+stages HEAD as version `0.0.0` and packages and builds the released crates.
 
 `release_contract.py stage` checks the tag (`X.Y.Z` or `X.Y.Z-beta.N`, no
 `v`), that its commit is on `main` and is a development tree, and that
@@ -178,7 +178,7 @@ same staged archives:
 
    ```sh
    cd "$release_tmp/stage"
-   for crate in rcompress; do
+   for crate in titanium-press; do
      cargo publish --package "$crate" --allow-dirty --locked \
        --registry crates-io --no-verify --target-dir "$release_tmp/target"
    done
@@ -187,7 +187,7 @@ same staged archives:
    Revoke the token and remove the worktree with
    `git worktree remove --force "$release_tmp/stage"`.
 3. In each crate's Trusted Publishing settings on crates.io, add GitHub
-   owner `OxiBelt`, repository `rcompress`, workflow filename
+   owner `OxiBelt`, repository `titanium-press`, workflow filename
    `publish-crates.yml` and environment `crates-io`, and enable Trusted
    Publishing Only.
 4. Publish the GitHub draft. The workflow finds every crate on crates.io

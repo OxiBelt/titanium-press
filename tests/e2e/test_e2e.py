@@ -63,8 +63,8 @@ class SuiteTest(unittest.TestCase):
                 if tool.compress is None:
                     self.assertIn(name, e2e.PYTHON)
 
-    def test_formats_are_rcompress_format_names(self) -> None:
-        source = (e2e.ROOT / "crates" / "rcompress" / "src" / "format.rs").read_text()
+    def test_formats_are_titanium_press_format_names(self) -> None:
+        source = (e2e.ROOT / "crates" / "titanium-press" / "src" / "format.rs").read_text()
         names = set(re.findall(r'=> "([a-z0-9]+)",', source))
         self.assertTrue(set(e2e.FORMATS) <= names)
 
@@ -84,14 +84,14 @@ class SuiteTest(unittest.TestCase):
                 scenarios = e2e.scenarios(name)
                 names = [scenario.name for scenario in scenarios]
                 self.assertEqual(len(names), len(set(names)))
-                baseline = [s for s in scenarios if not s.needs_rcompress]
+                baseline = [s for s in scenarios if not s.needs_titanium_press]
                 self.assertEqual({s.format for s in baseline}, set(suite.tools))
                 for scenario in baseline:
                     self.assertIn("peer", (scenario.compressor, scenario.decompressor))
                 for format in suite.tools:
                     kinds = {
-                        (s.compressor == "rcompress", s.decompressor == "rcompress")
-                        for s in scenarios if s.needs_rcompress and s.format == format
+                        (s.compressor == "titanium-press", s.decompressor == "titanium-press")
+                        for s in scenarios if s.needs_titanium_press and s.format == format
                     }
                     self.assertEqual(kinds, {(True, False), (False, True)})
 
@@ -104,7 +104,7 @@ class SuiteTest(unittest.TestCase):
 
 def binary_capabilities() -> set[str]:
     """The names in `CAPABILITIES` of the peer's source."""
-    source = (e2e.ROOT / "crates" / "rcompress-e2e" / "src" / "main.rs").read_text()
+    source = (e2e.ROOT / "crates" / "titanium-press-e2e" / "src" / "main.rs").read_text()
     match = re.search(r"const CAPABILITIES: &\[&str\] = &\[(.*?)\];", source, re.S)
     assert match is not None, "CAPABILITIES not found"
     return set(re.findall(r'"([^"]+)"', match.group(1)))
@@ -150,21 +150,21 @@ class RunScenarioTest(unittest.TestCase):
         self.assertIsNone(e2e.run_scenario(fake, scenario, b"data"))
         self.assertEqual(fake.calls, [(e2e.peer_image("busybox"), "xzcat")])
 
-    def test_rcompress_side_uses_its_image(self) -> None:
+    def test_titanium_press_side_uses_its_image(self) -> None:
         fake = FakeRun()
-        scenario = e2e.Scenario("s", "gzip", "rcompress", "peer")
+        scenario = e2e.Scenario("s", "gzip", "titanium-press", "peer")
         self.assertIsNone(e2e.run_scenario(fake, scenario, b"data"))
         self.assertEqual(fake.calls, [
-            (e2e.rcompress_image("amd64"), "compress", "gzip"),
+            (e2e.titanium_press_image("amd64"), "compress", "gzip"),
             (e2e.peer_image("busybox"), "gzip", "-d", "-c"),
         ])
 
     def test_failures(self) -> None:
-        scenario = e2e.Scenario("s", "xz", "python", "rcompress")
+        scenario = e2e.Scenario("s", "xz", "python", "titanium-press")
         failure = e2e.run_scenario(FakeRun(), scenario, b"data")
         self.assertIn("different bytes", failure or "")
         failure = e2e.run_scenario(FakeRun(broken="decompress"), scenario, b"data")
-        self.assertEqual(failure, "rcompress decompress exited with 1: broken")
+        self.assertEqual(failure, "titanium-press decompress exited with 1: broken")
         scenario = e2e.Scenario("s", "xz", "peer", "python")
         self.assertRaises(AssertionError, e2e.run_scenario, FakeRun(), scenario, b"")
         scenario = e2e.Scenario("s", "gzip", "peer", "python")

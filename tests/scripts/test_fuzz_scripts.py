@@ -50,15 +50,15 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(grouped, sorted(PLAN.load_targets()))
 
     def test_changed_sources_select_their_targets(self):
-        self.assertEqual(targets(["crates/rcompress/src/format.rs"]), {"format_detect"})
+        self.assertEqual(targets(["crates/titanium-press/src/format.rs"]), {"format_detect"})
 
     def test_changed_harness_selects_its_targets(self):
         self.assertEqual(targets(["fuzz/src/format_detect.rs"]), {"format_detect"})
         self.assertEqual(targets(["fuzz/fuzz_targets/format_detect.rs"]), {"format_detect"})
 
     def test_crate_manifest_selects_that_crates_targets(self):
-        self.assertEqual(targets(["crates/rcompress/Cargo.toml"]), {"format_detect"})
-        self.assertEqual(targets(["crates/rcompress-e2e/Cargo.toml"]), set())
+        self.assertEqual(targets(["crates/titanium-press/Cargo.toml"]), {"format_detect"})
+        self.assertEqual(targets(["crates/titanium-press-e2e/Cargo.toml"]), set())
 
     def test_shared_infrastructure_selects_everything(self):
         for path in (
@@ -73,7 +73,7 @@ class PlanTests(unittest.TestCase):
 
     def test_unrelated_change_selects_nothing(self):
         self.assertEqual(PLAN.matrix("target", ["README.md"], None), {"include": []})
-        self.assertEqual(PLAN.matrix("target", ["crates/rcompress-e2e/src/main.rs"], None), {"include": []})
+        self.assertEqual(PLAN.matrix("target", ["crates/titanium-press-e2e/src/main.rs"], None), {"include": []})
         self.assertEqual(json.dumps({"include": []}, separators=(",", ":")), '{"include":[]}')
 
     def test_target_filter(self):
@@ -106,7 +106,7 @@ class CheckTests(unittest.TestCase):
 
     def test_patterns_that_match_nothing_are_reported(self):
         text = (PLAN.FUZZ / "targets.toml").read_text()
-        text = text.replace('sources = ["crates/rcompress/src/format.rs"]', 'sources = ["crates/gone/**"]')
+        text = text.replace('sources = ["crates/titanium-press/src/format.rs"]', 'sources = ["crates/gone/**"]')
         errors = self.check_with(text)
         self.assertIn("format_detect: pattern 'crates/gone/**' matches no file", errors)
 

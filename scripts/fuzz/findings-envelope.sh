@@ -57,7 +57,7 @@ case "${command}" in
       openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out "${key}"
     )
     openssl req -x509 -new -key "${key}" -sha384 -days 3650 \
-      -subj "/CN=rcompress fuzz findings recipient" -out "${cert}"
+      -subj "/CN=titanium-press fuzz findings recipient" -out "${cert}"
     echo "private key: ${key} (never commit it to the public repository)"
     echo "recipient certificate: ${cert}"
     openssl x509 -in "${cert}" -noout -fingerprint -sha256

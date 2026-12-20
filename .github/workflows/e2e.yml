@@ -1,11 +1,11 @@
 name: Docker E2E
 
-# Interoperability between rcompress and other implementations of each
+# Interoperability between titanium-press and other implementations of each
 # compressed format (the reference tools, BusyBox), each tool in its own
 # container without a network, for every target architecture.
 # tests/e2e/e2e.py defines the matrix, the scenarios and the checks;
-# tests/e2e/README.md explains how to run them locally. The rcompress
-# scenarios of an operation run once rcompress implements it and are pending
+# tests/e2e/README.md explains how to run them locally. The titanium-press
+# scenarios of an operation run once titanium-press implements it and are pending
 # until then; the baselines check the matrix itself for every format.
 
 on:
@@ -50,7 +50,7 @@ jobs:
         id: matrix
         run: echo "e2e=$(python3 -B tests/e2e/e2e.py matrix)" >> "${GITHUB_OUTPUT}"
 
-  # Each job builds the static rcompress-e2e image natively on a runner of
+  # Each job builds the static titanium-press-e2e image natively on a runner of
   # its architecture and runs one peer suite.
   e2e:
     name: E2E ${{ matrix.arch }} vs ${{ matrix.description }}
@@ -76,7 +76,7 @@ jobs:
       - name: Install Rust
         run: scripts/ci/install-rust.sh "${{ matrix.rust_target }}"
 
-      - name: Build the rcompress-e2e image
+      - name: Build the titanium-press-e2e image
         run: python3 -B tests/e2e/e2e.py build --arch "${{ matrix.arch }}"
 
       - name: Build the peer image
@@ -88,13 +88,13 @@ jobs:
             --arch "${{ matrix.arch }}" \
             --suite "${{ matrix.suite }}" \
             --skip-build \
-            --artifact-dir "${RUNNER_TEMP}/rcompress-e2e-logs"
+            --artifact-dir "${RUNNER_TEMP}/titanium-press-e2e-logs"
 
       - name: Upload diagnostics
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rcompress-e2e-logs-${{ matrix.arch }}-${{ matrix.suite }}
-          path: ${{ runner.temp }}/rcompress-e2e-logs
+          name: titanium-press-e2e-logs-${{ matrix.arch }}-${{ matrix.suite }}
+          path: ${{ runner.temp }}/titanium-press-e2e-logs
           if-no-files-found: ignore
           retention-days: 7

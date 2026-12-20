@@ -32,15 +32,15 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-REPOSITORY = "OxiBelt/rcompress"
+REPOSITORY = "OxiBelt/titanium-press"
 ORIGINS = {
-    "https://github.com/OxiBelt/rcompress",
-    "https://github.com/OxiBelt/rcompress.git",
-    "git@github.com:OxiBelt/rcompress.git",
+    "https://github.com/OxiBelt/titanium-press",
+    "https://github.com/OxiBelt/titanium-press.git",
+    "git@github.com:OxiBelt/titanium-press.git",
 }
 DEV = "0.0.0-dev"
 # The released crates, in publication (dependency) order.
-RELEASE_CRATES = ("rcompress",)
+RELEASE_CRATES = ("titanium-press",)
 REGISTRY = ["crates-io"]
 STABLE = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
 BETA = re.compile(

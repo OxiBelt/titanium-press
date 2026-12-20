@@ -52,7 +52,7 @@ def read_digests(path: Path) -> list[tuple[str, str, str]]:
 
 def entries(name: str) -> list[dict[str, object]]:
     url = index_url(name)
-    request = urllib.request.Request(url, headers={"User-Agent": "rcompress-release"})
+    request = urllib.request.Request(url, headers={"User-Agent": "titanium-press-release"})
     try:
         with urllib.request.urlopen(request, timeout=10) as response:
             if response.status != 200 or response.geturl() != url:

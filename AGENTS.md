@@ -1,6 +1,6 @@
 # Agent guidance
 
-rcompress is a Rust compression library project: DEFLATE with its zlib and
+titanium-press is a Rust compression library project: DEFLATE with its zlib and
 gzip containers, Zstandard, Brotli, xz, bzip2 and LZ4. Its architecture is
 described in [Architecture](docs/Architecture.md) and its status in
 [Roadmap](docs/Roadmap.md). Only the repository foundation and the `Format`
@@ -19,8 +19,8 @@ Current layout:
 
 - Root Markdown files: project and contributor guidance; `CHANGELOG.md`
   holds the release notes.
-- `crates/rcompress/`: the crate applications depend on.
-- `crates/rcompress-e2e/`: compression peer of the Docker end-to-end tests
+- `crates/titanium-press/`: the crate applications depend on.
+- `crates/titanium-press-e2e/`: compression peer of the Docker end-to-end tests
   (test tooling, not published).
 - `docs/`: technical and maintenance documentation.
 - `scripts/ci/`: CI helpers (toolchain installation, MSRV check).

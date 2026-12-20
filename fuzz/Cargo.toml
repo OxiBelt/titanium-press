@@ -1,10 +1,10 @@
-# cargo-fuzz project for rcompress. It is not a member of the workspace
+# cargo-fuzz project for titanium-press. It is not a member of the workspace
 # (the root Cargo.toml excludes it): it has its own lockfile and is built
 # with `cargo fuzz` (nightly) or checked with the pinned stable toolchain.
 # See README.md.
 [package]
-name = "rcompress-fuzz"
-description = "Fuzz targets for the rcompress format detection, decoders and encoders"
+name = "titanium-press-fuzz"
+description = "Fuzz targets for the titanium-press format detection, decoders and encoders"
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.100.0"
@@ -17,7 +17,7 @@ cargo-fuzz = true
 [workspace]
 
 [dependencies]
-rcompress = { path = "../crates/rcompress" }
+titanium-press = { path = "../crates/titanium-press" }
 libfuzzer-sys = "0.4"
 
 [lints.rust]

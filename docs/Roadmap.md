@@ -1,6 +1,6 @@
 # Roadmap
 
-rcompress is in initial development. The milestones below are the intended
+titanium-press is in initial development. The milestones below are the intended
 order of work; each lands as a chain of small pull requests with unit
 tests, fuzz targets and the matching
 [Docker end-to-end](../tests/e2e/README.md) capabilities.
@@ -11,11 +11,11 @@ tests, fuzz targets and the matching
 - CI: repository checks, the Rust test matrix (MSRV, stable, beta and
   nightly on Linux, macOS and Windows), packaging, `cargo deny`.
 - Docker end-to-end matrix with the reference tools and BusyBox on amd64
-  and arm64; every rcompress scenario pending.
+  and arm64; every titanium-press scenario pending.
 - cargo-fuzz project and the Fuzz workflow, with `format_detect`.
 - Release automation: tag-staged releases and crates.io Trusted
   Publishing.
-- `rcompress::Format` and magic-byte detection.
+- `titanium_press::Format` and magic-byte detection.
 
 ## Milestone 1: DEFLATE family
 

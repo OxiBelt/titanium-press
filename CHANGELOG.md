@@ -6,7 +6,7 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
-- `rcompress`: `Format` names the supported formats (raw DEFLATE, zlib,
+- `titanium-press`: `Format` names the supported formats (raw DEFLATE, zlib,
   gzip, Zstandard, Brotli, xz, bzip2, LZ4) and detects them by their magic
   bytes.
 - Repository foundation: workspace and crate layout, MSRV 1.100.0, CI,

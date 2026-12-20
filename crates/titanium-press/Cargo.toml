@@ -1,5 +1,5 @@
 [package]
-name = "rcompress"
+name = "titanium-press"
 description = "Compression and decompression formats in Rust"
 version.workspace = true
 edition.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 # Released by scripts/release/release_contract.py (RELEASE_CRATES).
 publish.workspace = true
-documentation = "https://docs.rs/rcompress"
+documentation = "https://docs.rs/titanium-press"
 readme = "README.md"
 keywords = ["compression", "decompression"]
 categories = ["compression"]

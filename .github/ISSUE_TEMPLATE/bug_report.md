@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Report a non-security defect in rcompress
+about: Report a non-security defect in titanium-press
 title: ''
 labels: ''
 assignees: ''
@@ -8,7 +8,7 @@ assignees: ''
 
 Do not post undisclosed vulnerabilities here. Use
 [private vulnerability
-reporting](https://github.com/OxiBelt/rcompress/security/advisories/new).
+reporting](https://github.com/OxiBelt/titanium-press/security/advisories/new).
 
 ## Problem
 

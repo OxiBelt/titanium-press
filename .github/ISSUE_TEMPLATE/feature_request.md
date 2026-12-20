@@ -12,7 +12,7 @@ Describe the use case, desired behavior, alternatives, compatibility effects,
 and relevant security boundaries. Architecture is still under design.
 Report undisclosed vulnerabilities through
 [private vulnerability
-reporting](https://github.com/OxiBelt/rcompress/security/advisories/new).
+reporting](https://github.com/OxiBelt/titanium-press/security/advisories/new).
 
 ## Assistance
 

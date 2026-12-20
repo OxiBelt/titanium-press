@@ -65,7 +65,7 @@ class ReleaseSectionTest(unittest.TestCase):
                     contract.release_section(version, changelog)
 
     def test_rejects_another_event_ref(self) -> None:
-        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "OxiBelt/rcompress",
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "OxiBelt/titanium-press",
                                      "GITHUB_REF": "refs/heads/main"}):
             with self.assertRaisesRegex(ValueError, "exact tag ref"):
                 contract.validate("1.2.3", "a" * 64)
@@ -102,7 +102,7 @@ class MetadataTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             tree = Path(directory)
             copy_metadata(tree)
-            manifest = tree / "crates" / "rcompress-e2e" / "Cargo.toml"
+            manifest = tree / "crates" / "titanium-press-e2e" / "Cargo.toml"
             manifest.write_text(
                 manifest.read_text().replace("publish.workspace = true", "publish = true")
             )
@@ -125,10 +125,10 @@ class ArchiveTest(unittest.TestCase):
     sources must equal the staged checkout's."""
 
     def archive(self, directory: Path, files: dict[str, bytes]) -> Path:
-        path = directory / "rcompress-1.2.3.crate"
+        path = directory / "titanium-press-1.2.3.crate"
         with tarfile.open(path, "w:gz") as package:
             for name, data in files.items():
-                member = tarfile.TarInfo(f"rcompress-1.2.3/{name}")
+                member = tarfile.TarInfo(f"titanium-press-1.2.3/{name}")
                 member.size = len(data)
                 package.addfile(member, io.BytesIO(data))
         return path
@@ -136,16 +136,16 @@ class ArchiveTest(unittest.TestCase):
     def verify(self, files: dict[str, bytes], object_format: str = "sha256") -> str:
         with tempfile.TemporaryDirectory() as directory:
             stage = Path(directory) / "stage"
-            (stage / "crates" / "rcompress" / "src").mkdir(parents=True)
-            (stage / "crates" / "rcompress" / "src" / "lib.rs").write_bytes(b"//! lib\n")
+            (stage / "crates" / "titanium-press" / "src").mkdir(parents=True)
+            (stage / "crates" / "titanium-press" / "src" / "lib.rs").write_bytes(b"//! lib\n")
             archive = self.archive(Path(directory), files)
             with patch.object(contract, "git", return_value=object_format):
                 return contract.verify_archive(
-                    archive, stage, "rcompress", "crates/rcompress", "1.2.3"
+                    archive, stage, "titanium-press", "crates/titanium-press", "1.2.3"
                 )
 
     def manifest(self) -> dict[str, bytes]:
-        return {"Cargo.toml": b'[package]\nname = "rcompress"\nversion = "1.2.3"\n',
+        return {"Cargo.toml": b'[package]\nname = "titanium-press"\nversion = "1.2.3"\n',
                 "Cargo.toml.orig": b"original"}
 
     def test_matching_sources_pass(self) -> None:
@@ -163,17 +163,17 @@ class ArchiveTest(unittest.TestCase):
 
 class RegistryTest(unittest.TestCase):
     def test_index_paths(self) -> None:
-        self.assertEqual(registry.index_url("rcompress"), "https://index.crates.io/rc/om/rcompress")
+        self.assertEqual(registry.index_url("titanium-press"), "https://index.crates.io/ti/ta/titanium-press")
         self.assertEqual(registry.index_url("Abc"), "https://index.crates.io/3/a/abc")
         self.assertEqual(registry.index_url("ab"), "https://index.crates.io/2/ab")
         self.assertEqual(registry.index_url("a"), "https://index.crates.io/1/a")
 
     def test_check_skips_identical_and_rejects_conflicts(self) -> None:
         digest = "a" * 64
-        digests = [("rcompress-core", "1.2.3", digest), ("rcompress", "1.2.3", digest)]
-        existing = {"name": "rcompress-core", "vers": "1.2.3", "yanked": False, "cksum": digest}
+        digests = [("titanium-press-core", "1.2.3", digest), ("titanium-press", "1.2.3", digest)]
+        existing = {"name": "titanium-press-core", "vers": "1.2.3", "yanked": False, "cksum": digest}
         with patch.object(registry, "find", side_effect=[existing, None]):
-            self.assertEqual(registry.check(digests), ["rcompress"])
+            self.assertEqual(registry.check(digests), ["titanium-press"])
         for conflict in ({**existing, "cksum": "b" * 64}, {**existing, "yanked": True}):
             with patch.object(registry, "find", return_value=conflict):
                 with self.assertRaises(RuntimeError):
@@ -182,9 +182,9 @@ class RegistryTest(unittest.TestCase):
     def test_digest_list(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "digests.txt"
-            path.write_text(f"rcompress 1.2.3 {'c' * 64}\n")
-            self.assertEqual(registry.read_digests(path), [("rcompress", "1.2.3", "c" * 64)])
-            path.write_text("rcompress 1.2.3 nothex\n")
+            path.write_text(f"titanium-press 1.2.3 {'c' * 64}\n")
+            self.assertEqual(registry.read_digests(path), [("titanium-press", "1.2.3", "c" * 64)])
+            path.write_text("titanium-press 1.2.3 nothex\n")
             with self.assertRaises(RuntimeError):
                 registry.read_digests(path)
 

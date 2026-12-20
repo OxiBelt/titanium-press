@@ -5,7 +5,7 @@ Adapted from OxiBelt tests/scripts/check-markdown-links.py (Apache-2.0).
 Upstream revision: 1ad6ab1a65a986b7242550c6baa72384b7170e40.
 Copyright 2026 OxiBelt contributors.
 Modified for browntls (product-specific contracts and exemptions removed);
-used unchanged by rcompress.
+used unchanged by titanium-press.
 This intentionally supports a documented Markdown subset, not full CommonMark.
 """
 

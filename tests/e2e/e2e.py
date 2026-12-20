@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Docker end-to-end test matrix of rcompress.
+"""Docker end-to-end test matrix of titanium-press.
 
 Every scenario compresses a corpus input with one implementation and
 decompresses the result with another, each tool running in its own
@@ -10,15 +10,15 @@ architecture.
 
 The implementations are the suite's tools (`peer`), the Python standard
 library of the host (`python`, for the formats it has: gzip, zlib, bzip2
-and xz) and the `rcompress-e2e` peer (`rcompress`). Two kinds of scenario
+and xz) and the `titanium-press-e2e` peer (`titanium-press`). Two kinds of scenario
 exist:
 
 - baseline scenarios use the suite's tools and Python only. They check the
   matrix itself: images, tool options and the corpus;
-- rcompress scenarios put `rcompress-e2e` on one side: decompressing what
+- titanium-press scenarios put `titanium-press-e2e` on one side: decompressing what
   the suite's tool compressed (or Python, for a tool that only
   decompresses), and compressing what the suite's tool decompresses. They
-  stay pending until `rcompress-e2e capabilities` reports their operation;
+  stay pending until `titanium-press-e2e capabilities` reports their operation;
   the run fails when the binary reports a capability the harness does not
   know.
 
@@ -54,7 +54,7 @@ ROOT = Path(__file__).resolve().parents[2]
 E2E_DIR = ROOT / "tests" / "e2e"
 PEER_DIR = E2E_DIR / "peer"
 
-LABEL = "rcompress-e2e.run"
+LABEL = "titanium-press-e2e.run"
 # The longest a tool may take for one corpus input.
 TOOL_TIMEOUT = 120.0
 
@@ -73,7 +73,7 @@ ARCHES: dict[str, Arch] = {
     "arm64": Arch("ubuntu-26.04-arm", "aarch64-unknown-linux-musl", "linux/arm64", "aarch64"),
 }
 
-# The formats of the harness, by their `rcompress::Format` names. Raw
+# The formats of the harness, by their `titanium_press::Format` names. Raw
 # DEFLATE has no command-line reference tool and is covered by zlib and
 # gzip, which wrap it.
 FORMATS: tuple[str, ...] = ("gzip", "zlib", "zstd", "xz", "bzip2", "brotli", "lz4")
@@ -141,7 +141,7 @@ SUITES: dict[str, Suite] = {
 
 def corpus() -> dict[str, bytes]:
     """The inputs every scenario runs over, generated deterministically."""
-    words = b"rcompress end-to-end corpus: the quick brown fox jumps over the lazy dog\n"
+    words = b"titanium-press end-to-end corpus: the quick brown fox jumps over the lazy dog\n"
     stream = b"".join(
         hashlib.sha256(index.to_bytes(4, "big")).digest() for index in range(8192)
     )
@@ -159,31 +159,31 @@ def corpus() -> dict[str, bytes]:
 class Scenario:
     name: str
     format: str
-    # "peer", "python" or "rcompress".
+    # "peer", "python" or "titanium-press".
     compressor: str
     decompressor: str
 
     @property
-    def needs_rcompress(self) -> bool:
-        return "rcompress" in (self.compressor, self.decompressor)
+    def needs_titanium_press(self) -> bool:
+        return "titanium-press" in (self.compressor, self.decompressor)
 
     @property
     def capabilities(self) -> set[str]:
-        """The `rcompress-e2e capabilities` the scenario needs."""
+        """The `titanium-press-e2e capabilities` the scenario needs."""
         result = set()
-        if self.compressor == "rcompress":
+        if self.compressor == "titanium-press":
             result.add(f"compress:{self.format}")
-        if self.decompressor == "rcompress":
+        if self.decompressor == "titanium-press":
             result.add(f"decompress:{self.format}")
         return result
 
 
 def scenarios(suite: str) -> list[Scenario]:
-    """The scenarios of a suite: baselines first, then rcompress ones."""
+    """The scenarios of a suite: baselines first, then titanium-press ones."""
     baseline = []
-    rcompress = []
+    titanium_press = []
     for name, tool in SUITES[suite].tools.items():
-        # What rcompress decompresses: the suite's own output where it can
+        # What titanium-press decompresses: the suite's own output where it can
         # compress, Python's otherwise.
         source = "peer" if tool.compress is not None else "python"
         pairs = []
@@ -198,13 +198,13 @@ def scenarios(suite: str) -> list[Scenario]:
                 f"{label(compressor, suite)} -> {label(decompressor, suite)} ({name})",
                 name, compressor, decompressor,
             ))
-        rcompress.append(Scenario(
-            f"{label(source, suite)} -> rcompress ({name})", name, source, "rcompress"
+        titanium_press.append(Scenario(
+            f"{label(source, suite)} -> titanium-press ({name})", name, source, "titanium-press"
         ))
-        rcompress.append(Scenario(
-            f"rcompress -> {suite} ({name})", name, "rcompress", "peer"
+        titanium_press.append(Scenario(
+            f"titanium-press -> {suite} ({name})", name, "titanium-press", "peer"
         ))
-    return baseline + rcompress
+    return baseline + titanium_press
 
 
 def label(side: str, suite: str) -> str:
@@ -241,12 +241,12 @@ def matrix() -> dict[str, list[dict[str, str]]]:
     return {"include": include}
 
 
-def rcompress_image(arch: str) -> str:
-    return f"rcompress-e2e:{arch}"
+def titanium_press_image(arch: str) -> str:
+    return f"titanium-press-e2e:{arch}"
 
 
 def peer_image(suite: str) -> str:
-    return f"rcompress-e2e-peer:{suite}"
+    return f"titanium-press-e2e-peer:{suite}"
 
 
 def log(message: str) -> None:
@@ -264,23 +264,23 @@ def docker(*args: str, check: bool = True, capture: bool = False) -> subprocess.
 
 
 def build(arch_name: str) -> None:
-    """Build the static `rcompress-e2e` binary and its scratch image."""
+    """Build the static `titanium-press-e2e` binary and its scratch image."""
     arch = ARCHES[arch_name]
     subprocess.run(
         [
             "cargo", "build", "--release", "--locked",
-            "-p", "rcompress-e2e", "--target", arch.rust_target,
+            "-p", "titanium-press-e2e", "--target", arch.rust_target,
         ],
         check=True,
         cwd=ROOT,
     )
-    binary = ROOT / "target" / arch.rust_target / "release" / "rcompress-e2e"
-    with tempfile.TemporaryDirectory(prefix="rcompress-e2e-image.") as context:
-        shutil.copy2(binary, Path(context) / "rcompress-e2e")
+    binary = ROOT / "target" / arch.rust_target / "release" / "titanium-press-e2e"
+    with tempfile.TemporaryDirectory(prefix="titanium-press-e2e-image.") as context:
+        shutil.copy2(binary, Path(context) / "titanium-press-e2e")
         shutil.copy2(E2E_DIR / "Dockerfile", Path(context) / "Dockerfile")
         docker(
             "build", "--platform", arch.platform,
-            "--tag", rcompress_image(arch_name), context,
+            "--tag", titanium_press_image(arch_name), context,
         )
 
 
@@ -310,7 +310,7 @@ class Run:
     def __init__(self, arch: str, suite: str) -> None:
         self.arch = arch
         self.suite = suite
-        self.id = f"rcompress-e2e-{suite}-{arch}-{secrets.token_hex(4)}"
+        self.id = f"titanium-press-e2e-{suite}-{arch}-{secrets.token_hex(4)}"
         self.count = 0
         self.failed: list[tuple[str, str]] = []
 
@@ -361,8 +361,8 @@ class Run:
                 return Result(0, function(data), "")
             except (OSError, ValueError, EOFError, zlib.error, lzma.LZMAError) as error:
                 return Result(1, b"", f"python: {error}")
-        if side == "rcompress":
-            return self.tool(rcompress_image(self.arch), (operation, format), data)
+        if side == "titanium-press":
+            return self.tool(titanium_press_image(self.arch), (operation, format), data)
         tool = SUITES[self.suite].tools[format]
         command = tool.compress if operation == "compress" else tool.decompress
         assert command is not None
@@ -403,8 +403,8 @@ def check_host(arch_name: str) -> None:
         )
 
 
-def rcompress_capabilities(arch: str) -> set[str]:
-    result = docker("run", "--rm", "--network", "none", rcompress_image(arch), "capabilities",
+def titanium_press_capabilities(arch: str) -> set[str]:
+    result = docker("run", "--rm", "--network", "none", titanium_press_image(arch), "capabilities",
                     capture=True)
     return {line.strip() for line in result.stdout.splitlines() if line.strip()}
 
@@ -419,21 +419,21 @@ def run(arch: str, suite_name: str, skip_build: bool, artifact_dir: Path | None)
     inputs = corpus()
     with Run(arch, suite_name) as current:
         try:
-            version = docker("run", "--rm", "--network", "none", rcompress_image(arch),
+            version = docker("run", "--rm", "--network", "none", titanium_press_image(arch),
                              "version", capture=True)
             log(f"image: {version.stdout.strip()} ({ARCHES[arch].platform})")
-            capabilities = rcompress_capabilities(arch)
-            log(f"rcompress capabilities: {', '.join(sorted(capabilities)) or 'none'}")
+            capabilities = titanium_press_capabilities(arch)
+            log(f"titanium-press capabilities: {', '.join(sorted(capabilities)) or 'none'}")
 
             for name in sorted(unknown_capabilities(capabilities)):
-                log(f"FAIL rcompress-e2e reports `{name}`, which no scenario "
+                log(f"FAIL titanium-press-e2e reports `{name}`, which no scenario "
                     "of the harness needs; add its format to tests/e2e/e2e.py")
                 failures += 1
 
             for scenario in scenarios(suite_name):
                 missing = scenario.capabilities - capabilities
                 if missing:
-                    log(f"PENDING {scenario.name}: rcompress does not implement "
+                    log(f"PENDING {scenario.name}: titanium-press does not implement "
                         f"{', '.join(sorted(missing))} yet")
                     continue
                 failed = []
@@ -456,10 +456,10 @@ def run(arch: str, suite_name: str, skip_build: bool, artifact_dir: Path | None)
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="rcompress Docker end-to-end tests")
+    parser = argparse.ArgumentParser(description="titanium-press Docker end-to-end tests")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("matrix", help="print the CI job matrix as JSON")
-    build_parser = commands.add_parser("build", help="build the rcompress-e2e image")
+    build_parser = commands.add_parser("build", help="build the titanium-press-e2e image")
     build_parser.add_argument("--arch", choices=ARCHES, required=True)
     peer_parser = commands.add_parser("build-peer", help="build a suite's tool image")
     peer_parser.add_argument("--suite", choices=SUITES, required=True)

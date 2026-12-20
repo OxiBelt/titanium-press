@@ -1,15 +1,15 @@
-# rcompress
+# titanium-press
 
 Compression and decompression formats written in Rust: DEFLATE with its
 zlib and gzip containers, Zstandard, Brotli, xz, bzip2 and LZ4.
 
-rcompress is in initial development. The repository has its foundation
+titanium-press is in initial development. The repository has its foundation
 (workspace, CI and tooling) and the `Format` type that names the formats and
 detects them by their magic bytes; no encoder or decoder is implemented yet.
 
-- `crates/rcompress`: the crate applications depend on
-  ([README](crates/rcompress/README.md)).
-- `crates/rcompress-e2e`: the unpublished compression peer of the
+- `crates/titanium-press`: the crate applications depend on
+  ([README](crates/titanium-press/README.md)).
+- `crates/titanium-press-e2e`: the unpublished compression peer of the
   [Docker end-to-end tests](tests/e2e/README.md).
 
 See [Architecture](docs/Architecture.md) for the design and

@@ -1,6 +1,6 @@
 # Docker end-to-end tests
 
-The end-to-end matrix checks rcompress against other implementations of
+The end-to-end matrix checks titanium-press against other implementations of
 each compressed format. Every scenario compresses a corpus input with one
 implementation and decompresses the result with another, each tool in a
 container of its own, and checks that the input comes back unchanged.
@@ -24,7 +24,7 @@ jobs; their CI coverage is the unit test matrix of the
 | `reference` | GNU gzip, pigz, Zstandard, XZ Utils, bzip2, Brotli, LZ4 (Alpine 3.25) | `gzip`, `zlib`, `zstd`, `xz`, `bzip2`, `brotli`, `lz4` |
 | `busybox` | BusyBox 1.38 | `gzip`, `bzip2`, `xz` (decompression only) |
 
-The format names are those of `rcompress::Format`. Raw DEFLATE has no
+The format names are those of `titanium_press::Format`. Raw DEFLATE has no
 command-line reference tool; zlib and gzip cover it, since both wrap it.
 The peer images are the official base images, pinned by digest in
 `tests/e2e/peer/` and updated by Dependabot. The Alpine packages come from
@@ -41,24 +41,25 @@ zeros and every byte value. Every scenario runs over every input.
   compresses for the tool and decompresses the tool's output. These check
   the matrix itself: images, tool options and the corpus. A tool that only
   decompresses (BusyBox `xzcat`) gets its input from Python.
-- **rcompress**: the `rcompress-e2e` peer (`crates/rcompress-e2e`)
-  decompresses what the suite's tool compressed (`reference -> rcompress`,
-  or `python -> rcompress` for a decompress-only tool) and compresses what
-  the suite's tool decompresses (`rcompress -> reference`). They run for the
-  operations that `rcompress-e2e capabilities` reports and are pending for
-  the others; the run fails if the binary reports a capability no scenario
-  needs.
+- **titanium-press**: the `titanium-press-e2e` peer
+  (`crates/titanium-press-e2e`) decompresses what the suite's tool compressed
+  (`reference -> titanium-press`, or `python -> titanium-press` for a
+  decompress-only tool) and compresses what the suite's tool decompresses
+  (`titanium-press -> reference`). They run for the operations that
+  `titanium-press-e2e capabilities` reports and are pending for the others;
+  the run fails if the binary reports a capability no scenario needs.
 
 The capability names are `compress:<format>` and `decompress:<format>`.
-rcompress implements no format yet, so every rcompress scenario is pending.
+titanium-press implements no format yet, so every titanium-press scenario is
+pending.
 The peer's commands are `compress <format>` and `decompress <format>`, from
 standard input to standard output. When an operation lands, add it to
 `CAPABILITIES` and to the command in the same change; the harness unit
 tests check that every capability is one a scenario needs.
 
-Every run builds the `rcompress-e2e` image (a static musl binary in a
+Every run builds the `titanium-press-e2e` image (a static musl binary in a
 `scratch` image) and checks its version, so the image pipeline is tested on
-each architecture even while every rcompress scenario is pending.
+each architecture even while every titanium-press scenario is pending.
 
 Every tool runs with `--network none`, a read-only root file system, no
 capabilities, `no-new-privileges`, user 65532 and memory and process
@@ -78,6 +79,6 @@ python3 -B tests/e2e/e2e.py run --arch amd64 --suite reference
 `run` builds the images first unless `--skip-build` is given (then build them
 with `build --arch` and `build-peer --suite`). `--arch` must match the host;
 cross-architecture runs are not supported yet. Every container of a run
-carries the label `rcompress-e2e.run` with the run's name and is removed at
+carries the label `titanium-press-e2e.run` with the run's name and is removed at
 the end of the run, also when it fails; `--artifact-dir` keeps the error
 output of the tools that failed.

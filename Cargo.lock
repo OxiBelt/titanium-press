@@ -3,12 +3,12 @@
 version = 4
 
 [[package]]
-name = "rcompress"
+name = "titanium-press"
 version = "0.0.0-dev"
 
 [[package]]
-name = "rcompress-e2e"
+name = "titanium-press-e2e"
 version = "0.0.0-dev"
 dependencies = [
- "rcompress",
+ "titanium-press",
 ]

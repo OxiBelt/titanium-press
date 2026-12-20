@@ -29,7 +29,7 @@ allow = [
 # (the crate's licence is "(MIT OR Apache-2.0) AND NCSA"). It is a dependency
 # of the cargo-fuzz project only (`fuzz/`, outside the workspace and checked
 # with this file as well): development tooling that is never part of a
-# rcompress build. The exception names the exact version in `fuzz/Cargo.lock`,
+# titanium-press build. The exception names the exact version in `fuzz/Cargo.lock`,
 # so an upgrade has to revisit it. Review by 2027-06-11.
 exceptions = [
   { allow = ["NCSA"], crate = "libfuzzer-sys@0.4.13" },

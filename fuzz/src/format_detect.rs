@@ -1,6 +1,6 @@
 //! `format_detect`: [`Format::detect`] over any bytes.
 
-use rcompress::Format;
+use titanium_press::Format;
 
 /// Checks that detection depends only on the leading
 /// [`Format::DETECT_LEN`] bytes, that a detected format is one with a

@@ -1,6 +1,6 @@
-# Contributing to rcompress
+# Contributing to titanium-press
 
-rcompress is a Rust compression library project in initial development. Its
+titanium-press is a Rust compression library project in initial development. Its
 crates are unreleased and have no stable API or support commitment yet. This
 document is the source of truth for contributor workflow; [AGENTS.md](AGENTS.md)
 provides agent orientation and [Architecture](docs/Architecture.md) the design.
@@ -138,12 +138,12 @@ A fuzz crash is a potential vulnerability: handle it under
 pull requests and commits.
 
 The Docker end-to-end matrix compresses and decompresses a generated corpus
-with rcompress and with the reference tools of each format (GNU gzip, pigz,
+with titanium-press and with the reference tools of each format (GNU gzip, pigz,
 Zstandard, XZ Utils, bzip2, Brotli, LZ4) and BusyBox, each in its own
 container, on Linux x86-64 and Linux aarch64 runners only; it does not run on
-Windows or macOS. Its rcompress scenarios run for the operations rcompress
-implements (none so far) and are pending for the others. It needs a Linux
-host with Docker and the musl target of the host; see
+Windows or macOS. Its titanium-press scenarios run for the operations
+titanium-press implements (none so far) and are pending for the others. It
+needs a Linux host with Docker and the musl target of the host; see
 [Docker end-to-end tests](tests/e2e/README.md):
 
 ```sh
