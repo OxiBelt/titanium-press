@@ -7,6 +7,7 @@
 //! with length-limited Huffman codes ([`huffman`]).
 
 mod block;
+mod codes;
 mod huffman;
 mod level;
 mod matcher;

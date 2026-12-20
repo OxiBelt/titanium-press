@@ -127,11 +127,15 @@ the one-shot functions decode the body into one vector.
   each offset within the best match so far, so the search follows the
   chain of the offset that skips the most candidates. Every candidate
   match is compared byte by byte; a hash hit alone proves nothing.
-- `block`: blocks of at most 16384 symbols, each written as the
-  smallest of a stored, fixed or dynamic block by exact bit count.
+- `block`: blocks of at most 16384 symbols, kept as the literals and
+  the matches with the number of literals before each, and written as
+  the smallest of a stored, fixed or dynamic block by exact bit count.
+- `codes`: the symbol tables and the packed code tables that a block is
+  written from.
 - `huffman`: length-limited canonical codes (15 bits, 7 for the
   code-length code), always complete.
-- `writer`: the 64-bit bit writer.
+- `writer`: the 64-bit bit writer, and the sink that writes the symbols
+  of a block into output reserved by its exact bit count.
 
 The parser only advances with a full lookahead and the window slides at
 fixed positions, so the output does not depend on how the input is

@@ -1,105 +1,24 @@
 //! Block assembly: the symbols of a block, their frequencies, the exact
 //! size of each block type and the emission of the cheapest one (RFC 1951
 //! section 3.2).
+//!
+//! A block keeps its literals as bytes and its matches as [`Seq`]
+//! entries that count the literals before them. The frequencies are
+//! counted when the block is emitted, and the symbols are written from
+//! packed code tables ([`Packed`]) through a [`Sink`].
 
+use super::codes::{
+    DIST_CODES, DIST_EXTRA, END_OF_BLOCK, FIXED, FIXED_DIST_LENS, FIXED_LITLEN_LENS, LENGTH_EXTRA,
+    LENGTH_SYMBOL, LITLEN_CODES, MAX_DIST_BITS, MAX_LENGTH_BITS, Packed, dist_symbol,
+};
 use super::huffman::{build_lengths, canonical_codes};
-use super::writer::BitWriter;
+use super::writer::{BitWriter, Sink};
 
 /// The most symbols a block holds before it is emitted.
 pub(super) const BLOCK_SYMBOLS: usize = 16384;
 
 /// The most bytes of one stored block.
 pub(super) const MAX_STORED: usize = 65535;
-
-/// Literal/length symbols in use: 0-255 literals, 256 end of block,
-/// 257-285 lengths.
-const LITLEN_CODES: usize = 286;
-/// Distance symbols in use.
-const DIST_CODES: usize = 30;
-/// The end-of-block symbol.
-const END_OF_BLOCK: usize = 256;
-
-const LENGTH_BASE: [u16; 29] = [
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
-    163, 195, 227, 258,
-];
-const LENGTH_EXTRA: [u8; 29] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
-];
-const DIST_BASE: [u16; 30] = [
-    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
-    2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
-];
-const DIST_EXTRA: [u8; 30] = [
-    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
-    13,
-];
-
-/// The length symbol (0-28, for codes 257-285) of each length minus 3.
-static LENGTH_SYMBOL: [u8; 256] = {
-    let mut table = [0u8; 256];
-    let mut code = 0;
-    while code < 28 {
-        let base = LENGTH_BASE[code] as usize - 3;
-        let mut k = 0;
-        while k < 1 << LENGTH_EXTRA[code] {
-            table[base + k] = code as u8;
-            k += 1;
-        }
-        code += 1;
-    }
-    // Length 258 has its own code without extra bits.
-    table[255] = 28;
-    table
-};
-
-/// The distance symbol of `d = distance - 1`: entry `d` for `d < 256`,
-/// entry `256 + (d >> 7)` above (zlib's `_dist_code`).
-static DIST_SYMBOL: [u8; 512] = {
-    let mut table = [0u8; 512];
-    let mut code = 0;
-    while code < 30 {
-        let base = DIST_BASE[code] as usize - 1;
-        let mut k = 0;
-        while k < 1 << DIST_EXTRA[code] {
-            let d = base + k;
-            if d < 256 {
-                table[d] = code as u8;
-            } else {
-                table[256 + (d >> 7)] = code as u8;
-            }
-            k += 1;
-        }
-        code += 1;
-    }
-    table
-};
-
-#[inline(always)]
-fn dist_symbol(d: usize) -> usize {
-    let index = if d < 256 { d } else { 256 + (d >> 7) };
-    usize::from(DIST_SYMBOL[index & 511])
-}
-
-/// The fixed literal/length code lengths (RFC 1951 section 3.2.6).
-const FIXED_LITLEN_LENS: [u8; 288] = {
-    let mut lens = [0u8; 288];
-    let mut i = 0;
-    while i < 288 {
-        lens[i] = match i {
-            0..=143 => 8,
-            144..=255 => 9,
-            256..=279 => 7,
-            _ => 8,
-        };
-        i += 1;
-    }
-    lens
-};
-static FIXED_LITLEN_CODES: [u16; 288] = canonical_codes(&FIXED_LITLEN_LENS);
-/// The fixed distance code: 5 bits for each of the 32 symbols.
-const FIXED_DIST_LENS: [u8; 30] = [5; 30];
-static FIXED_DIST_CODES: [u16; 30] = canonical_codes(&FIXED_DIST_LENS);
 
 /// The order of the code length code lengths in a dynamic header.
 const CODE_LENGTH_ORDER: [usize; 19] = [
@@ -116,77 +35,53 @@ const fn code_length_extra(symbol: u8) -> u32 {
     }
 }
 
-/// The symbols of the current block and their frequencies.
-///
-/// A symbol is a `u32`: a literal byte below 256, or a match as
-/// `distance << 8 | (length - 3)` with a distance of at least 1.
+/// A match and the literals before it.
+#[derive(Clone, Copy, Debug)]
+struct Seq {
+    /// The number of literals between the previous match and this one.
+    run: u32,
+    /// The match distance, 1 to 32768.
+    distance: u16,
+    /// The match length minus 3.
+    length_minus_3: u8,
+    /// The distance symbol, set when the block is counted.
+    dist_symbol: u8,
+}
+
+/// The symbols of the current block: its literals, and its matches with
+/// the number of literals before each.
 #[derive(Clone)]
 pub(super) struct Block {
-    symbols: Vec<u32>,
-    litlen_freq: [u32; LITLEN_CODES],
-    dist_freq: [u32; DIST_CODES],
+    literals: Vec<u8>,
+    seqs: Vec<Seq>,
+    /// The number of literals after the last match.
+    run: u32,
 }
 
 impl core::fmt::Debug for Block {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Block")
-            .field("symbols", &self.symbols.len())
+            .field("literals", &self.literals.len())
+            .field("matches", &self.seqs.len())
             .finish_non_exhaustive()
     }
 }
 
-impl Block {
-    pub(super) fn new() -> Self {
-        let mut block = Self {
-            symbols: Vec::with_capacity(BLOCK_SYMBOLS),
-            litlen_freq: [0; LITLEN_CODES],
-            dist_freq: [0; DIST_CODES],
-        };
-        block.litlen_freq[END_OF_BLOCK] = 1;
-        block
-    }
+/// The symbol frequencies of a block.
+struct Freqs {
+    litlen: [u32; LITLEN_CODES],
+    dist: [u32; DIST_CODES],
+}
 
-    pub(super) fn is_empty(&self) -> bool {
-        self.symbols.is_empty()
-    }
-
-    pub(super) fn is_full(&self) -> bool {
-        self.symbols.len() >= BLOCK_SYMBOLS
-    }
-
-    #[inline(always)]
-    pub(super) fn literal(&mut self, byte: u8) {
-        self.symbols.push(u32::from(byte));
-        self.litlen_freq[usize::from(byte)] += 1;
-    }
-
-    /// Records a match of `length` (3 to 258) at `distance` (1 to 32768).
-    #[inline(always)]
-    pub(super) fn matched(&mut self, length: usize, distance: usize) {
-        debug_assert!((3..=258).contains(&length));
-        debug_assert!((1..=32768).contains(&distance));
-        let symbol = (distance << 8 | (length - 3)) as u32;
-        self.symbols.push(symbol);
-        let length_symbol = usize::from(LENGTH_SYMBOL[(length - 3) & 255]);
-        self.litlen_freq[257 + length_symbol] += 1;
-        self.dist_freq[dist_symbol(distance - 1)] += 1;
-    }
-
-    fn clear(&mut self) {
-        self.symbols.clear();
-        self.litlen_freq = [0; LITLEN_CODES];
-        self.litlen_freq[END_OF_BLOCK] = 1;
-        self.dist_freq = [0; DIST_CODES];
-    }
-
-    /// The bits of the extra fields of the block's lengths and distances.
+impl Freqs {
+    /// The bits of the extra fields of the lengths and distances.
     fn extra_bits(&self) -> u64 {
-        let lengths = self.litlen_freq[257..]
+        let lengths = self.litlen[257..]
             .iter()
             .zip(LENGTH_EXTRA)
             .map(|(&f, e)| u64::from(f) * u64::from(e));
         let distances = self
-            .dist_freq
+            .dist
             .iter()
             .zip(DIST_EXTRA)
             .map(|(&f, e)| u64::from(f) * u64::from(e));
@@ -195,11 +90,74 @@ impl Block {
 
     /// The bits of the symbols' codes under the given code lengths.
     fn code_bits(&self, litlen: &[u8], dist: &[u8]) -> u64 {
-        let l = self.litlen_freq.iter().zip(litlen);
-        let d = self.dist_freq.iter().zip(dist);
+        let l = self.litlen.iter().zip(litlen);
+        let d = self.dist.iter().zip(dist);
         l.chain(d)
             .map(|(&f, &len)| u64::from(f) * u64::from(len))
             .sum()
+    }
+}
+
+/// Adds the number of occurrences of each byte of `literals` to `freq`.
+fn count_literals(literals: &[u8], freq: &mut [u32; 256]) {
+    if literals.len() < 2048 {
+        for &byte in literals {
+            freq[usize::from(byte)] += 1;
+        }
+        return;
+    }
+    // Four tables, so that equal neighbouring bytes do not wait for each
+    // other's count.
+    let mut counts = [[0u32; 256]; 4];
+    let (quads, rest) = literals.as_chunks::<4>();
+    for quad in quads {
+        for (table, &byte) in counts.iter_mut().zip(quad) {
+            table[usize::from(byte)] += 1;
+        }
+    }
+    for &byte in rest {
+        counts[0][usize::from(byte)] += 1;
+    }
+    for (i, total) in freq.iter_mut().enumerate() {
+        *total += counts.iter().map(|table| table[i]).sum::<u32>();
+    }
+}
+
+impl Block {
+    pub(super) fn new() -> Self {
+        Self {
+            literals: Vec::with_capacity(BLOCK_SYMBOLS + LITERAL_PADDING),
+            seqs: Vec::with_capacity(BLOCK_SYMBOLS),
+            run: 0,
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.literals.is_empty() && self.seqs.is_empty()
+    }
+
+    pub(super) fn is_full(&self) -> bool {
+        self.literals.len() + self.seqs.len() >= BLOCK_SYMBOLS
+    }
+
+    #[inline(always)]
+    pub(super) fn literal(&mut self, byte: u8) {
+        self.literals.push(byte);
+        self.run += 1;
+    }
+
+    /// Records a match of `length` (3 to 258) at `distance` (1 to 32768).
+    #[inline(always)]
+    pub(super) fn matched(&mut self, length: usize, distance: usize) {
+        debug_assert!((3..=258).contains(&length));
+        debug_assert!((1..=32768).contains(&distance));
+        self.seqs.push(Seq {
+            run: self.run,
+            distance: distance as u16,
+            length_minus_3: (length - 3) as u8,
+            dist_symbol: 0,
+        });
+        self.run = 0;
     }
 
     /// Emits the block as the smallest of a stored, fixed or dynamic block
@@ -213,89 +171,160 @@ impl Block {
         raw: Option<&[u8]>,
         last: bool,
     ) {
-        let extra = self.extra_bits();
+        let freqs = self.count();
+        let extra = freqs.extra_bits();
         let fixed_bits =
-            3 + self.code_bits(&FIXED_LITLEN_LENS[..LITLEN_CODES], &FIXED_DIST_LENS) + extra;
-        let dynamic = Dynamic::new(self);
-        let dynamic_bits = 3
-            + dynamic.header_bits
-            + self.code_bits(&dynamic.litlen_lens[..LITLEN_CODES], &dynamic.dist_lens)
-            + extra;
+            freqs.code_bits(&FIXED_LITLEN_LENS[..LITLEN_CODES], &FIXED_DIST_LENS) + extra;
+        let dynamic = Dynamic::new(&freqs);
+        let dynamic_bits =
+            freqs.code_bits(&dynamic.litlen_lens[..LITLEN_CODES], &dynamic.dist_lens) + extra;
         let stored_bits = raw.map(|raw| stored_bits(raw.len(), w.bit_offset()));
 
-        let use_fixed = fixed_bits <= dynamic_bits;
-        let best = fixed_bits.min(dynamic_bits);
+        // The symbol writer reads three literals at a time.
+        let count = self.literals.len();
+        self.literals.extend_from_slice(&[0; LITERAL_PADDING]);
+        let use_fixed = fixed_bits <= dynamic.header_bits + dynamic_bits;
+        let best = 3 + fixed_bits.min(dynamic.header_bits + dynamic_bits);
         match raw {
             Some(raw) if stored_bits.is_some_and(|bits| bits <= best) => {
                 write_stored(w, out, raw, last);
             }
             _ if use_fixed => {
                 w.put(out, u64::from(last) | 1 << 1, 3);
-                self.write_symbols(
+                write_symbols(
+                    &self.seqs,
+                    &self.literals,
+                    count,
                     w,
                     out,
-                    &FIXED_LITLEN_CODES,
-                    &FIXED_LITLEN_LENS,
-                    &FIXED_DIST_CODES,
-                    &FIXED_DIST_LENS,
+                    &FIXED,
+                    fixed_bits,
                 );
             }
             _ => {
                 w.put(out, u64::from(last) | 2 << 1, 3);
                 dynamic.write_header(w, out);
-                let litlen_codes = canonical_codes(&dynamic.litlen_lens);
-                let dist_codes = canonical_codes(&dynamic.dist_lens);
-                self.write_symbols(
+                let codes = Packed::new(&dynamic.litlen_lens, &dynamic.dist_lens);
+                write_symbols(
+                    &self.seqs,
+                    &self.literals,
+                    count,
                     w,
                     out,
-                    &litlen_codes,
-                    &dynamic.litlen_lens,
-                    &dist_codes,
-                    &dynamic.dist_lens,
+                    &codes,
+                    dynamic_bits,
                 );
             }
         }
-        self.clear();
+        self.literals.clear();
+        self.seqs.clear();
+        self.run = 0;
     }
 
-    /// Writes the symbols and the end of block with the given codes.
-    fn write_symbols(
-        &self,
-        w: &mut BitWriter,
-        out: &mut Vec<u8>,
-        litlen_codes: &[u16; 288],
-        litlen_lens: &[u8; 288],
-        dist_codes: &[u16; 30],
-        dist_lens: &[u8; 30],
-    ) {
-        for &symbol in &self.symbols {
-            if symbol < 256 {
-                let s = symbol as usize;
-                let code = u64::from(litlen_codes[s]);
-                w.put(out, code, u32::from(litlen_lens[s]));
-            } else {
-                let length = (symbol & 0xff) as usize;
-                let ls = usize::from(LENGTH_SYMBOL[length]);
-                let code = u64::from(litlen_codes[257 + ls]);
-                let bits = u32::from(litlen_lens[257 + ls]);
-                let extra = (length + 3 - usize::from(LENGTH_BASE[ls])) as u64;
-                let extra_bits = u32::from(LENGTH_EXTRA[ls]);
-                w.put(out, code | extra << bits, bits + extra_bits);
-
-                let d = (symbol >> 8) as usize - 1;
-                let ds = dist_symbol(d);
-                let code = u64::from(dist_codes[ds]);
-                let bits = u32::from(dist_lens[ds]);
-                let extra = (d + 1 - usize::from(DIST_BASE[ds])) as u64;
-                let extra_bits = u32::from(DIST_EXTRA[ds]);
-                w.put(out, code | extra << bits, bits + extra_bits);
+    /// Counts the symbols of the block, with its end of block, and notes
+    /// the distance symbol of each match.
+    fn count(&mut self) -> Freqs {
+        let mut freqs = Freqs {
+            litlen: [0; LITLEN_CODES],
+            dist: [0; DIST_CODES],
+        };
+        if let Some(literals) = freqs.litlen.first_chunk_mut::<256>() {
+            count_literals(&self.literals, literals);
+        }
+        freqs.litlen[END_OF_BLOCK] = 1;
+        for seq in &mut self.seqs {
+            let length = usize::from(LENGTH_SYMBOL[usize::from(seq.length_minus_3)]);
+            freqs.litlen[257 + length] += 1;
+            let d = usize::from(seq.distance).wrapping_sub(1) & 0x7fff;
+            let symbol = dist_symbol(d);
+            seq.dist_symbol = symbol as u8;
+            if let Some(freq) = freqs.dist.get_mut(symbol) {
+                *freq += 1;
             }
         }
-        w.put(
-            out,
-            u64::from(litlen_codes[END_OF_BLOCK]),
-            u32::from(litlen_lens[END_OF_BLOCK]),
-        );
+        freqs
+    }
+}
+
+/// The bytes that follow the literals of a block, so that the writer can
+/// read a whole triple at any literal.
+const LITERAL_PADDING: usize = 3;
+
+/// Writes the symbols of a block and its end of block, `bits` bits in
+/// all, with the given codes. `literals` holds the `count` literals of
+/// the block and [`LITERAL_PADDING`] bytes after them.
+fn write_symbols(
+    seqs: &[Seq],
+    literals: &[u8],
+    count: usize,
+    w: &mut BitWriter,
+    out: &mut Vec<u8>,
+    codes: &Packed,
+    bits: u64,
+) {
+    // Between two flushes: three literals, or a length and a distance.
+    const _: () = assert!(3 * 15 <= Sink::ROOM);
+    const _: () = assert!(MAX_LENGTH_BITS + MAX_DIST_BITS <= Sink::ROOM);
+    let mut sink = w.begin(out, bits);
+    let mut at = 0;
+    for &seq in seqs {
+        let run = seq.run as usize;
+        write_literals(&mut sink, literals, at, run, codes);
+        at += run;
+        let (value, bits) = codes.length(seq.length_minus_3);
+        sink.add(value, bits);
+        let (value, bits) = codes.distance(seq.distance, seq.dist_symbol);
+        sink.add(value, bits);
+        sink.flush();
+    }
+    write_literals(&mut sink, literals, at, count.saturating_sub(at), codes);
+    let (value, bits) = codes.end_of_block();
+    sink.add(value, bits);
+    let end = sink.finish();
+    w.end(out, end);
+}
+
+/// The three bytes of `literals` from `at`; those past the last literal
+/// can be anything.
+#[inline(always)]
+fn triple(literals: &[u8], at: usize) -> [u8; 3] {
+    match literals.get(at..at + 3) {
+        Some(&[a, b, c]) => [a, b, c],
+        _ => [0; 3],
+    }
+}
+
+/// Writes the `run` literals from the position `at` of `literals`, and
+/// leaves fewer than 8 bits in the register of the sink.
+#[inline(always)]
+fn write_literals(
+    sink: &mut Sink<'_>,
+    literals: &[u8],
+    mut at: usize,
+    mut run: usize,
+    codes: &Packed,
+) {
+    if run == 0 {
+        return;
+    }
+    while run >= 3 {
+        for byte in triple(literals, at) {
+            let (value, bits) = codes.literal(byte);
+            sink.add(value, bits);
+        }
+        sink.flush();
+        at += 3;
+        run -= 3;
+    }
+    if run != 0 {
+        let [first, second, _] = triple(literals, at);
+        let (value, bits) = codes.literal(first);
+        sink.add(value, bits);
+        if run == 2 {
+            let (value, bits) = codes.literal(second);
+            sink.add(value, bits);
+        }
+        sink.flush();
     }
 }
 
@@ -322,14 +351,14 @@ pub(super) fn write_stored(w: &mut BitWriter, out: &mut Vec<u8>, data: &[u8], la
     }
 }
 
-fn write_stored_block(w: &mut BitWriter, out: &mut Vec<u8>, data: &[u8], last: bool) {
-    debug_assert!(data.len() <= MAX_STORED);
+fn write_stored_block(w: &mut BitWriter, out: &mut Vec<u8>, chunk: &[u8], last: bool) {
+    debug_assert!(chunk.len() <= MAX_STORED);
     w.put(out, u64::from(last), 3);
     w.align(out);
-    let len = data.len() as u16;
+    let len = chunk.len() as u16;
     out.extend_from_slice(&len.to_le_bytes());
     out.extend_from_slice(&(!len).to_le_bytes());
-    out.extend_from_slice(data);
+    out.extend_from_slice(chunk);
 }
 
 /// A dynamic Huffman block header: the code lengths and their run-length
@@ -350,11 +379,11 @@ struct Dynamic {
 }
 
 impl Dynamic {
-    fn new(block: &Block) -> Self {
+    fn new(freqs: &Freqs) -> Self {
         let mut litlen_lens = [0u8; 288];
-        build_lengths(&block.litlen_freq, 15, &mut litlen_lens[..LITLEN_CODES]);
+        build_lengths(&freqs.litlen, 15, &mut litlen_lens[..LITLEN_CODES]);
         let mut dist_lens = [0u8; 30];
-        build_lengths(&block.dist_freq, 15, &mut dist_lens);
+        build_lengths(&freqs.dist, 15, &mut dist_lens);
         let hlit = 257 + last_nonzero(&litlen_lens[257..LITLEN_CODES]);
         let hdist = 1usize.max(last_nonzero(&dist_lens));
 
@@ -537,43 +566,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn symbol_tables() {
-        for length in 3..=258usize {
-            let s = usize::from(LENGTH_SYMBOL[length - 3]);
-            let base = usize::from(LENGTH_BASE[s]);
-            assert!(base <= length);
-            assert!(length - base < 1 << LENGTH_EXTRA[s], "length {length}");
-        }
-        assert_eq!(LENGTH_SYMBOL[255], 28);
-        assert_eq!(LENGTH_SYMBOL[254], 27);
-        for distance in 1..=32768usize {
-            let s = dist_symbol(distance - 1);
-            let base = usize::from(DIST_BASE[s]);
-            assert!(base <= distance);
-            assert!(distance - base < 1 << DIST_EXTRA[s], "dist {distance}");
-        }
-    }
-
-    #[test]
-    fn fixed_codes() {
-        // RFC 1951 section 3.2.6: literal 0 is 00110000, 144 is 110010000,
-        // 256 is 0000000 and 280 is 11000000.
-        let check = |symbol: usize, code: u16, len: u32| {
-            assert_eq!(u32::from(FIXED_LITLEN_LENS[symbol]), len);
-            let reversed = code.reverse_bits() >> (16 - len);
-            assert_eq!(FIXED_LITLEN_CODES[symbol], reversed, "{symbol}");
-        };
-        check(0, 0b0011_0000, 8);
-        check(143, 0b1011_1111, 8);
-        check(144, 0b1_1001_0000, 9);
-        check(255, 0b1_1111_1111, 9);
-        check(256, 0, 7);
-        check(279, 0b001_0111, 7);
-        check(280, 0b1100_0000, 8);
-        assert_eq!(FIXED_DIST_CODES[1], 0b10000);
-    }
-
     fn emit(block: &mut Block, raw: Option<&[u8]>) -> Vec<u8> {
         let mut out = Vec::new();
         let mut w = BitWriter::new();
@@ -652,7 +644,7 @@ mod tests {
                 block.matched(3 + i % 200, 1 + i * 13 % 30000);
             }
         }
-        let dynamic = Dynamic::new(&block);
+        let dynamic = Dynamic::new(&block.count());
         assert!(dynamic.hlit >= 257 && dynamic.hlit <= 286);
         assert!(dynamic.hdist >= 1 && dynamic.hdist <= 30);
         assert!(dynamic.hclen >= 4 && dynamic.hclen <= 19);
@@ -666,7 +658,7 @@ mod tests {
         for i in 0..5000usize {
             block.literal((i * i % 7) as u8);
         }
-        let dynamic = Dynamic::new(&block);
+        let dynamic = Dynamic::new(&block.count());
         assert_eq!(dynamic.hdist, 2);
         assert_eq!(dynamic.dist_lens[..2], [1, 1]);
     }
