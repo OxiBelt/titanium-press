@@ -16,6 +16,12 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+  # The benchmark harness is outside the workspace as well.
+  - package-ecosystem: cargo
+    directory: /bench
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
   # Images of the Docker end-to-end peers (pinned by digest).
   - package-ecosystem: docker
     directory: /tests/e2e/peer

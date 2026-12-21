@@ -7,9 +7,11 @@ experiments that the Lean research proposed: the window growth policies
 (`HistoryPolicy`) and the compact window transfer (`WindowTransfer`).
 
 The crate is not a member of the workspace and has its own lockfile, like
-the [fuzz targets](../fuzz/README.md). It is test tooling: never
-published, and its dependencies are not covered by the workspace's
-`cargo deny` policy. It allows `unsafe` only for its counting allocator.
+the [fuzz targets](../fuzz/README.md). It is test tooling and never
+published. CI checks its dependencies with the workspace's `cargo deny`
+policy, and Dependabot proposes their updates, but no CI job builds it:
+build it locally before merging an update. It allows `unsafe` only for its
+counting allocator.
 
 ## Running
 

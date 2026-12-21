@@ -33,6 +33,12 @@ allow = [
 # so an upgrade has to revisit it. Review by 2027-06-11.
 exceptions = [
   { allow = ["NCSA"], crate = "libfuzzer-sys@0.4.13" },
+  # `zlib-rs` is under the zlib licence. It is a dependency of the benchmark
+  # harness only (`bench/`, outside the workspace and checked with this file
+  # as well), which is never published. The exception names the exact version
+  # in `bench/Cargo.lock`, so an upgrade has to revisit it. Review by
+  # 2027-06-21.
+  { allow = ["Zlib"], crate = "zlib-rs@0.6.10" },
 ]
 
 [bans]

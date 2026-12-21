@@ -283,3 +283,7 @@ jobs:
       # The cargo-fuzz project is outside the workspace (fuzz/README.md).
       - name: Check the fuzz project
         run: cargo deny --manifest-path fuzz/Cargo.toml --locked check
+
+      # So is the benchmark harness (bench/README.md).
+      - name: Check the benchmark harness
+        run: cargo deny --manifest-path bench/Cargo.toml --locked check
