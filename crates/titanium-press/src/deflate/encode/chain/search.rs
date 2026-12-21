@@ -145,7 +145,9 @@ impl<const N: usize> Refs<'_, N> {
 mod tests {
     use super::*;
     use crate::deflate::Level;
-    use crate::deflate::encode::chain::{BEYOND, Chain, RING_SIZE, Ring};
+    use crate::deflate::encode::chain::{
+        BEYOND, Chain, PROBE_INTERVAL, RING_SIZE, Ring, SWEEP_INTERVAL, WSIZE,
+    };
 
     #[test]
     fn a_shifted_empty_head_cannot_reach_before_the_stream() {
@@ -213,6 +215,77 @@ mod tests {
         tables.sweep(pos);
         for (&head, &age) in tables.head4.iter().zip(&ages) {
             assert_eq!(pos.wrapping_sub(head), age.min(BEYOND), "{age}");
+        }
+    }
+
+    #[test]
+    fn streaming_keeps_every_head_less_than_a_ring_size_back() {
+        use crate::deflate::encode::window::Stream;
+        use crate::deflate::encode::writer::BitWriter;
+        // A head is read at most this far behind the input written so
+        // far: the sweep bound and the lookahead the parse leaves.
+        let bound = usize::from(BEYOND) + SWEEP_INTERVAL + PROBE_INTERVAL + MAX_MATCH + 300;
+        assert!(bound < RING_SIZE);
+        let mut state = 17u32;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let input: Vec<u8> = (0..400_000)
+            .map(|i| match (i / 20_000) % 3 {
+                0 => b"acgt"[(next() % 4) as usize],
+                1 => next() as u8,
+                _ => b"the cat sat on a mat "[i % 21],
+            })
+            .collect();
+        for level in [2, 6, 9] {
+            let level = Level::new(level).unwrap_or_default();
+            let mut stream = Stream::new(Chain::new(level.config()));
+            let mut w = BitWriter::new();
+            let mut out = Vec::new();
+            let mut written = 0;
+            for piece in input.chunks(7001) {
+                stream.write(piece, &mut w, &mut out);
+                written += piece.len();
+                let end = written as u16;
+                let heads = &stream.parser_mut().tables.head4;
+                let oldest = heads
+                    .iter()
+                    .map(|&h| usize::from(end.wrapping_sub(h)))
+                    .max();
+                if written > 2 * RING_SIZE {
+                    assert!(
+                        oldest.is_some_and(|age| age <= bound),
+                        "{level:?} {written}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_link_ends_just_outside_the_window() {
+        let mut chain = Chain::new(Level::BEST.config());
+        let mut tables = chain.tables.refs();
+        let at = 40_000u16;
+        let end = at.wrapping_sub(BEYOND);
+        // The head's age, and the first position of the new link.
+        for (age, first) in [
+            (1, at - 1),
+            (WSIZE as u16, at - WSIZE as u16),
+            (BEYOND, end),
+        ]
+        .into_iter()
+        .chain([(0, end), (60_000, end)])
+        {
+            tables.head4[3] = at.wrapping_sub(age);
+            let link = tables.push(at, 3, 0).link;
+            assert_eq!(link as u16, first, "{age}");
+            if first == end {
+                assert_eq!(link, u64::from(end) * 0x0001_0001_0001_0001, "{age}");
+            }
         }
     }
 

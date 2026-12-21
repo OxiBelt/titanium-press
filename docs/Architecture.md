@@ -135,7 +135,7 @@ the one-shot functions decode the body into one vector.
   The search reads the next link ahead and stops when that link would
   repeat the same four candidates. A chain ends where it reaches a
   position more than 32 KiB back. So that no head stays long enough to
-  read as a recent position again, every 24 KiB of parsing the heads
+  read as a recent position again, every 24 to 29 KiB of parsing the heads
   older than 32 KiB are moved to just outside the window, and a new
   position whose head is outside the window gets a link that ends
   there. At levels 8 and 9, after 16 positions

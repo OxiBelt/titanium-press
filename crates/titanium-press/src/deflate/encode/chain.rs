@@ -187,11 +187,12 @@ impl<const N: usize> Refs<'_, N> {
 
     /// A head more than a window back starts no chain, and neither does
     /// a head at the new position itself, as the zeroed tables give
-    /// position 0: the link then names a position just outside the
-    /// window, as seen from the new position and from any later one
-    /// while the new position is still in the window, and the search
-    /// stops there. Heads less than a ring size back give their true
-    /// distance ([`Tables::sweep`]).
+    /// position 0: the link then names the position just outside the
+    /// window, and the search stops there. That holds from any later
+    /// position less than a window after the new one. From exactly a
+    /// window after it, the link reads as one position back: a real
+    /// position, still compared byte by byte. Heads less than a ring
+    /// size back give their true distance ([`Tables::sweep`]).
     #[inline(always)]
     fn push(&mut self, at: u16, h4: u16, near: u16) -> Heads {
         let first = core::mem::replace(&mut self.head4[usize::from(h4)], at);
