@@ -12,8 +12,11 @@
 //! that its chain leads to. The heads are therefore clamped regularly,
 //! before any can turn the ring, and a chain normally ends at its first
 //! position more than a window back. A link may still keep a position
-//! that later turns the ring. That is rare, and its candidates are
-//! checked like any other.
+//! that later turns the ring, which is common on binary input, where a
+//! hash recurs after more than a window. Such a chain costs search time
+//! up to the level's depth, and its candidates are checked like any
+//! other. Clearing links too would cost more on every input than it
+//! saves on these.
 //!
 //! The preceding block predicts the useful match length. A small
 //! sample of the actual lookahead can override this prediction within
@@ -129,6 +132,7 @@ impl<const N: usize> Tables<N> {
     /// Moves every chain head that is more than a window before `pos`,
     /// the latest position entered, to just outside the window, so that
     /// none stays long enough to turn the ring and look recent again.
+    /// No head may be after `pos`: it would read as old and be moved.
     fn sweep(&mut self, pos: u16) {
         let clamp = pos.wrapping_sub(BEYOND);
         // A select rather than a conditional store, so that the loop
