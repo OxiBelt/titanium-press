@@ -7,11 +7,13 @@
 //! Entries from another key width can give false candidates. Every
 //! match still needs a valid distance and a byte comparison.
 //!
-//! A position is only 16 bits, so an entry more than a ring size old
-//! would read as a recent position, and so would every position that
-//! its chain leads to. A chain therefore ends where its next position is
-//! more than a window back, and the chain heads are clamped regularly,
-//! before any can turn the ring.
+//! A position is only 16 bits, so a chain head more than a ring size
+//! old would read as a recent position, and so would every position
+//! that its chain leads to. The heads are therefore clamped regularly,
+//! before any can turn the ring, and a chain normally ends at its first
+//! position more than a window back. A link may still keep a position
+//! that later turns the ring. That is rare, and its candidates are
+//! checked like any other.
 //!
 //! The preceding block predicts the useful match length. A small
 //! sample of the actual lookahead can override this prediction within
@@ -185,23 +187,10 @@ impl<const N: usize> Refs<'_, N> {
         }
     }
 
-    /// A head more than a window back starts no chain, and neither does
-    /// a head at the new position itself, as the zeroed tables give
-    /// position 0: the link then names the position just outside the
-    /// window, and the search stops there. That holds from any later
-    /// position less than a window after the new one. From exactly a
-    /// window after it, the link reads as one position back: a real
-    /// position, still compared byte by byte. Heads less than a ring
-    /// size back give their true distance ([`Tables::sweep`]).
     #[inline(always)]
     fn push(&mut self, at: u16, h4: u16, near: u16) -> Heads {
         let first = core::mem::replace(&mut self.head4[usize::from(h4)], at);
-        let stale = usize::from(at.wrapping_sub(first).wrapping_sub(1)) >= WSIZE;
-        let end = u64::from(at.wrapping_sub(BEYOND)) * 0x0001_0001_0001_0001;
-        // Without a branch: whether the head is stale is hard to
-        // predict.
-        let keep = u64::from(stale).wrapping_sub(1);
-        let link = ((self.link(first) << 16 | u64::from(first)) & keep) | (end & !keep);
+        let link = self.link(first) << 16 | u64::from(first);
         self.links[usize::from(at) % N] = link;
         Heads { near, link }
     }
