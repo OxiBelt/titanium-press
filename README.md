@@ -13,6 +13,10 @@ decoders and encoders; the other formats are not implemented yet.
 - `crates/titanium-press-e2e`: the unpublished compression peer of the
   [Docker end-to-end tests](tests/e2e/README.md).
 
+The decoders do not limit the decoded size by default. Set
+`InflateOptions::max_output` for untrusted input
+([example](crates/titanium-press/README.md#decoding-untrusted-input)).
+
 See [Architecture](docs/Architecture.md) for the design and
 [Roadmap](docs/Roadmap.md) for the milestones. There are no published
 releases or production-readiness claims.
