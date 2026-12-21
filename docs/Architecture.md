@@ -121,23 +121,27 @@ the one-shot functions decode the body into one vector.
 
 - `window`: a ring of the last 64 KiB of input, shared by the parsers.
   A position in it is the low 16 bits of a stream offset, so nothing
-  slides and no table is rebased. The ring keeps the 32 KiB before the
-  parse position and the input of the block in progress, from which the
-  block's literals are written. A table entry older than the ring names
-  a position that holds other bytes of the stream: every candidate match
-  is compared byte by byte and must lie at most 32 KiB back; a hash hit
-  alone proves nothing.
+  slides and no position is rebased. The ring keeps the 32 KiB before
+  the parse position and the input of the block in progress, from which
+  the block's literals are written. A table entry older than the ring
+  names a position that holds other bytes of the stream: every candidate
+  match is compared byte by byte and must lie at most 32 KiB back; a
+  hash hit alone proves nothing.
 - `fast` (level 1): greedy parsing with a table of the two latest
   positions of each 4-byte hash.
-- `chain` (levels 2 to 9): greedy parsing at levels 2 and 3 and lazy
-  matching at 4 to 9. A three-byte hash finds nearby triples. The main
-  chains normally hash four bytes. A link holds four earlier positions.
-  The search reads the next link ahead and stops when that link would
-  repeat the same four candidates. At levels 8 and 9, after 16 positions
-  a deep search with a known prefix of at least seven bytes may instead
-  probe the middle and end of the prefix it needs. It follows the chain
-  starting furthest back for the rest of the same budget. The shifted
-  source must be within the actual history, including at stream start.
+- `chain` (levels 2 to 9): greedy parsing at levels 2 and 3 and lazy matching at
+  4 to 9. A three-byte hash finds nearby triples. The main chains normally hash
+  four bytes. A link holds four earlier positions. The search reads the next
+  link ahead and stops when that link would repeat the same four candidates. A
+  chain normally ends where it reaches a position more than 32 KiB back. So that
+  no chain head stays long enough to read as a recent position again, every 24
+  to 29 KiB of parsing the heads older than 32 KiB are moved to just outside the
+  window. Links are not cleared: one that keeps a position until it reads as
+  recent costs search time up to the level's depth. At levels 8 and 9, after 16
+  positions a deep search with a known prefix of at least seven bytes may
+  instead probe the middle and end of the prefix it needs. It follows the chain
+  starting furthest back for the rest of the same budget. The shifted source
+  must be within the actual history, including at stream start.
 - The minimum match length comes from the previous block's codes and a
   literal-only estimate. Levels 2 to 9 also check 256 bytes of lookahead
   at the start of a block and after about 4 KiB of ordinary parsing.

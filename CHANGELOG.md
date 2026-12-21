@@ -6,6 +6,10 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: DEFLATE levels 2 to 9 no longer follow hash chains
+  from heads more than a ring size back, which read as recent positions
+  and led searches through unrelated candidates. Compressed bytes may
+  change slightly.
 - Raise the minimum supported Rust version to 1.100.1. Document the
   x86-64-v3 Linux release baseline for GNU and musl.
 - `titanium-press`: DEFLATE levels 2 to 9 stop repeated chain walks

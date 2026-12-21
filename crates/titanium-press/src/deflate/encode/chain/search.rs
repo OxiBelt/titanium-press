@@ -145,7 +145,9 @@ impl<const N: usize> Refs<'_, N> {
 mod tests {
     use super::*;
     use crate::deflate::Level;
-    use crate::deflate::encode::chain::{Chain, RING_SIZE, Ring};
+    use crate::deflate::encode::chain::{
+        BEYOND, Chain, PROBE_INTERVAL, RING_SIZE, Ring, SWEEP_INTERVAL,
+    };
 
     #[test]
     fn a_shifted_empty_head_cannot_reach_before_the_stream() {
@@ -199,5 +201,107 @@ mod tests {
         let got =
             tables.longest_match::<false>(ring.view(), 10, Heads::default(), 2, 128, MAX_MATCH);
         assert_eq!(got, (9, 10));
+    }
+
+    #[test]
+    fn a_sweep_keeps_every_head_less_than_a_ring_size_back() {
+        let mut chain = Chain::new(Level::BEST.config());
+        let tables = &mut chain.tables;
+        let pos = 50_000u16;
+        let ages = [0, 1, WSIZE as u16, BEYOND, BEYOND + 1, 60_000, u16::MAX];
+        for (head, &age) in tables.head4.iter_mut().zip(&ages) {
+            *head = pos.wrapping_sub(age);
+        }
+        tables.sweep(pos);
+        for (&head, &age) in tables.head4.iter().zip(&ages) {
+            assert_eq!(pos.wrapping_sub(head), age.min(BEYOND), "{age}");
+        }
+    }
+
+    #[test]
+    fn streaming_keeps_every_head_less_than_a_ring_size_back() {
+        use crate::deflate::encode::window::Stream;
+        use crate::deflate::encode::writer::BitWriter;
+        // A head is read at most this far behind the input written so
+        // far: the sweep bound and the lookahead the parse leaves.
+        let bound = usize::from(BEYOND) + SWEEP_INTERVAL + PROBE_INTERVAL + MAX_MATCH + 300;
+        assert!(bound < RING_SIZE);
+        let mut state = 17u32;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let input: Vec<u8> = (0..400_000)
+            .map(|i| match (i / 20_000) % 3 {
+                0 => b"acgt"[(next() % 4) as usize],
+                1 => next() as u8,
+                _ => b"the cat sat on a mat "[i % 21],
+            })
+            .collect();
+        for level in [2, 6, 9] {
+            let level = Level::new(level).unwrap_or_default();
+            let mut stream = Stream::new(Chain::new(level.config()));
+            let mut w = BitWriter::new();
+            let mut out = Vec::new();
+            let mut written = 0;
+            for piece in input.chunks(7001) {
+                stream.write(piece, &mut w, &mut out);
+                written += piece.len();
+                let end = written as u16;
+                let heads = &stream.parser_mut().tables.head4;
+                let oldest = heads
+                    .iter()
+                    .map(|&h| usize::from(end.wrapping_sub(h)))
+                    .max();
+                if written > 2 * RING_SIZE {
+                    assert!(
+                        oldest.is_some_and(|age| age <= bound),
+                        "{level:?} {written}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_head_unused_for_more_than_a_ring_size_starts_no_chain() {
+        // A head entered 70,000 positions back would read as 4464 back,
+        // where the bytes match. The sweeps on the way keep its true
+        // distance in reach, beyond the window.
+        let last = 4 * RING_SIZE + 31_000;
+        let entered = last - 70_000;
+        let mut state = 11u32;
+        let mut data: Vec<u8> = (0..RING_SIZE)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .collect();
+        let (from, to) = ((last - 4464) % RING_SIZE, last % RING_SIZE);
+        data.copy_within(to..to + 20, from);
+        let mut ring = Ring::new();
+        ring.write(0, &data);
+        let view = ring.view();
+        for swept in [false, true] {
+            let mut chain = Chain::new(Level::BEST.config());
+            chain.tables.head4[7] = entered as u16;
+            if swept {
+                for pos in (entered..last).step_by(SWEEP_INTERVAL) {
+                    chain.tables.sweep(pos as u16);
+                }
+            }
+            let mut tables = chain.tables.refs();
+            let heads = tables.push(last as u16, 7, 0);
+            let found = tables.longest_match::<false>(view, last, heads, 2, 10, MAX_MATCH);
+            if swept {
+                assert_eq!(found, (2, 0));
+            } else {
+                assert!(found.0 >= 20 && found.1 == 4464, "{found:?}");
+            }
+        }
     }
 }

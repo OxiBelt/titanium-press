@@ -4,9 +4,19 @@
 //! hash finds nearby triples. A chain normally links positions with the
 //! same 4-byte hash. When very few symbols make literals cheap and
 //! 4-byte prefixes common, the parser switches to an 8-byte key.
-//! Entries from another key width or an earlier turn of the ring can
-//! give false candidates. Every match still needs a valid distance and
-//! a byte comparison.
+//! Entries from another key width can give false candidates. Every
+//! match still needs a valid distance and a byte comparison.
+//!
+//! A position is only 16 bits, so a chain head more than a ring size
+//! old would read as a recent position, and so would every position
+//! that its chain leads to. The heads are therefore clamped regularly,
+//! before any can turn the ring, and a chain normally ends at its first
+//! position more than a window back. A link may still keep a position
+//! that later turns the ring, which is common on binary input, where a
+//! hash recurs after more than a window. Such a chain costs search time
+//! up to the level's depth, and its candidates are checked like any
+//! other. Clearing links too would cost more on every input than it
+//! saves on these.
 //!
 //! The preceding block predicts the useful match length. A small
 //! sample of the actual lookahead can override this prediction within
@@ -42,7 +52,17 @@ const INPUT_SAMPLE: usize = 4096;
 /// few matches to tell.
 const MATCH_BITS: u32 = 18 * 16;
 
+/// The chain heads are clamped after at most this many positions.
+const SWEEP_INTERVAL: usize = 24 << 10;
+/// A position as far back as this is outside the window.
+const BEYOND: u16 = WSIZE as u16 + 1;
+
 const _: () = assert!(MAX_MATCH + 8 <= SPAN);
+// A parse stops for the next sweep at most a probe interval and a match
+// late. A head clamped just outside the window is then still less than
+// a ring size back when it is next entered or clamped again.
+const _: () =
+    assert!((BEYOND as usize) + SWEEP_INTERVAL + PROBE_INTERVAL + MAX_MATCH + 1 < RING_SIZE);
 const _: () = assert!(PROBE_BYTES <= MAX_MATCH);
 
 /// The hashes of the 3 and of the 4 bytes of `bytes`, little-endian.
@@ -109,6 +129,23 @@ fn table<T: Copy + Default, const N: usize>() -> Box<[T; N]> {
 }
 
 impl<const N: usize> Tables<N> {
+    /// Moves every chain head that is more than a window before `pos`,
+    /// the latest position entered, to just outside the window, so that
+    /// none stays long enough to turn the ring and look recent again.
+    /// No head may be after `pos`: it would read as old and be moved.
+    fn sweep(&mut self, pos: u16) {
+        let clamp = pos.wrapping_sub(BEYOND);
+        // A select rather than a conditional store, so that the loop
+        // compiles to vector instructions.
+        for head in self.head4.iter_mut() {
+            *head = if pos.wrapping_sub(*head) >= BEYOND {
+                clamp
+            } else {
+                *head
+            };
+        }
+    }
+
     fn refs(&mut self) -> Refs<'_, N> {
         Refs {
             head3: &mut self.head3,
@@ -246,6 +283,9 @@ pub(super) struct Chains<const N: usize> {
     next_sample: usize,
     /// Key width until the next probe, including a possible short tail.
     long: bool,
+    /// The parse position of the last sweep of the chain heads, in the
+    /// ring, which the rebasing of stream offsets does not change.
+    swept: u16,
 }
 
 impl<const N: usize> Chains<N> {
@@ -266,6 +306,7 @@ impl<const N: usize> Chains<N> {
             literal_bits: 0,
             next_sample: 0,
             long: false,
+            swept: 0,
         }
     }
 }
@@ -310,6 +351,12 @@ impl<const N: usize> Parser for Chains<N> {
     #[inline(always)]
     fn run<const TAIL: bool>(&mut self, window: &mut Window, stop: usize) -> bool {
         loop {
+            let at = window.pos as u16;
+            if usize::from(at.wrapping_sub(self.swept)) >= SWEEP_INTERVAL {
+                // Every entered position is at most the parse position.
+                self.tables.sweep(at);
+                self.swept = at;
+            }
             let mut limit = stop;
             if !TAIL {
                 let relative = window.pos - window.block_start;
