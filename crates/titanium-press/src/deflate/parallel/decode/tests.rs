@@ -303,9 +303,9 @@ fn a_plan_fits_the_output_and_the_threads() {
     for threads in [1, 2, 4, 30, 1000] {
         let plan = Plan::new(usize::MAX, threads);
         assert_eq!(plan.threads, threads);
-        // The more threads, the longer the runs.
+        // Longer ones for very many threads.
         assert_eq!(plan.run, RUN.max(threads * RUN_PER_THREAD));
-        assert!(plan.part >= plan.run);
+        assert_eq!(plan.part, PART.max(threads * PART_PER_THREAD));
         // As many parts may wait as threads work on, and more.
         assert!(plan.ahead * plan.run >= 2 * threads * plan.part);
     }
@@ -321,15 +321,16 @@ fn parts_follow_the_ratio_and_the_markers() {
         parts: BTreeSet::from([0]),
         empty: 0,
         sample: (1000, 3000),
+        chains: BTreeMap::new(),
+        waiting: 0,
         tasks: BTreeMap::new(),
-        busy: Vec::new(),
-        runs: BTreeMap::new(),
         jobs: Vec::new(),
         pieces: Vec::new(),
         end: None,
         scratches: Vec::new(),
         histories: Vec::new(),
         idle: 0,
+        moved: false,
     };
     let mut at = 0;
     let mut next = |state: &mut Shared<'_, ()>| {
@@ -347,7 +348,12 @@ fn parts_follow_the_ratio_and_the_markers() {
     assert!((PART / 11..PART / 9).contains(&len), "{len}");
     // ... longer where many of them have no marker, ...
     for _ in 0..12 {
-        decoder.keep(&mut state, (0, 0), Ahead::Empty(None));
+        let empty = Ahead {
+            run: None,
+            tail: Tail::Lost(None),
+            task: None,
+        };
+        decoder.keep(&mut state, 0, empty);
     }
     assert_eq!(next(&mut state), 8 * len);
     // ... and shorter again at the end of the input.

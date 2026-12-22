@@ -15,6 +15,8 @@
 //! Both start with the window in this form. Every match is then a copy
 //! within the output, and the same copy in both planes, so the decoding
 //! loop writes them with its usual copies of bytes ([`super::fast`]).
+//! The output may go on in other planes: these start with the last 32 KiB
+//! of it instead ([`Planes::follow`]), so they refer to the same window.
 //!
 //! Once the window is known, a table with an entry for each pair of
 //! `low` and `high` gives the bytes ([`History::fill`]). Only the last
@@ -42,27 +44,55 @@ pub(super) struct Planes {
     /// The end of the output in both planes, which starts after the
     /// window.
     end: usize,
+    /// The length of the output in other planes that came before.
+    earlier: usize,
 }
 
 impl Planes {
     /// Room for `len` bytes of output.
     pub(super) fn new(len: usize) -> Self {
         let size = WINDOW_SIZE + len;
-        let (mut low, mut high) = (vec![0; size], vec![0; size]);
-        for (i, (low, high)) in low.iter_mut().zip(&mut high).take(WINDOW_SIZE).enumerate() {
-            [*low, *high] = (0x8000 | i as u16).to_le_bytes();
-        }
-        Self {
-            low,
-            high,
+        let mut planes = Self {
+            low: vec![0; size],
+            high: vec![0; size],
             end: WINDOW_SIZE,
+            earlier: 0,
+        };
+        planes.forget_window();
+        planes
+    }
+
+    /// Fills the window with the references to its own bytes.
+    fn forget_window(&mut self) {
+        let window = self.low.iter_mut().zip(&mut self.high).take(WINDOW_SIZE);
+        for (i, (low, high)) in window.enumerate() {
+            [*low, *high] = (0x8000 | i as u16).to_le_bytes();
         }
     }
 
-    /// Drops the output, for that of another decoder.
+    /// Drops the output, for that of another decoder that does not know
+    /// its window.
     pub(super) fn clear(&mut self) {
-        // Nothing is ever written to the window before the output.
+        self.rewind();
+        // Nothing but `follow` ever writes to the window.
+        if self.earlier > 0 {
+            self.earlier = 0;
+            self.forget_window();
+        }
+    }
+
+    /// Drops the output, but not what is known about the window.
+    pub(super) fn rewind(&mut self) {
         self.end = WINDOW_SIZE;
+    }
+
+    /// Drops the output, for that which goes on after the one in `before`.
+    pub(super) fn follow(&mut self, before: &Self) {
+        let last = before.end - WINDOW_SIZE..before.end;
+        self.low[..WINDOW_SIZE].copy_from_slice(&before.low[last.clone()]);
+        self.high[..WINDOW_SIZE].copy_from_slice(&before.high[last]);
+        self.earlier = before.earlier + before.len();
+        self.rewind();
     }
 
     /// The length of the output.
@@ -121,6 +151,7 @@ impl Planes {
 
 /// The window before a part of the output, as the table that turns the two
 /// planes of a byte into the byte.
+#[derive(Clone)]
 pub(super) struct History {
     /// The byte `v` at `v`, and the byte `i` of the window at
     /// `0x8000 | i`. No output refers to the entries between them.
@@ -156,8 +187,8 @@ impl History {
         self.len = (self.len + new.len()).min(WINDOW_SIZE);
     }
 
-    /// Sets the window to the one after `planes`, whose output comes
-    /// after the window `before`.
+    /// Sets the window to the one after `planes`, which refer to the
+    /// window `before`.
     pub(super) fn follow(&mut self, before: &Self, planes: &Planes) {
         let last = planes.end - WINDOW_SIZE..planes.end;
         before.look_up(
@@ -165,10 +196,10 @@ impl History {
             &planes.high[last],
             &mut self.table[WINDOW_SIZE..],
         );
-        self.len = (before.len + planes.len()).min(WINDOW_SIZE);
+        self.len = (before.len + planes.earlier + planes.len()).min(WINDOW_SIZE);
     }
 
-    /// Writes the output in `planes`, which comes after this window, to
+    /// Writes the output in `planes`, which refer to this window, to
     /// `out`: as much as fits, from its byte `at` on.
     pub(super) fn fill(&self, planes: &Planes, at: usize, out: &mut [u8]) {
         let start = WINDOW_SIZE + at;
