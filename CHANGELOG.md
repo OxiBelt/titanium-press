@@ -6,14 +6,20 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: `std::io` adapters for every format:
+  `io::DecodeReader` reads the data of a compressed `BufRead` source and
+  leaves what follows the stream in it, and `io::EncodeWriter` compresses
+  into a `Write` sink. `DecodeError` converts into `io::Error`.
+- Fuzzing: the `io_adapters` target checks the `std::io` adapters against
+  the one-shot functions over sources and sinks that split and fail.
 - `titanium-press`: the `stream::Decode` and `stream::Encode` traits cover
   the streaming decoders and encoders of every format.
   `gzip::Decoder::accepts_input` tells whether another member may follow.
 - `titanium-press`: the crate is `no_std` with `alloc`. The new `std`
-  feature, on by default, adds the run-time detection of processor
-  instructions; without it a kernel is used only if the build target has
-  its instructions. Targets without vector registers in their ABI, such
-  as `x86_64-unknown-none`, use the portable code.
+  feature, on by default, adds the `std::io` adapters and the run-time
+  detection of processor instructions; without it a kernel is used only if
+  the build target has its instructions. Targets without vector registers in
+  their ABI, such as `x86_64-unknown-none`, use the portable code.
 - `titanium-press`: DEFLATE levels 2 to 9 no longer follow hash chains
   from heads more than a ring size back, which read as recent positions
   and led searches through unrelated candidates. Compressed bytes may

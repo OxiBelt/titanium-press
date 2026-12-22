@@ -67,3 +67,13 @@ sources = [
   "crates/titanium-press/src/deflate/encode/**",
   "crates/titanium-press/src/checksum/**",
 ]
+
+# The std::io adapters over every format. The codecs under them have the
+# targets above.
+[targets.io_adapters]
+topic = "io"
+sources = [
+  "crates/titanium-press/src/io.rs",
+  "crates/titanium-press/src/io/**",
+  "crates/titanium-press/src/stream.rs",
+]
