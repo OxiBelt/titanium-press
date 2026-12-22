@@ -136,6 +136,14 @@ impl Decoder {
         self.stage == Stage::End
     }
 
+    /// Whether the decoder reads on if more input follows: always, unless
+    /// [`GzipOptions::multi_member`] is off and the first member has
+    /// ended.
+    #[must_use]
+    pub fn accepts_input(&self) -> bool {
+        self.gzip.multi_member || !self.is_done()
+    }
+
     /// The bytes decoded so far, over all members.
     #[must_use]
     pub fn total_out(&self) -> u64 {

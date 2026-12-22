@@ -55,6 +55,15 @@ detection of processor instructions
 behind the feature. CI builds the crate for targets without `std` and runs
 the tests without the feature.
 
+## Streaming API
+
+`titanium_press::stream` has the traits `Decode` and `Encode` that every
+streaming decoder and encoder implements with its own methods of the same
+names, so that code on top of the codecs, such as the I/O adapters, is
+written once. They are sealed: adapters rely on their contracts (input
+and output counts within the slices, progress on every call), and they can
+still change with the formats to come.
+
 ## DEFLATE decoder
 
 `titanium_press::deflate` decodes raw DEFLATE (RFC 1951); it is

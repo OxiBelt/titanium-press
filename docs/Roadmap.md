@@ -35,7 +35,8 @@ the peer.
 
 - `no_std` (with `alloc`), with a `std` feature that is on by default.
   Landed.
-- A streaming API shared by every format.
+- A streaming API shared by every format (`titanium_press::stream`).
+  Landed.
 - `std::io` adapters on top of it.
 - The same adapters for tokio's I/O traits, behind a `tokio` feature that
   is off by default.

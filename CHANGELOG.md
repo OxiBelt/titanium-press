@@ -6,6 +6,9 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: the `stream::Decode` and `stream::Encode` traits cover
+  the streaming decoders and encoders of every format.
+  `gzip::Decoder::accepts_input` tells whether another member may follow.
 - `titanium-press`: the crate is `no_std` with `alloc`. The new `std`
   feature, on by default, adds the run-time detection of processor
   instructions; without it a kernel is used only if the build target has
