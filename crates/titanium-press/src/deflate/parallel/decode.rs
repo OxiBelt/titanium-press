@@ -40,15 +40,14 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::thread;
 
+use front::{Front, Next, Place};
+
 use super::{lock, on_threads};
 use crate::checksum::Check;
 use crate::deflate::fast::OUT_MARGIN;
-use crate::deflate::inflate::{Core, Status};
+use crate::deflate::inflate::Core;
 use crate::deflate::planes::{History, Planes};
-use crate::deflate::window::Window;
-use crate::deflate::{
-    DecodeError, Expect, HistoryPolicy, RESERVE_CAP, WindowTransfer, inflate_append,
-};
+use crate::deflate::{DecodeError, Expect, RESERVE_CAP, inflate_append};
 
 /// Measurement only: where the time of the threads goes.
 mod trace {
@@ -201,6 +200,9 @@ pub(crate) fn inflate<C: Check>(
             let (output, room) = guess_size(input.len(), expect, (front.ip, front.len));
             let plan = Plan::new(output, threads.get());
             let decoder = Decoder::new(input, limit, ceiling, plan);
+            for _ in 0..tune("TP_SOLO", 0) {
+                decoder.solo::<C>(output);
+            }
             return decoder.decode(front, head.into_bytes(), room.min(limit));
         }
     }
@@ -267,6 +269,7 @@ struct Task {
 struct Scratch {
     core: Core,
     planes: Planes,
+    owner: usize,
 }
 
 /// Output that was decoded without the window.
@@ -304,45 +307,12 @@ struct Ahead {
     task: Option<Task>,
 }
 
-/// The serial decoder.
-struct Front<'o> {
-    core: Core,
-    ip: usize,
-    next: Next,
-    /// The window here, or at the start of the chain that the front is in.
-    history: Arc<History>,
-    /// The length of the output so far.
-    len: usize,
-    /// The room for the output from here on.
-    rest: &'o mut [u8],
-}
-
-/// Where the front goes on.
-#[derive(Clone, Copy)]
-enum Next {
-    /// In the chain of the part that starts there.
-    Chain(usize),
-    /// After a marker: with the chain that starts there, if one does.
-    Marker,
-    /// Without a chain.
-    Here,
-}
-
 /// How the front moves.
 enum Step {
     /// Over a run, to go on like that.
     Over(Run, Next),
     /// By decoding. In a chain, the planes follow the output so far.
     Decode(Option<Scratch>),
-}
-
-/// Where a piece of the output goes.
-enum Place<'o> {
-    /// Into the vector for all of the output.
-    There(&'o mut [u8]),
-    /// Into a vector of its own, of this length, because the other one is
-    /// too short.
-    Alone(Vec<u8>, usize),
 }
 
 /// Where a piece of the output comes from.
@@ -355,6 +325,7 @@ enum Source {
 
 /// A piece of the output to be written and checksummed.
 struct Job<'o> {
+    owner: usize,
     /// Its number, in the order of the output.
     index: usize,
     place: Place<'o>,
@@ -433,6 +404,7 @@ impl<'i> Decoder<'i> {
             waiting: 0,
             tasks: BTreeMap::new(),
             jobs: vec![Job {
+                owner: usize::MAX,
                 index: 0,
                 place: Place::There(place),
                 source: Source::Place,
@@ -522,20 +494,93 @@ impl<'i> Decoder<'i> {
         all
     }
 
+    /// Measurement only: the same work without a front. Every thread
+    /// decodes parts and fills in its runs at once, with a wrong window.
+    fn solo<C: Check>(&self, size: usize) {
+        let ratio = size as f64 / self.input.len() as f64;
+        let part = ((self.plan.part as f64 / ratio) as usize).max(1);
+        let next = AtomicUsize::new(0);
+        let start = std::time::Instant::now();
+        let mut output = zeroed(2 * size);
+        let slots = Mutex::new(output.chunks_mut(self.plan.run + OUT_MARGIN));
+        let (ahead, fill) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let total = AtomicUsize::new(0);
+        on_threads(self.plan.threads, || {
+            let history = History::new();
+            let mut spares = Vec::new();
+            let mut last = None;
+            loop {
+                let at = next.fetch_add(1, Ordering::Relaxed) * part;
+                if at >= self.input.len() {
+                    break;
+                }
+                let end = (at + part).min(self.input.len());
+                let mut task = Some(Task {
+                    part: at..end,
+                    from: None,
+                });
+                while let Some(now) = task.take() {
+                    let clock = std::time::Instant::now();
+                    let found = self.decode_ahead(now, &mut spares, 0);
+                    ahead.fetch_add(clock.elapsed().as_micros() as usize, Ordering::Relaxed);
+                    spares.extend(last.take());
+                    if let Tail::Lost(scratch) = found.tail {
+                        spares.extend(scratch);
+                    }
+                    if let Some(run) = found.run {
+                        let clock = std::time::Instant::now();
+                        let slot = lock(&slots).next().unwrap_or_default();
+                        let planes = &run.scratch.planes;
+                        let mut check = C::default();
+                        let mut from = 0;
+                        for block in slot[..planes.len()].chunks_mut(BLOCK) {
+                            history.fill(planes, from, block);
+                            from += block.len();
+                            check.update(block);
+                        }
+                        core::hint::black_box(&check);
+                        total.fetch_add(planes.len(), Ordering::Relaxed);
+                        fill.fetch_add(clock.elapsed().as_micros() as usize, Ordering::Relaxed);
+                        last = Some(run.scratch);
+                    }
+                    task = found.task;
+                }
+            }
+        });
+        let time = start.elapsed();
+        std::eprintln!(
+            "solo threads={} run_kib={} part_kib={} time_ms={:.3} ahead_ms={} fill_ms={} bytes={}",
+            self.plan.threads,
+            self.plan.run >> 10,
+            self.plan.part >> 10,
+            time.as_secs_f64() * 1e3,
+            ahead.into_inner() / 1000,
+            fill.into_inner() / 1000,
+            total.into_inner(),
+        );
+    }
+
     /// What each thread does until the stream ends.
     fn work<'o, C: Check>(&self, shared: &Mutex<Shared<'o, C>>, wake: &Condvar) {
         // If a thread panics while it has the front, the others would wait
         // for it forever.
         let _alarm = Alarm { shared, wake };
-        let local = std::env::var_os("TP_LOCAL").is_some();
+        let local = tune("TP_LOCAL", 0);
+        let own = tune("TP_OWN", 0) != 0;
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let me = NEXT.fetch_add(1, Ordering::Relaxed);
         trace::time(trace::START, self.start);
         let mut spares = Vec::new();
         let mut state = lock(shared);
+        let mut steal = false;
         loop {
+            let only = (own && !steal && state.end.is_none()).then_some(me);
+            steal = false;
             // Everything waits for the front, so it comes first.
             if state.end.is_none() && state.front_can_move() {
                 state = self.move_front(state, shared, wake);
-            } else if let Some(job) = state.jobs.pop() {
+                state.stamp(me);
+            } else if let Some(job) = state.take_job(only) {
                 release(state, wake);
                 let start = trace::now();
                 let (index, piece, source) = job.run::<C>();
@@ -546,7 +591,7 @@ impl<'i> Decoder<'i> {
                 trace::time(trace::LOCK, start);
                 state.pieces[index] = Some(piece);
                 if let Source::Run(scratch, history) = source {
-                    if local && spares.len() < 2 {
+                    if spares.len() < local {
                         spares.push(scratch);
                     } else {
                         state.scratches.push(scratch);
@@ -563,7 +608,7 @@ impl<'i> Decoder<'i> {
                 release(state, wake);
                 let part = task.part.start;
                 let start = trace::now();
-                let ahead = self.decode_ahead(task, &mut spares);
+                let ahead = self.decode_ahead(task, &mut spares, me);
                 let got = ahead.run.is_some();
                 trace::time(if got { trace::AHEAD } else { trace::LOST }, start);
                 trace::count(trace::AHEADS, usize::from(got));
@@ -571,6 +616,9 @@ impl<'i> Decoder<'i> {
                 state = lock(shared);
                 trace::time(trace::LOCK, start);
                 self.keep(&mut state, part, ahead);
+            } else if let Some(job) = state.jobs.pop() {
+                state.jobs.push(job);
+                steal = true;
             } else {
                 state.idle += 1;
                 let start = trace::now();
@@ -619,11 +667,12 @@ impl<'i> Decoder<'i> {
     }
 
     /// Decodes a run without the window.
-    fn decode_ahead(&self, task: Task, spares: &mut Vec<Scratch>) -> Ahead {
+    fn decode_ahead(&self, task: Task, spares: &mut Vec<Scratch>, me: usize) -> Ahead {
         let mut spare = || {
             spares.pop().unwrap_or_else(|| Scratch {
                 core: Core::new(self.ceiling),
                 planes: Planes::new(self.plan.run + OUT_MARGIN),
+                owner: me,
             })
         };
         let lost = |scratch| Ahead {
@@ -644,7 +693,8 @@ impl<'i> Decoder<'i> {
                 (scratch, start)
             }
         };
-        let Scratch { core, planes } = &mut scratch;
+        scratch.owner = me;
+        let Scratch { core, planes, .. } = &mut scratch;
         let mut ip = start;
         let tail = loop {
             match planes.decode_block(core, self.input, &mut ip) {
@@ -757,7 +807,7 @@ impl<'i> Decoder<'i> {
         let step = self.next_step(&mut state, &front);
         if let Step::Over(run, next @ Next::Chain(_)) = step {
             // This takes no longer than to let go of the lock.
-            let (place, source) = front.pass(run, next);
+            let (place, source) = front.jump(run, next);
             state.add_job(place, source);
             state.front = Some(front);
             trace::count(trace::STEPS, 1);
@@ -773,7 +823,7 @@ impl<'i> Decoder<'i> {
             Step::Over(run, next) => {
                 // The next chain refers to the window at its own start.
                 let history = front.history_after(&run.scratch.planes, fresh);
-                let (place, source) = front.pass(run, next);
+                let (place, source) = front.jump(run, next);
                 front.history = history;
                 Ok((false, place, source))
             }
@@ -832,7 +882,11 @@ impl<'i> Decoder<'i> {
                 state.waiting -= 1;
                 if self.accepts(front, &run) {
                     let ends = chain.runs.is_empty() && matches!(chain.tail, Tail::Marker);
-                    let next = if ends { Next::Marker } else { Next::Chain(part) };
+                    let next = if ends {
+                        Next::Marker
+                    } else {
+                        Next::Chain(part)
+                    };
                     return Step::Over(run, next);
                 }
                 lost = Some(run.scratch);
@@ -901,120 +955,6 @@ impl<'i> Decoder<'i> {
     }
 }
 
-impl<'o> Front<'o> {
-    /// A decoder at the start of a stream.
-    fn new(ceiling: usize, dict: Option<&[u8]>) -> Self {
-        let mut history = History::new();
-        history.push(dict.unwrap_or_default());
-        Self {
-            core: Core::new(ceiling),
-            ip: 0,
-            next: Next::Here,
-            history: Arc::new(history),
-            len: 0,
-            rest: &mut [],
-        }
-    }
-
-    /// Decodes up to the end of the stream or of a block for which `stop`
-    /// returns true: it takes the decoder, its position in the input and
-    /// the length of the new output. Returns whether the stream ended, and
-    /// the output.
-    fn decode(
-        &mut self,
-        input: &[u8],
-        limit: usize,
-        mut stop: impl FnMut(&Core, usize, usize) -> bool,
-    ) -> Result<(bool, Place<'o>), DecodeError> {
-        let ceiling = self.core.ceiling;
-        let mut window = Window::new(ceiling, HistoryPolicy::Eager, WindowTransfer::Compact);
-        window.preset(self.history.window());
-        let room = limit - self.len;
-        // The output, once it does not fit the vector for all of it.
-        let mut alone: Option<Vec<u8>> = None;
-        let mut op = 0;
-        let done = loop {
-            let there = self.rest.len().min(room);
-            let out = match &mut alone {
-                Some(out) => &mut out[..],
-                None => &mut self.rest[..there],
-            };
-            match self.core.step(input, &mut self.ip, out, &mut op, &window)? {
-                Some(Status::Done) => break true,
-                Some(Status::NeedsInput) => return Err(DecodeError::Truncated),
-                Some(Status::NeedsOutput) if op >= room => return Err(DecodeError::OutputLimit),
-                Some(Status::NeedsOutput) => {
-                    let mut longer = match alone.take() {
-                        Some(bytes) => bytes,
-                        None => self.rest[..op].to_vec(),
-                    };
-                    longer.resize((2 * op).max(BLOCK).min(room), 0);
-                    alone = Some(longer);
-                }
-                None if self.core.is_between_blocks() && stop(&self.core, self.ip, op) => {
-                    break false;
-                }
-                None => {}
-            }
-        };
-        self.len += op;
-        let place = match alone {
-            Some(mut bytes) => {
-                bytes.truncate(op);
-                Arc::make_mut(&mut self.history).push(&bytes);
-                // What follows has to stay behind it.
-                self.rest = &mut [];
-                Place::Alone(bytes, op)
-            }
-            None => {
-                Arc::make_mut(&mut self.history).push(&self.rest[..op]);
-                self.place(op)
-            }
-        };
-        Ok((done, place))
-    }
-
-    /// The history after `planes`, which refer to this one, in `fresh` if
-    /// there is one.
-    fn history_after(&self, planes: &Planes, fresh: Option<History>) -> Arc<History> {
-        let mut history = fresh.unwrap_or_else(History::new);
-        history.follow(&self.history, planes);
-        Arc::new(history)
-    }
-
-    /// Moves over `run`, but for the history. Returns the output.
-    fn pass(&mut self, mut run: Run, next: Next) -> (Place<'o>, Source) {
-        let len = run.scratch.planes.len();
-        mem::swap(&mut self.core, &mut run.scratch.core);
-        self.ip = run.input.end;
-        self.next = next;
-        self.len += len;
-        let history = Arc::clone(&self.history);
-        (self.place(len), Source::Run(run.scratch, history))
-    }
-
-    /// The place of the next `len` bytes of the output.
-    fn place(&mut self, len: usize) -> Place<'o> {
-        let rest = mem::take(&mut self.rest);
-        if len > rest.len() {
-            // What follows has to stay behind it.
-            return Place::Alone(Vec::new(), len);
-        }
-        let (place, rest) = rest.split_at_mut(len);
-        self.rest = rest;
-        Place::There(place)
-    }
-}
-
-impl Place<'_> {
-    fn into_bytes(self) -> Vec<u8> {
-        match self {
-            Self::There(place) => place.to_vec(),
-            Self::Alone(bytes, _) => bytes,
-        }
-    }
-}
-
 /// A zeroed vector of `size` bytes, or less if the system does not have
 /// that many. Nothing is written here where it hands out zeroed pages on
 /// demand.
@@ -1059,9 +999,32 @@ impl<'o, C> Shared<'o, C> {
         })
     }
 
+    /// Measurement only: the newest job of that thread, or of any one.
+    fn take_job(&mut self, only: Option<usize>) -> Option<Job<'o>> {
+        let Some(me) = only else {
+            return self.jobs.pop();
+        };
+        let at = self.jobs.iter().rposition(|job| job.owner == me)?;
+        Some(self.jobs.remove(at))
+    }
+
+    /// Measurement only: the output of the front belongs to its thread.
+    fn stamp(&mut self, me: usize) {
+        if let Some(job) = self.jobs.last_mut()
+            && job.owner == usize::MAX
+        {
+            job.owner = me;
+        }
+    }
+
     /// Adds a job for the output that the front moved over.
     fn add_job(&mut self, place: Place<'o>, source: Source) {
+        let owner = match &source {
+            Source::Run(scratch, _) => scratch.owner,
+            Source::Place => usize::MAX,
+        };
         self.jobs.push(Job {
+            owner,
             index: self.pieces.len(),
             place,
             source,
@@ -1170,6 +1133,8 @@ fn find_marker(input: &[u8], from: usize, to: usize) -> Option<usize> {
     }
     first(&bytes[at..]).map(|first| from + at + first)
 }
+
+mod front;
 
 #[cfg(test)]
 mod tests;

@@ -129,6 +129,47 @@ fn planes_filled_in_are_the_output_of_the_serial_decoder() {
 }
 
 #[test]
+fn output_goes_on_in_other_planes() {
+    let window = sample(WINDOW_SIZE, 8);
+    // Copies of the window, that go from one plane to the next.
+    let mut data = window.repeat(3);
+    data.extend_from_slice(&sample(100_000, 9));
+    data.extend_from_slice(&[7; 70_000]);
+    let mut history = History::new();
+    history.push(&window);
+    for max in [300, 5000, WINDOW_SIZE, 70_000] {
+        // They take turns, so there is other output in them.
+        let mut planes = [Planes::new(max), Planes::new(max)];
+        for level in [0, 1, 6] {
+            let stream = compress(&data, &window, level);
+            let mut core = Core::new(WINDOW_SIZE);
+            let (mut ip, mut out) = (0, Vec::new());
+            planes[0].clear();
+            loop {
+                let [now, later] = &mut planes;
+                while !core.is_done() && now.decode_block(&mut core, &stream, &mut ip).unwrap() {}
+                let start = out.len();
+                out.resize(start + now.len(), 0);
+                history.fill(now, 0, &mut out[start..]);
+                assert!(out[start..] == data[start..out.len()], "{max} {level}");
+                let mut next = History::new();
+                next.follow(&history, now);
+                let all = [&window, &data[..out.len()]].concat();
+                assert!(next.window() == &all[out.len()..], "{max} {level}");
+                if out.len() == start {
+                    break;
+                }
+                later.follow(now);
+                assert_eq!(later.len(), 0);
+                planes.swap(0, 1);
+            }
+            // The decoding loop stops short of the end of the input.
+            assert!(core.is_done() || stream.len() - ip < IN_MARGIN);
+        }
+    }
+}
+
+#[test]
 fn a_whole_window_is_all_that_the_decoder_has_to_know() {
     // Damaged streams: the two planes give the error, or the output of a
     // stream that is still valid, without the bytes of the window.
@@ -190,9 +231,17 @@ fn every_position_of_the_window_has_a_code() {
     let mut out = vec![0; planes.len()];
     history.fill(&planes, 0, &mut out);
     assert_eq!(out, bytes);
-    // Cleared, the planes are as new.
-    planes.clear();
-    assert_eq!(planes.len(), 0);
-    next.follow(&history, &planes);
-    assert!(next.window() == window);
+    // Cleared, the planes are as new, also if they followed others.
+    let mut others = Planes::new(1000);
+    others.follow(&planes);
+    others.rewind();
+    next.follow(&history, &others);
+    let end = [&window, &bytes[..]].concat();
+    assert!(next.window() == &end[256..]);
+    for mut planes in [planes, others] {
+        planes.clear();
+        assert_eq!(planes.len(), 0);
+        next.follow(&history, &planes);
+        assert!(next.window() == window);
+    }
 }
