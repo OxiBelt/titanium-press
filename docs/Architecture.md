@@ -255,10 +255,13 @@ See the [encoder measurements](../bench/research/deflate.md).
 
 With the `std` feature, `deflate::deflate_parallel`,
 `zlib::compress_parallel` and `gzip::compress_parallel` compress one input
-on several threads. They start scoped threads that end with the call, take
-part with the calling thread, and give the output of the serial functions:
-the number of threads changes only the time. The code is in
+on several threads, and `deflate::inflate_parallel` decodes one stream on
+several. They start scoped threads that end with the call, take part with
+the calling thread, and give the output or the error of the serial
+functions: the number of threads changes only the time. The code is in
 `deflate/parallel/`.
+
+Compression:
 
 - A job is a segment of the input: the encoder starts over there anyway,
   so an encoder that knows only the 32 KiB before it writes the bytes of
@@ -277,6 +280,66 @@ the number of threads changes only the time. The code is in
   is, for each thread, its start and about the copy of one output.
 - The checksums of the jobs are computed apart and joined with
   `Crc32::append` and `Adler32::append`.
+
+Decompression:
+
+- A thread can start at a sync marker, the bytes `00 00 FF FF` of an empty
+  stored block, which an encoder writes when it flushes: this one after
+  every segment, tools like pigz after every block of theirs. Each thread
+  takes a part of the input, looks for the first marker in it and decodes
+  to the first marker after the part. A stream without a marker after the
+  first 32 KiB of output is decoded on one thread.
+- There it does not know the 32 KiB window. It decodes into two planes of
+  bytes: one holds the byte, or the low half of its position in the
+  window, and the other the high half, with the top bit set, or zero. A
+  match copies both planes with the usual copy loop, so this is about as
+  fast as to decode without other threads (`deflate/planes.rs`). With the
+  window at hand, one table lookup for each byte that came from it gives
+  the output.
+- One decoder state, the front, is always that of the serial decoder. The
+  output of a thread counts only if the front gets exactly to the place
+  where the thread started, with a whole window and enough of the output
+  limit left. Then the front moves over all of that output at once: it
+  looks up the last 32 KiB for the next window, which takes some 10 us,
+  and the rest is filled in at the same time as other parts. Otherwise the
+  front decodes the part itself. So markers that are none, damaged
+  streams and limits give what they give on one thread, and no work ahead
+  of the front can change the result. Nor can it hold up the front: that
+  waits for a thread only if this decodes the very output that comes next,
+  or looks for the marker where the part starts. Output that starts at
+  another place may go on for as long as it likes. It takes time from the
+  front only if there are more threads than cores.
+- The output of a part is a chain of runs of at most 256 KiB, and all of
+  them refer to the window before the chain: the planes of a run start with
+  the last 32 KiB of the planes before it. So the front looks up only one
+  window for each part. The front also takes over the part it is in,
+  because it is faster with the window. It decodes at most 1 MiB at a time,
+  as a block has no greatest length.
+- The planes are the larger part of the memory traffic. A thread therefore
+  fills in the output of its own runs first, whose planes may still be in
+  its cache, then decodes further ahead, and fills in that of other threads
+  only if it may not: no run starts while 1 MiB of output for each thread
+  waits to be filled in. The threads need two bytes of memory for each of
+  these bytes and for the runs in progress, usually about 4 MiB for each
+  thread and at most 8 MiB. The planes of a run that fails are kept only
+  if the front waits for it. So this memory follows from the number of
+  threads, whatever is in the input, but for a few words for each piece of
+  the output.
+- Moving the front is the only work that the threads do one after the
+  other. Parts and runs get longer with the number of threads from 32 on,
+  so this work keeps the same share of the time, and the throughput has no
+  upper limit of its own. The memory for each thread grows as well then.
+- The length of the parts follows from the ratio of the last few runs.
+  Once a run has turned out to start at no marker, only runs that the front
+  has passed count: the others may be no part of the stream, and their
+  ratio could make the parts so short that they cost more than they save.
+- Before the threads start, the size of the output is guessed from the
+  first output, 32 KiB or more, and the call reserves four times the guess.
+  It reserves at most 32 times the input, or 64 MiB, and never more than
+  the output limit; if the system does not have that much, it tries less.
+  Where the system hands out memory on demand, only what is written counts.
+  Output that finds no room there is put together with the rest at the end,
+  so for a moment it is in memory twice.
 
 ## Hardware acceleration
 
