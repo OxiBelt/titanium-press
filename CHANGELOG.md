@@ -6,6 +6,8 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: `checksum::Crc32::append` and `Adler32::append` join
+  the checksums of parts of a stream that were computed apart.
 - `titanium-press`: DEFLATE levels 1 to 9 start over after every 1 MiB of
   input (`Deflater::SEGMENT_LEN`), with the last 32 KiB as the dictionary.
   Encoders that each compress some of these segments, given the 32 KiB

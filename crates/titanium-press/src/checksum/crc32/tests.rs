@@ -65,6 +65,55 @@ fn check_values() {
 }
 
 #[test]
+fn append_matches_update() {
+    let data = noise(5_000, 0x9E37_79B9_7F4A_7C15);
+    let prefixes = prefix_crcs(&data);
+    for len in [0, 1, 2, 3, 255, 256, 257, 4_096, data.len()] {
+        for split in [0, 1, len / 3, len / 2, len.saturating_sub(1), len] {
+            let split = split.min(len);
+            let mut crc = Crc32::from_value(prefixes[split]);
+            let next = Crc32::from_value(reference(&data[split..len]));
+            crc.append(next, (len - split) as u64);
+            assert_eq!(crc.value(), prefixes[len], "length {len} split {split}");
+        }
+    }
+}
+
+/// Doubles a run of zero bytes 63 times, then joins runs whose lengths
+/// have many bits set.
+#[test]
+fn append_takes_any_length() {
+    let mut doubled = vec![Crc32::from_value(Crc32::checksum(&[0]))];
+    for k in 0..63 {
+        let mut crc = doubled[k];
+        crc.append(crc, 1 << k);
+        doubled.push(crc);
+    }
+    assert_eq!(doubled[16].value(), 0xD797_8EEB);
+    for len in [0x1_2345_6789, u64::MAX, 0xAAAA_AAAA_AAAA_AAAA] {
+        // The runs from the shortest to the longest and the other way.
+        let bits: Vec<usize> = (0..64).filter(|k| len >> k & 1 == 1).collect();
+        let mut up = Crc32::new();
+        for &k in &bits {
+            up.append(doubled[k], 1 << k);
+        }
+        let mut down = Crc32::new();
+        for &k in bits.iter().rev() {
+            down.append(doubled[k], 1 << k);
+        }
+        assert_eq!(up, down, "{len:#x}");
+        // One step over all of them at once.
+        let mut crc = Crc32::from_value(0xCBF4_3926);
+        crc.append(up, len);
+        let mut steps = Crc32::from_value(0xCBF4_3926);
+        for &k in &bits {
+            steps.append(doubled[k], 1 << k);
+        }
+        assert_eq!(crc, steps, "{len:#x}");
+    }
+}
+
+#[test]
 fn matches_reference_for_every_length_and_split() {
     let data: Vec<u8> = (0u32..=300).map(|i| (i * 7 + i / 3) as u8).collect();
     for len in 0..=300 {
