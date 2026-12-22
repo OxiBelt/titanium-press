@@ -71,6 +71,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "deflate_segments"
+path = "fuzz_targets/deflate_segments.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "inflate_accel"
 path = "fuzz_targets/inflate_accel.rs"
 test = false

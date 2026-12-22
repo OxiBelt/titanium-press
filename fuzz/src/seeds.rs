@@ -24,6 +24,11 @@ pub const TARGETS: &[Target] = &[
         crate::deflate_roundtrip,
         deflate_roundtrip,
     ),
+    (
+        "deflate_segments",
+        crate::deflate_segments,
+        deflate_segments,
+    ),
     ("inflate_accel", crate::inflate_accel, inflate_accel),
     ("deflate_accel", crate::deflate_accel, deflate_accel),
     ("io_adapters", crate::io_adapters, io_adapters),
@@ -62,6 +67,20 @@ fn sample(len: usize) -> Vec<u8> {
                 2 => (i / 3) as u8,
                 _ => state as u8,
             }
+        })
+        .collect()
+}
+
+/// Random hexadecimal digits. After a block of them, the encoder does
+/// not take the shortest matches.
+fn digits(len: usize) -> Vec<u8> {
+    let mut state = 0x9e37_79b9_u32;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            b"0123456789abcdef"[state as usize % 16]
         })
         .collect()
 }
@@ -214,6 +233,27 @@ fn deflate_roundtrip() -> Vec<Vec<u8>> {
             seed.extend_from_slice(&sample(1000 * i));
             seeds.push(seed);
         }
+    }
+    seeds
+}
+
+fn deflate_segments() -> Vec<Vec<u8>> {
+    // Few, and two of them short: a run compresses the last 64 KiB of a
+    // segment twice, and `cargo test` also runs the truncations of these.
+    let cases: [(u8, &[u8], Vec<u8>, usize); 4] = [
+        (1, &[255, 7], sample(8000), 5000),
+        (2, &[30], sample(30), 20),
+        (6, &[1, 50, 0], digits(8000), 5000),
+        (9, &[], sample(1), 0),
+    ];
+    let mut seeds = Vec::new();
+    for (level, sizes, data, cut) in cases {
+        let mut seed = vec![level - 1, 0];
+        put_short_field(&mut seed, sizes);
+        let (before, after) = data.split_at(cut);
+        put_field(&mut seed, before);
+        seed.extend_from_slice(after);
+        seeds.push(seed);
     }
     seeds
 }

@@ -20,6 +20,7 @@ pub mod seeds;
 
 mod deflate_accel;
 mod deflate_roundtrip;
+mod deflate_segments;
 mod format_detect;
 mod gzip_decode;
 mod inflate;
@@ -31,6 +32,7 @@ mod zlib_decode;
 
 pub use deflate_accel::deflate_accel;
 pub use deflate_roundtrip::deflate_roundtrip;
+pub use deflate_segments::deflate_segments;
 pub use format_detect::format_detect;
 pub use gzip_decode::gzip_decode;
 pub use inflate::inflate;
