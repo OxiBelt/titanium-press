@@ -255,11 +255,12 @@ See the [encoder measurements](../bench/research/deflate.md).
 
 With the `std` feature, `deflate::deflate_parallel`,
 `zlib::compress_parallel` and `gzip::compress_parallel` compress one input
-on several threads, and `deflate::inflate_parallel` decodes one stream on
-several. They start scoped threads that end with the call, take part with
-the calling thread, and give the output or the error of the serial
-functions: the number of threads changes only the time. The code is in
-`deflate/parallel/`.
+on several threads, and `deflate::inflate_parallel`,
+`zlib::decompress_parallel` and `gzip::decompress_parallel` decode one
+stream on several. They start scoped threads that end with the call, take
+part with the calling thread, and give the output or the error of the
+serial functions: the number of threads changes only the time. The code is
+in `deflate/parallel/`.
 
 Compression:
 
@@ -287,7 +288,7 @@ Decompression:
   every segment, tools like pigz after every block of theirs. Each thread
   takes a part of the input, looks for the first marker in it and decodes
   to the first marker after the part. Other streams are decoded on one
-  thread.
+  thread. So are the gzip members after the first one.
 - There it does not know the 32 KiB window. It decodes into two planes of
   bytes: one holds the byte, or the low half of its position in the
   window, and the other the high half, with the top bit set, or zero. A
@@ -312,8 +313,9 @@ Decompression:
   need two bytes of memory for each byte of output between the front and
   the end of their runs, at most 8 MiB per thread and the runs in progress.
 - The length of the parts follows from the ratio of the last few runs.
-  The size of the output is guessed from the first 32 KiB. If the guess is
-  too low, the output is put together at the end.
+  The size of the output is guessed from the gzip size field or from the
+  first 32 KiB. If the guess is too low, the output is put together at
+  the end.
 
 ## Hardware acceleration
 

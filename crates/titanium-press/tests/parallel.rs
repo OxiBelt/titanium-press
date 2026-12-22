@@ -151,6 +151,23 @@ fn a_stream_decodes_as_on_one_thread() {
 }
 
 #[test]
+fn containers_decode_as_on_one_thread() {
+    let input = sample(2 * SEGMENT_LEN + 77_777);
+    let level = Level::new(3).unwrap();
+    let options = InflateOptions::default();
+    let stream = zlib::compress(&input, level);
+    assert!(zlib::decompress(&stream, &options).as_ref() == Ok(&input));
+    compare_variants("zlib", stream, zlib::decompress, zlib::decompress_parallel);
+    // With another member, the size at the end is not that of the first.
+    let one = gzip::compress(&input, level);
+    let two = [&one[..], &gzip::compress(b"another", level)].concat();
+    assert!(gzip::decompress(&one, &options) == Ok(input));
+    for stream in [one, two] {
+        compare_variants("gzip", stream, gzip::decompress, gzip::decompress_parallel);
+    }
+}
+
+#[test]
 fn streams_flushed_often_decode_on_several_threads() {
     let input = sample(3 << 20);
     for every in [100, 10_000, 131_072] {
