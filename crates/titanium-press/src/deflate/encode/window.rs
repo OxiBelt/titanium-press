@@ -12,6 +12,8 @@
 //! positions that depend only on the data, so the output does not depend
 //! on how the input was split into calls.
 
+use alloc::vec::Vec;
+
 use super::block::{Block, MatchCosts};
 use super::ring::{RING_SIZE, Ring};
 use super::writer::BitWriter;

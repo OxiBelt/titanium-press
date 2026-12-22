@@ -39,10 +39,21 @@ Brotli have no magic bytes and are never detected.
 - Streaming first: decoders and encoders take input in pieces of any size
   and give the same result however the input is split; one-shot helpers
   build on them.
-- Sans-I/O cores with `std::io` adapters on top, so the codecs can be used
-  without `std` later.
+- Sans-I/O cores that need only `core` and `alloc`; what needs `std` is
+  behind the `std` feature, on by default ([`no_std`](#no_std)).
+  `std::io` adapters go on top.
 - Interoperability is checked against the reference implementation of
   each format in the end-to-end matrix, both ways.
+
+## no_std
+
+`titanium-press` is `no_std` with `alloc`: every format works without the
+`std` feature, which is on by default. The feature adds only the run-time
+detection of processor instructions
+([Hardware acceleration](#hardware-acceleration)). The non-test build is
+`no_std` whatever the features, so code that needs `std` names it and is
+behind the feature. CI builds the crate for targets without `std` and runs
+the tests without the feature.
 
 ## DEFLATE decoder
 
@@ -190,7 +201,12 @@ that uses processor instructions of one or both kinds:
 The first kernel of a family (the best first) that the processor supports,
 detected at run time with `std::arch::is_x86_feature_detected!` or
 `is_aarch64_feature_detected!`, and that the process-wide `accel::Policy`
-permits is used; otherwise the portable code. The policy allows each kind
+permits is used; otherwise the portable code. Without the `std` feature
+there is no run-time detection: a kernel is used only if the build enables
+its instructions (`-C target-cpu`, `-C target-feature`). The kernels are
+compiled only for targets whose ABI has vector registers (SSE2 on x86-64,
+Advanced SIMD on aarch64), which leaves out the soft-float kernel targets.
+The policy allows each kind
 or not (`Policy::ACCELERATED`, the default, allows both;
 `Policy::PORTABLE` neither), and `accel::backend` reports the choice.
 Every kernel gives exactly the portable code's output, so changing the
@@ -248,13 +264,15 @@ a raw pointer, is `unsafe`. That is the crate's only exception to
   `tests/scripts/check_unsafe_scope.py` enforces it in CI.
 - Each such module states its invariants at its top, and every `unsafe`
   block has a `SAFETY` comment (`clippy::undocumented_unsafe_blocks` is
-  denied). A `#[target_feature]` function is called only after the
-  detection of every feature it enables.
+  denied). A `#[target_feature]` function is called only after
+  `has_feature!` of every feature it enables: detected at run time, or
+  without `std` enabled for the whole build.
 - Memory is reached through slices; raw pointers come only from a slice
   whose length the block has checked, and never outlive it.
 - The unit tests compare every kernel the processor supports with the
   portable code, whatever the policy; CI runs them on x86-64 and aarch64
-  runners, under Miri where Miri implements the intrinsics, and without
-  kernels (`titanium_press_force_soft`).
+  runners, under Miri where Miri implements the intrinsics, without `std`
+  for x86-64-v3 with PCLMULQDQ (compile-time detection; no AVX-512), and
+  without kernels (`titanium_press_force_soft`).
 - Each kernel is reviewed by a non-author before it lands
   ([independent review](../CONTRIBUTING.md#independent-review)).

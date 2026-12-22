@@ -5,6 +5,9 @@
 //! past the end of the ring repeat its start, so that as many bytes can
 //! be read from any position as one slice, without a bounds check.
 
+use alloc::boxed::Box;
+use alloc::vec;
+
 /// The size of the ring.
 pub(super) const RING_SIZE: usize = 1 << 16;
 /// The bytes that can be read from any position: a longest match

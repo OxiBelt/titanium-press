@@ -8,6 +8,9 @@
 //! along the schedule of a [`HistoryPolicy`]; growth materializes one new
 //! ring holding the live history in order.
 
+use alloc::vec;
+use alloc::vec::Vec;
+
 use super::{HistoryPolicy, WindowTransfer};
 
 /// The history ring of a streaming decoder.

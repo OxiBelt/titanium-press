@@ -1,5 +1,7 @@
 //! The streaming gzip header parser.
 
+use alloc::vec::Vec;
+
 use super::Header;
 use super::decode::GzipOptions;
 use crate::checksum::Crc32;

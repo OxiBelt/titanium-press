@@ -8,6 +8,8 @@
 //! emitted, and the symbols are written from packed code tables
 //! ([`Packed`]) through a [`Sink`].
 
+use alloc::vec::Vec;
+
 use super::codes::{
     DIST_CODES, DIST_EXTRA, END_OF_BLOCK, FIXED, FIXED_DIST_LENS, FIXED_LITLEN_LENS, LENGTH_EXTRA,
     LENGTH_SYMBOL, LITLEN_CODES, MAX_DIST_BITS, MAX_LENGTH_BITS, Packed, dist_symbol,

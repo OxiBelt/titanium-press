@@ -16,7 +16,7 @@
 //!
 //! - [`fast_ssse3`] enables BMI1, BMI2 and SSSE3, and [`fast_bmi2`] BMI1
 //!   and BMI2; [`ssse3`] and [`bmi2`] call them only after detecting
-//!   those features at run time.
+//!   those features ([`has_feature`]).
 //! - Input: an iteration starts only while at least [`IN_MARGIN`] input
 //!   bytes remain after `i`. It refills at most twice, each refill
 //!   reading eight bytes at `i` and advancing `i` by at most seven, so
@@ -50,7 +50,7 @@ use super::super::huffman::{
 use super::super::inflate::Core;
 use super::super::window::Window;
 use super::{Kernel, copy_chunked, copy_from_window};
-use crate::accel::{Backend, Candidate, Kind};
+use crate::accel::{Backend, Candidate, Kind, has_feature};
 
 /// Input bytes an iteration needs: two refills of eight bytes, the first
 /// of which advances by at most seven.
@@ -77,12 +77,12 @@ pub(super) const CANDIDATES: [Candidate<Kernel>; 2] = [
 
 /// Whether the processor has the instructions of [`fast_bmi2`].
 fn has_bmi2() -> bool {
-    std::arch::is_x86_feature_detected!("bmi1") && std::arch::is_x86_feature_detected!("bmi2")
+    has_feature!("bmi1") && has_feature!("bmi2")
 }
 
 /// Whether the processor has the instructions of [`fast_ssse3`].
 fn has_ssse3() -> bool {
-    has_bmi2() && std::arch::is_x86_feature_detected!("ssse3")
+    has_bmi2() && has_feature!("ssse3")
 }
 
 /// The BMI2 and SSSE3 kernel: [`fast_ssse3`] if the processor has its

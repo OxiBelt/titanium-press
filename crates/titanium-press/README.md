@@ -41,6 +41,13 @@ members together. The one-shot functions keep the whole output in memory.
 A streaming decoder writes into the caller's buffer, so its own memory
 stays bounded without a limit, but the total output does not.
 
+## Features
+
+- `std` (default): detects the processor's instructions at run time.
+  Without it (`default-features = false`) the crate is `no_std` and needs
+  only `alloc`; every format works the same, with the instructions that
+  the build target has.
+
 ## Requirements
 
 Rust 1.100.1 or newer is required. Licensed under

@@ -5,6 +5,8 @@
 //! block headers. [`Sink`] writes the symbols of a block, whose size is
 //! known beforehand, into space reserved once.
 
+use alloc::vec::Vec;
+
 /// Accumulates bits in a 64-bit register and appends them to the output
 /// four bytes at a time.
 ///

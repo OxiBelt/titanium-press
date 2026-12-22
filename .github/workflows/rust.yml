@@ -150,6 +150,51 @@ jobs:
           RUSTFLAGS: --cfg titanium_press_force_soft -D warnings
         run: cargo test --workspace --all-features --locked
 
+  # Without the `std` feature the crate is `no_std` with `alloc`
+  # (docs/Architecture.md, "no_std"). The targets have no `std`: a
+  # microcontroller, an aarch64 target with the kernels, and the x86-64 and
+  # aarch64 targets whose ABI has no vector registers, which must leave the
+  # kernels out.
+  no-std:
+    name: no_std
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      NO_STD_TARGETS: >-
+        thumbv7em-none-eabihf aarch64-unknown-none
+        x86_64-unknown-none aarch64-unknown-none-softfloat
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          read -ra targets <<< "${NO_STD_TARGETS}"
+          scripts/ci/install-rust.sh "${targets[@]}"
+
+      - name: Clippy for targets without std
+        run: |
+          for target in ${NO_STD_TARGETS}; do
+            cargo clippy -p titanium-press --no-default-features --locked \
+              --target "${target}" -- -D warnings
+          done
+
+      - name: Test without the std feature
+        run: cargo test -p titanium-press --no-default-features --locked
+
+      # Without run-time detection the kernels run only if the build
+      # enables their instructions. x86-64-v3 has no PCLMULQDQ, which the
+      # CRC-32 kernel needs.
+      - name: Test without the std feature, for x86-64-v3 with PCLMULQDQ
+        env:
+          RUSTFLAGS: >-
+            -C target-cpu=x86-64-v3 -C target-feature=+pclmulqdq -D warnings
+        run: cargo test -p titanium-press --no-default-features --locked
+
   # Miri runs the tests of the acceleration kernels with their
   # instructions enabled at compile time, which is what std's feature
   # detection reports under Miri (without them the kernel tests pass

@@ -18,6 +18,9 @@ mod ring;
 mod window;
 mod writer;
 
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
 pub use level::Level;
 
 use block::{MAX_STORED, write_stored};

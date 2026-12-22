@@ -27,7 +27,7 @@
 //! # Safety
 //!
 //! - The `#[target_feature]` functions are called only by the kernels in
-//!   [`CANDIDATES`], each after `is_x86_feature_detected!` of every
+//!   [`CANDIDATES`], each after `has_feature!` of every
 //!   feature the called function enables, or by each other with a subset
 //!   of the caller's features.
 //! - Every load reads a whole `[u8; N]` array of the input, with `N` the
@@ -45,10 +45,9 @@ use core::arch::x86_64::{
     _mm512_madd_epi16, _mm512_maddubs_epi16, _mm512_reduce_add_epi32, _mm512_sad_epu8,
     _mm512_set1_epi16, _mm512_setzero_si512, _mm512_slli_epi32,
 };
-use std::arch::is_x86_feature_detected;
 
 use super::{Kernel, NMAX, after_block, update_portable};
-use crate::accel::{Backend, Candidate, Kind};
+use crate::accel::{Backend, Candidate, Kind, has_feature};
 
 /// The shortest input that [`super::Adler32::update`] gives to a kernel.
 pub(super) const MIN_LEN: usize = 64;
@@ -69,15 +68,15 @@ pub(super) const CANDIDATES: [Candidate<Kernel>; 3] = [
 ];
 
 fn has_avx2() -> bool {
-    is_x86_feature_detected!("avx2")
+    has_feature!("avx2")
 }
 
 fn has_avx512() -> bool {
-    has_avx2() && is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512bw")
+    has_avx2() && has_feature!("avx512f") && has_feature!("avx512bw")
 }
 
 fn has_avx512_vnni() -> bool {
-    has_avx512() && is_x86_feature_detected!("avx512vnni")
+    has_avx512() && has_feature!("avx512vnni")
 }
 
 /// Feeds `data` to the sums with AVX2.

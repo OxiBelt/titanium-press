@@ -18,9 +18,15 @@
 //! Building with `--cfg titanium_press_force_soft` (in `RUSTFLAGS`)
 //! removes every accelerated backend; [`backend`] then reports the
 //! portable code for every family.
+//!
+//! Run-time detection needs the `std` feature (on by default). Without
+//! it, a backend is used only if the build target has its instructions,
+//! for example with `-C target-cpu` or `-C target-feature`. Targets
+//! whose ABI has no vector registers, such as `x86_64-unknown-none`, use
+//! the portable code only.
 
-use std::fmt;
-use std::sync::atomic::{AtomicU8, Ordering};
+use core::fmt;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 /// A kind of processor support that a backend uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -204,6 +210,30 @@ pub fn backend(family: Family) -> Backend {
         Family::Inflate => crate::deflate::inflate_backend(),
     }
 }
+
+/// Whether the processor has a target feature: detected at run time with
+/// the `std` feature, otherwise whether the build enables it, in which
+/// case all of the crate's code already relies on it.
+#[cfg(any(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    all(target_arch = "aarch64", target_feature = "neon")
+))]
+macro_rules! has_feature {
+    ($feature:tt) => {{
+        #[cfg(all(feature = "std", target_arch = "x86_64"))]
+        let has = std::arch::is_x86_feature_detected!($feature);
+        #[cfg(all(feature = "std", target_arch = "aarch64"))]
+        let has = std::arch::is_aarch64_feature_detected!($feature);
+        #[cfg(not(feature = "std"))]
+        let has = cfg!(target_feature = $feature);
+        has
+    }};
+}
+#[cfg(any(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    all(target_arch = "aarch64", target_feature = "neon")
+))]
+pub(crate) use has_feature;
 
 /// A kernel of a family: its backend, whether the processor supports it,
 /// and the kernel itself.

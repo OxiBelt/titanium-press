@@ -23,7 +23,7 @@
 //! # Safety
 //!
 //! - The `#[target_feature]` function is called only by the kernel in
-//!   [`CANDIDATES`], after `is_aarch64_feature_detected!("neon")`.
+//!   [`CANDIDATES`], after `has_feature!("neon")`.
 //! - Every load reads a whole `[u8; 16]` array of the input, from a
 //!   reference that lives across the load. Nothing is stored through a
 //!   pointer.
@@ -34,10 +34,9 @@ use core::arch::aarch64::{
     vcreate_u16, vdupq_n_u16, vdupq_n_u32, vget_low_u8, vget_low_u16, vld1q_u8, vmlal_high_u16,
     vmlal_u16, vpadalq_u8, vpadalq_u16, vpaddlq_u8, vshlq_n_u32,
 };
-use std::arch::is_aarch64_feature_detected;
 
 use super::{Kernel, NMAX, after_block, update_portable};
-use crate::accel::{Backend, Candidate, Kind};
+use crate::accel::{Backend, Candidate, Kind, has_feature};
 
 /// The shortest input that [`super::Adler32::update`] gives to a kernel.
 pub(super) const MIN_LEN: usize = 64;
@@ -47,7 +46,7 @@ pub(super) const CANDIDATES: [Candidate<Kernel>; 1] =
     [(Backend::new("aarch64 neon", &[Kind::Simd]), has_neon, neon)];
 
 fn has_neon() -> bool {
-    is_aarch64_feature_detected!("neon")
+    has_feature!("neon")
 }
 
 /// Feeds `data` to the sums with NEON.

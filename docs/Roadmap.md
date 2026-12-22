@@ -31,6 +31,15 @@ the `inflate`, `zlib_decode`, `gzip_decode` and `deflate_roundtrip` fuzz
 targets ([Fuzz targets](../fuzz/README.md)), and the four capabilities of
 the peer.
 
+## Milestone 2: streaming API and I/O
+
+- `no_std` (with `alloc`), with a `std` feature that is on by default.
+  Landed.
+- A streaming API shared by every format.
+- `std::io` adapters on top of it.
+- The same adapters for tokio's I/O traits, behind a `tokio` feature that
+  is off by default.
+
 ## Later milestones
 
 The order is not fixed yet:
@@ -40,4 +49,3 @@ The order is not fixed yet:
 - xz and LZMA2.
 - bzip2.
 - LZ4 frame format.
-- A streaming API shared by every format, and `std::io` adapters.

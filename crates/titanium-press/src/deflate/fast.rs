@@ -30,7 +30,11 @@ pub(super) const IN_MARGIN: usize = 15;
 /// overrun of its last chunk.
 pub(crate) const OUT_MARGIN: usize = 2 + 258 + 16 + 4;
 
-#[cfg(all(target_arch = "x86_64", not(titanium_press_force_soft)))]
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    not(titanium_press_force_soft)
+))]
 mod x86_64;
 
 #[cfg(test)]
@@ -43,10 +47,18 @@ pub(super) type Kernel =
     fn(&mut Core, &[u8], &mut usize, &mut [u8], &mut usize, &Window) -> Result<bool, DecodeError>;
 
 /// The kernels of the decoding loop, the best first.
-#[cfg(all(target_arch = "x86_64", not(titanium_press_force_soft)))]
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    not(titanium_press_force_soft)
+))]
 const CANDIDATES: &[Candidate<Kernel>] = &x86_64::CANDIDATES;
 /// The kernels of the decoding loop, the best first.
-#[cfg(not(all(target_arch = "x86_64", not(titanium_press_force_soft))))]
+#[cfg(not(all(
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    not(titanium_press_force_soft)
+)))]
 const CANDIDATES: &[Candidate<Kernel>] = &[];
 
 /// The kernel that [`accel`] selects, or `None` for the portable loop.
