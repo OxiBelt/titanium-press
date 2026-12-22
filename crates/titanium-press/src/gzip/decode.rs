@@ -1,10 +1,14 @@
 //! The gzip decoders.
 
 use alloc::vec::Vec;
+#[cfg(feature = "std")]
+use core::num::NonZeroUsize;
 
 use super::Header;
 use super::header::HeaderParser;
 use crate::checksum::Crc32;
+#[cfg(feature = "std")]
+use crate::deflate::parallel;
 use crate::deflate::{
     DecodeError, Expect, InflateOptions, Inflater, Progress, Status, WINDOW_SIZE, inflate_append,
 };
@@ -287,41 +291,101 @@ pub fn decompress_with(
     options: &InflateOptions,
     gzip: &GzipOptions,
 ) -> Result<Vec<u8>, DecodeError> {
-    let mut out = Vec::new();
+    decode(input, options, gzip, |body, limit, expect| {
+        let mut out = Vec::new();
+        let used = inflate_append(body, &mut out, limit, WINDOW_SIZE, None, expect)?;
+        let crc = Crc32::checksum(&out);
+        Ok((out, used, crc))
+    })
+}
+
+/// Decodes a whole gzip stream, whose members are concatenated, on up to
+/// `threads` threads, one of which is the calling one.
+///
+/// The result, or the error, is the same as that of [`decompress`]. Only
+/// the first member uses more than one thread. See
+/// [`inflate_parallel`](crate::deflate::inflate_parallel) for which streams
+/// can.
+///
+/// ```
+/// use std::num::NonZeroUsize;
+/// use titanium_press::deflate::{InflateOptions, Level};
+/// use titanium_press::gzip::{compress, decompress_parallel};
+///
+/// let input = b"hello, hello ".repeat(200_000);
+/// let stream = compress(&input, Level::DEFAULT);
+/// let threads = NonZeroUsize::new(3).unwrap();
+/// let output = decompress_parallel(&stream, &InflateOptions::default(), threads);
+/// assert!(output == Ok(input));
+/// ```
+///
+/// # Errors
+///
+/// As [`decompress`].
+#[cfg(feature = "std")]
+pub fn decompress_parallel(
+    input: &[u8],
+    options: &InflateOptions,
+    threads: NonZeroUsize,
+) -> Result<Vec<u8>, DecodeError> {
+    let gzip = GzipOptions::default();
+    decode(input, options, &gzip, |body, limit, expect| {
+        let (out, used, crc) =
+            parallel::inflate::<Crc32>(body, limit, WINDOW_SIZE, None, expect, threads)?;
+        Ok((out, used, crc.value()))
+    })
+}
+
+/// Decodes the members in `input`, the DEFLATE stream of the first one with
+/// `first`: it takes the input from there on, the output limit and what is
+/// known of the size of the output, and returns the output, the input
+/// consumed and the CRC-32 of the output.
+fn decode(
+    input: &[u8],
+    options: &InflateOptions,
+    gzip: &GzipOptions,
+    first: impl FnOnce(&[u8], Option<u64>, Expect) -> Result<(Vec<u8>, usize, u32), DecodeError>,
+) -> Result<Vec<u8>, DecodeError> {
     let mut pos = 0;
-    loop {
-        let later = pos > 0;
-        if later && (pos == input.len() || !gzip.multi_member) {
-            if pos != input.len() {
-                return Err(DecodeError::TrailingData);
-            }
-            return Ok(out);
+    if !HeaderParser::new(false).feed(input, &mut pos, gzip)? {
+        return Err(DecodeError::Truncated);
+    }
+    // The size field at the end of the input belongs to the last member:
+    // for the first member it is only a hint, and the later members
+    // expect nothing.
+    let expect = match input.last_chunk::<4>() {
+        Some(&size) => Expect::Claimed(u32::from_le_bytes(size).into()),
+        None => Expect::Nothing,
+    };
+    let (mut out, used, crc) = first(&input[pos..], options.max_output, expect)?;
+    pos += used;
+    read_trailer(input, &mut pos, crc, out.len())?;
+    while pos != input.len() {
+        if !gzip.multi_member {
+            return Err(DecodeError::TrailingData);
         }
-        let mut parser = HeaderParser::new(later);
-        if !parser.feed(input, &mut pos, gzip)? {
+        if !HeaderParser::new(true).feed(input, &mut pos, gzip)? {
             return Err(DecodeError::Truncated);
         }
         let base = out.len();
         let limit = options
             .max_output
             .map(|max| max.saturating_sub(base as u64));
-        // The size field at the end of the input belongs to the last
-        // member: for the first member it is only a hint, and the later
-        // members expect nothing.
-        let expect = match input.last_chunk::<4>() {
-            Some(&size) if !later => Expect::Claimed(u32::from_le_bytes(size).into()),
-            _ => Expect::Nothing,
-        };
+        let expect = Expect::Nothing;
         pos += inflate_append(&input[pos..], &mut out, limit, WINDOW_SIZE, None, expect)?;
-        let trailer = input
-            .get(pos..pos + 8)
-            .and_then(|t| <&[u8; 8]>::try_from(t).ok())
-            .ok_or(DecodeError::Truncated)?;
-        check_trailer(
-            trailer,
-            Crc32::checksum(&out[base..]),
-            (out.len() - base) as u32,
-        )?;
-        pos += 8;
+        let crc = Crc32::checksum(&out[base..]);
+        read_trailer(input, &mut pos, crc, out.len() - base)?;
     }
+    Ok(out)
+}
+
+/// Checks the trailer at `pos` of a member with this CRC-32 and size, and
+/// moves past it.
+fn read_trailer(input: &[u8], pos: &mut usize, crc: u32, size: usize) -> Result<(), DecodeError> {
+    let trailer = input
+        .get(*pos..*pos + 8)
+        .and_then(|t| <&[u8; 8]>::try_from(t).ok())
+        .ok_or(DecodeError::Truncated)?;
+    *pos += 8;
+    check_trailer(trailer, crc, size as u32)
 }

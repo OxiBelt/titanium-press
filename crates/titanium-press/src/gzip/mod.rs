@@ -33,6 +33,8 @@ mod header;
 
 use alloc::vec::Vec;
 
+#[cfg(feature = "std")]
+pub use decode::decompress_parallel;
 pub use decode::{Decoder, GzipOptions, decompress, decompress_with};
 #[cfg(feature = "std")]
 pub use encode::compress_parallel;

@@ -255,11 +255,12 @@ See the [encoder measurements](../bench/research/deflate.md).
 
 With the `std` feature, `deflate::deflate_parallel`,
 `zlib::compress_parallel` and `gzip::compress_parallel` compress one input
-on several threads, and `deflate::inflate_parallel` decodes one stream on
-several. They start scoped threads that end with the call, take part with
-the calling thread, and give the output or the error of the serial
-functions: the number of threads changes only the time. The code is in
-`deflate/parallel/`.
+on several threads, and `deflate::inflate_parallel`,
+`zlib::decompress_parallel` and `gzip::decompress_parallel` decode one
+stream on several. They start scoped threads that end with the call, take
+part with the calling thread, and give the output or the error of the
+serial functions: the number of threads changes only the time. The code is
+in `deflate/parallel/`.
 
 Compression:
 
@@ -288,7 +289,8 @@ Decompression:
   every segment, tools like pigz after every block of theirs. Each thread
   takes a part of the input, looks for the first marker in it and decodes
   to the first marker after the part. A stream without a marker after the
-  first 32 KiB of output is decoded on one thread.
+  first 32 KiB of output is decoded on one thread. So are the gzip members
+  after the first one.
 - There it does not know the 32 KiB window. It decodes into two planes of
   bytes: one holds the byte, or the low half of its position in the
   window, and the other the high half, with the top bit set, or zero. A
@@ -334,12 +336,14 @@ Decompression:
   has passed count: the others may be no part of the stream, and their
   ratio could make the parts so short that they cost more than they save.
 - Before the threads start, the size of the output is guessed from the
-  first output, 32 KiB or more, and the call reserves four times the guess.
-  It reserves at most 32 times the input, or 64 MiB, and never more than
-  the output limit; if the system does not have that much, it tries less.
-  Where the system hands out memory on demand, only what is written counts.
-  Output that finds no room there is put together with the rest at the end,
-  so for a moment it is in memory twice.
+  gzip size field if that fits the first output, 32 KiB or more, and
+  otherwise from that output alone. Then the call reserves four times the
+  guess, or the size in that field if it is larger. It reserves at most 32
+  times the input, or 64 MiB, and never more than the output limit; if the
+  system does not have that much, it tries less. Where the system hands out
+  memory on demand, only what is written counts. Output that finds no room
+  there is put together with the rest at the end, so for a moment it is in
+  memory twice.
 
 ## Hardware acceleration
 
