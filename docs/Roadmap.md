@@ -45,6 +45,11 @@ the peer.
 - The same adapters for tokio's I/O traits, behind a `tokio` feature that
   is off by default. Landed.
 
+## Milestone 3: one call on several threads
+
+- One-shot compression of the DEFLATE family on several threads, with the
+  bytes of the serial encoder. Landed.
+
 ## Later milestones
 
 The order is not fixed yet:

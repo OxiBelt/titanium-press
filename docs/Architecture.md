@@ -49,11 +49,12 @@ Brotli have no magic bytes and are never detected.
 
 `titanium-press` is `no_std` with `alloc`: every format works without the
 `std` feature, which is on by default. The feature adds only the [I/O
-adapters](#io-adapters) and the run-time detection of processor instructions
-([Hardware acceleration](#hardware-acceleration)). The non-test build is
-`no_std` whatever the features, so code that needs `std` names it and is
-behind the feature. CI builds the crate for targets without `std` and runs
-the tests without the feature.
+adapters](#io-adapters), the functions that use [several
+threads](#several-threads) and the run-time detection of processor
+instructions ([Hardware acceleration](#hardware-acceleration)). The
+non-test build is `no_std` whatever the features, so code that needs `std`
+names it and is behind the feature. CI builds the crate for targets without
+`std` and runs the tests without the feature.
 
 ## Streaming API
 
@@ -243,6 +244,33 @@ caller output. Raw one-shot compression at levels 2 to 9 uses 8,192
 links for messages up to 8 KiB. All inserted positions fit that table,
 so the choices are identical to streaming with 32,768 links.
 See the [encoder measurements](../bench/research/deflate.md).
+
+## Several threads
+
+With the `std` feature, `deflate::deflate_parallel`,
+`zlib::compress_parallel` and `gzip::compress_parallel` compress one input
+on several threads. They start scoped threads that end with the call, take
+part with the calling thread, and give the output of the serial functions:
+the number of threads changes only the time. The code is in
+`deflate/parallel/`.
+
+- A job is a segment of the input: the encoder starts over there anyway,
+  so an encoder that knows only the 32 KiB before it writes the bytes of
+  the serial one ([DEFLATE encoder](#deflate-encoder)). From 64 threads on
+  a job may have several segments. A thread keeps the allocations of its
+  encoder from job to job.
+- The output of a job is copied to its place as soon as the lengths of
+  that of all jobs before it are known, by the thread that completes them
+  and while the others go on. There is no pass over the output at the end
+  and, as long as the jobs take about the same time, no thread that writes
+  much more than its share of it. One after the other the threads
+  only look up the place, a few operations per job. The jobs get longer
+  with the number of threads, so that keeps the same share of the time,
+  and the throughput has no upper limit of its own as long as the input
+  has enough segments. What a call takes longer than its share of the work
+  is, for each thread, its start and about the copy of one output.
+- The checksums of the jobs are computed apart and joined with
+  `Crc32::append` and `Adler32::append`.
 
 ## Hardware acceleration
 

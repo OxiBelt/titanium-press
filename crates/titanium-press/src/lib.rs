@@ -11,7 +11,8 @@
 //! # `no_std`
 //!
 //! The crate needs `alloc`, not `std`. The `std` feature, on by default,
-//! adds the `io` module and the run-time detection of processor
+//! adds the `io` module, the functions that use several threads, such as
+//! `gzip::compress_parallel`, and the run-time detection of processor
 //! instructions ([`accel`]). Without it (`default-features = false`) every
 //! format works the same and uses the instructions that the build target
 //! has. The `tokio` feature, off by default, adds tokio's I/O traits to the
