@@ -4,7 +4,8 @@
 //! the project plans to support ([`Format`]), recognizes their encoded
 //! streams by their leading magic bytes ([`Format::detect`]), and decodes
 //! and encodes raw DEFLATE ([`deflate`]) and its [`zlib`] and [`gzip`]
-//! containers; see the
+//! containers. The [`stream`] traits cover the streaming decoders and
+//! encoders of every format. See the
 //! [roadmap](https://github.com/OxiBelt/titanium-press/blob/main/docs/Roadmap.md).
 //!
 //! # `no_std`
@@ -29,6 +30,7 @@ pub mod checksum;
 pub mod deflate;
 mod format;
 pub mod gzip;
+pub mod stream;
 pub mod zlib;
 
 pub use format::{Format, ParseFormatError};
