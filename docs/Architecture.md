@@ -255,10 +255,13 @@ See the [encoder measurements](../bench/research/deflate.md).
 
 With the `std` feature, `deflate::deflate_parallel`,
 `zlib::compress_parallel` and `gzip::compress_parallel` compress one input
-on several threads. They start scoped threads that end with the call, take
-part with the calling thread, and give the output of the serial functions:
-the number of threads changes only the time. The code is in
+on several threads, and `deflate::inflate_parallel` decodes one stream on
+several. They start scoped threads that end with the call, take part with
+the calling thread, and give the output or the error of the serial
+functions: the number of threads changes only the time. The code is in
 `deflate/parallel/`.
+
+Compression:
 
 - A job is a segment of the input: the encoder starts over there anyway,
   so an encoder that knows only the 32 KiB before it writes the bytes of
@@ -276,6 +279,41 @@ the number of threads changes only the time. The code is in
   is, for each thread, its start and about the copy of one output.
 - The checksums of the jobs are computed apart and joined with
   `Crc32::append` and `Adler32::append`.
+
+Decompression:
+
+- A thread can start at a sync marker, the bytes `00 00 FF FF` of an empty
+  stored block, which an encoder writes when it flushes: this one after
+  every segment, tools like pigz after every block of theirs. Each thread
+  takes a part of the input, looks for the first marker in it and decodes
+  to the first marker after the part. Other streams are decoded on one
+  thread.
+- There it does not know the 32 KiB window. It decodes into two planes of
+  bytes: one holds the byte, or the low half of its position in the
+  window, and the other the high half, with the top bit set, or zero. A
+  match copies both planes with the usual copy loop, so this is about as
+  fast as to decode without other threads (`deflate/planes.rs`). With the
+  window at hand, one table lookup for each byte that came from it gives
+  the output.
+- One decoder state, the front, is always that of the serial decoder. The
+  output of a thread counts only if the front gets exactly to the place
+  where the thread started, with a whole window and enough of the output
+  limit left. Then the front moves over all of that output at once: it
+  looks up the last 32 KiB for the next window, which takes some 10 us,
+  and the rest is filled in at the same time as other parts. Otherwise the
+  front decodes the part itself. So markers that are none, damaged
+  streams and limits give what they give on one thread, and no work ahead
+  of the front can change the result.
+- Threads hand their output on in runs, whose length grows with the number
+  of threads. Moving the front is the only work that one thread has to do
+  after the other, so its share of the time stays the same and the
+  throughput has no upper limit of its own. The front also takes over
+  the part it is in, because it is faster with the window. The threads
+  need two bytes of memory for each byte of output between the front and
+  the end of their runs, at most 8 MiB per thread and the runs in progress.
+- The length of the parts follows from the ratio of the last few runs.
+  The size of the output is guessed from the first 32 KiB. If the guess is
+  too low, the output is put together at the end.
 
 ## Hardware acceleration
 

@@ -65,6 +65,7 @@ pub(super) enum State {
 }
 
 /// The decoding tables and code lengths of the current block.
+#[derive(Clone)]
 pub(super) struct Tables {
     pub(super) litlen: [u32; LITLEN_ENOUGH],
     pub(super) dist: [u32; DIST_ENOUGH],
@@ -74,6 +75,7 @@ pub(super) struct Tables {
 }
 
 /// The decoder state without the history window.
+#[derive(Clone)]
 pub(crate) struct Core {
     pub(super) state: State,
     /// The current block is the last one.
@@ -136,6 +138,19 @@ impl Core {
 
     pub(crate) fn is_done(&self) -> bool {
         self.state == State::Done
+    }
+
+    /// Whether the decoder is before a block.
+    #[cfg(feature = "std")]
+    pub(super) fn is_between_blocks(&self) -> bool {
+        self.state == State::Header
+    }
+
+    /// Whether the decoder is before a block that starts at a byte of the
+    /// input, with nothing left in the bit buffer.
+    #[cfg(feature = "std")]
+    pub(super) fn is_aligned(&self) -> bool {
+        self.state == State::Header && self.count == 0
     }
 
     /// Inside a stored block, takes up to `max` of its bytes straight

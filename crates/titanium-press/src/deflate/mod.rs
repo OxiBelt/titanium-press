@@ -41,11 +41,12 @@ mod inflate;
 #[cfg(feature = "std")]
 pub(crate) mod parallel;
 #[cfg(feature = "std")]
-#[cfg_attr(not(test), expect(dead_code, reason = "for the parallel decoder"))]
 mod planes;
 mod window;
 
 use alloc::vec::Vec;
+#[cfg(feature = "std")]
+use core::num::NonZeroUsize;
 
 #[cfg(feature = "std")]
 pub use encode::deflate_parallel;
@@ -282,6 +283,56 @@ pub fn inflate(input: &[u8], options: &InflateOptions) -> Result<Vec<u8>, Decode
         WINDOW_SIZE,
         None,
         Expect::Input,
+    )?;
+    if consumed != input.len() {
+        return Err(DecodeError::TrailingData);
+    }
+    Ok(out)
+}
+
+/// Decodes a whole raw DEFLATE stream on up to `threads` threads, one of
+/// which is the calling one.
+///
+/// The result, or the error, is the same as that of [`inflate`]. A thread
+/// can start only where the encoder has flushed: there the stream has an
+/// empty stored block, which ends with the bytes `00 00 FF FF`. The
+/// encoders of this crate flush after every [`Deflater::SEGMENT_LEN`]
+/// bytes of input at levels 1 to 9, and tools that compress on several
+/// threads after every block of theirs. A stream without such places
+/// takes the time of one thread, and so does a short one.
+///
+/// Besides the output, the threads need two bytes of memory for each byte
+/// of output that is not complete yet: usually a few MiB for each thread,
+/// at most about 20 MiB.
+///
+/// ```
+/// use std::thread::available_parallelism;
+/// use titanium_press::deflate::{InflateOptions, Level, deflate, inflate_parallel};
+///
+/// let input = b"hello, hello ".repeat(200_000);
+/// let stream = deflate(&input, Level::DEFAULT);
+/// let threads = available_parallelism()?;
+/// let output = inflate_parallel(&stream, &InflateOptions::default(), threads);
+/// assert!(output == Ok(input));
+/// # Ok::<(), std::io::Error>(())
+/// ```
+///
+/// # Errors
+///
+/// As [`inflate`].
+#[cfg(feature = "std")]
+pub fn inflate_parallel(
+    input: &[u8],
+    options: &InflateOptions,
+    threads: NonZeroUsize,
+) -> Result<Vec<u8>, DecodeError> {
+    let (out, consumed, ()) = parallel::inflate(
+        input,
+        options.max_output,
+        WINDOW_SIZE,
+        None,
+        Expect::Input,
+        threads,
     )?;
     if consumed != input.len() {
         return Err(DecodeError::TrailingData);
