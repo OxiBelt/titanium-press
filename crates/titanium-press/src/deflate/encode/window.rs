@@ -15,11 +15,14 @@
 //! After every [`SEGMENT_LEN`] bytes of input the stream flushes and starts
 //! over, with the last 32 KiB as its dictionary. A segment depends on
 //! nothing else before it, so streams that each compress some of the
-//! segments write what a single stream writes. Stream offsets count from
-//! the start of the dictionary of the segment, so none is larger than the
-//! sum of [`SEGMENT_LEN`] and 32 KiB.
+//! segments write what a single stream writes. The parse starts a little
+//! before the segment: the end of the dictionary gives two blocks that are
+//! not written, but predict the first block of the segment. Stream offsets
+//! count from the start of the dictionary of the segment, so none is larger
+//! than the sum of [`SEGMENT_LEN`] and 32 KiB.
 
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use super::block::{Block, MatchCosts};
 use super::ring::{RING_SIZE, Ring};
@@ -35,10 +38,10 @@ pub(super) const BLOCK_SEQS: usize = 1 << 14;
 /// last match before it does, or a few literals later: a block has less
 /// than [`MAX_MATCH`] bytes more.
 pub(super) const BLOCK_BYTES: usize = 48 << 10;
-/// The input of a segment. Shorter segments would cost more: each one
-/// predicts its first block anew, cuts its last block short and enters
-/// the 32 KiB before it into the tables again. Longer ones would leave
-/// fewer to compress at the same time.
+/// The input of a segment. Shorter segments would cost more: each one ends
+/// with a sync marker, predicts its first block from the last few KiB before
+/// it alone and enters the 32 KiB before it into the tables again. Longer
+/// ones would leave fewer to compress at the same time.
 pub(super) const SEGMENT_LEN: usize = 1 << 20;
 
 // A whole window comes before every segment but the first.
@@ -57,8 +60,20 @@ pub(super) struct Window {
     pub(super) block: Block,
     /// The stream offset of the start of the current block.
     pub(super) block_start: usize,
+    /// No match of the current block starts from this stream offset on.
+    pub(super) block_end: usize,
     /// The stream offset of the literals after the last match.
     pub(super) run_start: usize,
+}
+
+impl Window {
+    /// Starts a block of `len` bytes, and up to [`MAX_MATCH`] more, at the
+    /// parse position.
+    fn start_block(&mut self, len: usize) {
+        self.block_start = self.pos;
+        self.block_end = self.pos + len;
+        self.run_start = self.pos;
+    }
 }
 
 /// A parser of the input in a [`Window`].
@@ -67,6 +82,12 @@ pub(super) trait Parser {
     const LOOKAHEAD: usize;
     /// The window keeps the bytes this far before the parse position.
     const BACK: usize;
+    /// The bytes before a segment that are parsed as two blocks, which are
+    /// not written, for the prediction of the next one: 0 if the parser
+    /// predicts nothing.
+    const DRY_RUN: usize = 0;
+    /// [`BLOCK_BYTES`] of the first block after them.
+    const FIRST_BLOCK: usize = BLOCK_BYTES;
 
     /// Makes the parser as new.
     fn reset(&mut self);
@@ -74,6 +95,15 @@ pub(super) trait Parser {
     /// Enters the first `len` bytes of `ring`, a preset dictionary,
     /// into the tables of a new parser.
     fn prime(&mut self, ring: &Ring, len: usize);
+
+    /// The same for the first [`WSIZE`] bytes of `ring`, the input before a
+    /// segment, except for the last [`Parser::DRY_RUN`] positions.
+    fn prime_segment(&mut self, ring: &Ring) {
+        self.prime(ring, WSIZE);
+    }
+
+    /// Whether the next blocks are the ones before a segment.
+    fn set_dry(&mut self, _dry: bool) {}
 
     /// Parses from the parse position until it is past `stop` or the
     /// block is full, and returns whether the block is full: then no
@@ -83,12 +113,12 @@ pub(super) trait Parser {
     fn run<const TAIL: bool>(&mut self, window: &mut Window, stop: usize) -> bool;
 
     /// Takes note of the block that is about to be written, for the
-    /// parse of the next one: the counts of its literals, and the `len`
-    /// bytes of its input from the stream offset `start` in `ring`.
-    fn block_parsed(&mut self, _literals: &[u32; 256], _ring: &Ring, _start: usize, _len: usize) {}
+    /// parse of the next one: the counts of its literals, and its input
+    /// at the stream offsets `block` in `ring`.
+    fn block_parsed(&mut self, _literals: &[u32; 256], _ring: &Ring, _block: Range<usize>) {}
 
     /// Takes note of what the short matches of the block just written
-    /// cost, if it had enough matches to tell.
+    /// cost, or would cost, if it had enough matches to tell.
     fn block_written(&mut self, _costs: Option<MatchCosts>) {}
 }
 
@@ -119,9 +149,16 @@ impl<P: Parser> Stream<P> {
     const FITS: () = assert!(
         BLOCK_BYTES + MAX_MATCH + P::LOOKAHEAD < RING_SIZE && P::BACK + P::LOOKAHEAD < RING_SIZE
     );
+    // The first block before a segment never reaches the end of the second,
+    // and the first block of the segment is no longer than the others.
+    const PREDICTS: () = assert!(
+        (P::DRY_RUN == 0 || P::DRY_RUN / 2 > MAX_MATCH)
+            && P::DRY_RUN <= WSIZE
+            && P::FIRST_BLOCK <= BLOCK_BYTES
+    );
 
     pub(super) fn new(parser: P) -> Self {
-        let () = Self::FITS;
+        let ((), ()) = (Self::FITS, Self::PREDICTS);
         Self {
             window: Window {
                 ring: Ring::new(),
@@ -129,6 +166,7 @@ impl<P: Parser> Stream<P> {
                 pos: 0,
                 block: Block::with_matches(0),
                 block_start: 0,
+                block_end: BLOCK_BYTES,
                 run_start: 0,
             },
             parser,
@@ -147,42 +185,70 @@ impl<P: Parser> Stream<P> {
         let start = dictionary.len().saturating_sub(WSIZE);
         let dictionary = &dictionary[start..];
         self.window.ring.write(0, dictionary);
-        self.start(dictionary.len());
+        self.window.end = dictionary.len();
+        self.window.pos = dictionary.len();
+        self.parser.prime(&self.window.ring, dictionary.len());
+        self.window.start_block(BLOCK_BYTES);
     }
 
-    /// Starts over after `dictionary`, between two blocks. Only the
-    /// allocations stay: the state is that of [`Stream::set_dictionary`]
-    /// on a new stream.
+    /// Makes a new stream start a segment after the input `before`, or one
+    /// with a dictionary if that is less than a window.
+    pub(super) fn set_segment(&mut self, before: &[u8]) {
+        if before.len() < WSIZE {
+            self.set_dictionary(before);
+            return;
+        }
+        debug_assert!(self.window.end == 0);
+        let window = &before[before.len() - WSIZE..];
+        self.window.ring.write(0, window);
+        self.start_segment();
+    }
+
+    /// Starts over between two blocks. Only the allocations stay: the state
+    /// is that of [`Stream::set_segment`] on a new stream.
     #[cfg(feature = "std")]
-    pub(super) fn reset(&mut self, dictionary: &[u8]) {
+    pub(super) fn reset(&mut self, before: &[u8]) {
         debug_assert!(self.window.block_start == self.window.end);
         self.window.ring.keep_last(0, 0);
         self.window.end = 0;
-        self.parser.reset();
-        self.set_dictionary(dictionary);
-    }
-
-    /// Starts a segment after the dictionary, the first `len` bytes of an
-    /// otherwise empty ring, with a new parser.
-    fn start(&mut self, len: usize) {
-        let window = &mut self.window;
-        window.end = len;
-        window.pos = len;
-        window.block_start = len;
-        window.run_start = len;
-        self.parser.prime(&window.ring, len);
         self.segment_left = SEGMENT_LEN;
+        self.parser.reset();
+        self.set_segment(before);
     }
 
     /// Flushes and starts the next segment. This leaves the very state
-    /// that [`Stream::set_dictionary`] gives a new stream for the last
-    /// 32 KiB of the input, including the parts of the ring and of the
-    /// tables that hold nothing, so both write the same from here on.
+    /// that [`Stream::set_segment`] gives a new stream for the last 32 KiB
+    /// of the input, including the parts of the ring and of the tables
+    /// that hold nothing, so both write the same from here on.
     fn restart(&mut self, w: &mut BitWriter, out: &mut Vec<u8>) {
         self.flush(w, out);
         self.window.ring.keep_last(self.window.end, WSIZE);
+        self.segment_left = SEGMENT_LEN;
         self.parser.reset();
-        self.start(WSIZE);
+        self.start_segment();
+    }
+
+    /// Starts a segment after the input before it, the first [`WSIZE`]
+    /// bytes of an otherwise empty ring, with a new parser. The end of that
+    /// input predicts the first block.
+    fn start_segment(&mut self) {
+        self.window.end = WSIZE;
+        self.window.pos = WSIZE - P::DRY_RUN;
+        self.parser.prime_segment(&self.window.ring);
+        if P::DRY_RUN > 0 {
+            self.parser.set_dry(true);
+            for end in [WSIZE - P::DRY_RUN / 2, WSIZE] {
+                self.window.start_block(end - self.window.pos);
+                let is_full = self.fill_block(true);
+                debug_assert!(is_full);
+                self.note_block();
+                let costs = self.window.block.discard();
+                self.parser.block_written(costs);
+            }
+            self.parser.set_dry(false);
+        }
+        debug_assert!(self.window.pos == WSIZE);
+        self.window.start_block(P::FIRST_BLOCK);
     }
 
     /// Parses `input`, emitting every block that fills up.
@@ -235,45 +301,53 @@ impl<P: Parser> Stream<P> {
     /// Emits the current block, which covers the input up to the parse
     /// position.
     fn emit_block(&mut self, last: bool, w: &mut BitWriter, out: &mut Vec<u8>) {
-        let window = &mut self.window;
-        let len = window.pos - window.block_start;
-        debug_assert!(len < BLOCK_BYTES + MAX_MATCH);
         if !last {
-            self.parser.block_parsed(
-                window.block.literal_counts(),
-                &window.ring,
-                window.block_start,
-                len,
-            );
+            self.note_block();
         }
-        let costs = window
-            .block
-            .emit(w, out, &window.ring, window.block_start, len, last);
+        let window = &mut self.window;
+        let start = window.block_start;
+        let len = window.pos - start;
+        debug_assert!(len < BLOCK_BYTES + MAX_MATCH);
+        let costs = window.block.emit(w, out, &window.ring, start, len, last);
         if !last {
             self.parser.block_written(costs);
         }
-        window.block_start = window.pos;
-        window.run_start = window.pos;
+        self.window.start_block(BLOCK_BYTES);
+    }
+
+    /// Tells the parser what the current block holds.
+    fn note_block(&mut self) {
+        let window = &mut self.window;
+        let block = window.block_start..window.pos;
+        let literals = window.block.literal_counts();
+        self.parser.block_parsed(literals, &window.ring, block);
     }
 
     /// Parses while enough lookahead remains, or to the end of the input
-    /// when `flush` is set.
+    /// when `flush` is set, and emits every block that fills up.
     fn parse(&mut self, w: &mut BitWriter, out: &mut Vec<u8>, flush: bool) {
+        while self.fill_block(flush) {
+            self.emit_block(false, w, out);
+        }
+    }
+
+    /// The same up to the end of the current block. Returns whether the
+    /// block is full.
+    fn fill_block(&mut self, flush: bool) -> bool {
         // With the lookahead, nothing needs a check against the end.
         while self.window.pos + P::LOOKAHEAD <= self.window.end {
             let stop = self.window.end - P::LOOKAHEAD;
             if self.parser.run::<false>(&mut self.window, stop) {
-                self.emit_block(false, w, out);
+                return true;
             }
         }
-        if flush {
-            while self.window.pos < self.window.end {
-                let stop = self.window.end - 1;
-                if self.parser.run::<true>(&mut self.window, stop) {
-                    self.emit_block(false, w, out);
-                }
+        while flush && self.window.pos < self.window.end {
+            let stop = self.window.end - 1;
+            if self.parser.run::<true>(&mut self.window, stop) {
+                return true;
             }
         }
+        false
     }
 }
 
@@ -283,6 +357,8 @@ mod tests {
     use super::super::fast::Fast;
     use super::super::level::Level;
     use super::*;
+
+    const FIRST_BLOCK: usize = <Chain as Parser>::FIRST_BLOCK;
 
     /// A stream per level from 1 to 9, behind one type.
     #[derive(Clone, PartialEq)]
@@ -335,11 +411,18 @@ mod tests {
             }
         }
 
-        #[cfg(feature = "std")]
-        fn reset(&mut self, dictionary: &[u8]) {
+        fn set_segment(&mut self, before: &[u8]) {
             match self {
-                Self::Fast(stream) => stream.reset(dictionary),
-                Self::Chain(stream) => stream.reset(dictionary),
+                Self::Fast(stream) => stream.set_segment(before),
+                Self::Chain(stream) => stream.set_segment(before),
+            }
+        }
+
+        #[cfg(feature = "std")]
+        fn reset(&mut self, before: &[u8]) {
+            match self {
+                Self::Fast(stream) => stream.reset(before),
+                Self::Chain(stream) => stream.reset(before),
             }
         }
 
@@ -475,7 +558,7 @@ mod tests {
     }
 
     #[test]
-    fn a_restarted_stream_is_as_new_with_its_window_as_the_dictionary() {
+    fn a_restarted_stream_is_as_new_after_its_input() {
         // Inputs that turn the ring once or twice, end anywhere in it and
         // leave the chains with either key.
         let text = sample(150_000, 13);
@@ -487,7 +570,7 @@ mod tests {
                 stream.write(input, &mut w, &mut out);
                 stream.restart(&mut w, &mut out);
                 let mut new = Any::new(level);
-                new.set_dictionary(&input[input.len() - WSIZE..]);
+                new.set_segment(input);
                 assert!(stream == new, "{level}");
                 assert!(w == BitWriter::new(), "{level}");
             }
@@ -496,24 +579,72 @@ mod tests {
 
     #[cfg(feature = "std")]
     #[test]
-    fn a_reset_stream_is_as_new_with_the_dictionary() {
+    fn a_reset_stream_is_as_new() {
         let text = sample(150_000, 15);
         let digits: Vec<u8> = sample(90_001, 16).iter().map(|b| b & 3).collect();
         for level in 1..=9 {
             let mut stream = Any::new(level);
             let (mut w, mut out) = (BitWriter::new(), Vec::new());
-            for (input, dictionary) in [
+            for (input, before) in [
                 (&text, &digits[..]),
                 (&digits, &text[..100]),
                 (&text, &[]),
+                (&digits, &text[..WSIZE - 1]),
                 (&digits, &text[..WSIZE]),
             ] {
                 stream.write(input, &mut w, &mut out);
                 stream.flush(&mut w, &mut out);
-                stream.reset(dictionary);
+                stream.reset(before);
                 let mut new = Any::new(level);
-                new.set_dictionary(dictionary);
-                assert!(stream == new, "{level} {}", dictionary.len());
+                new.set_segment(before);
+                assert!(stream == new, "{level} {}", before.len());
+            }
+        }
+    }
+
+    #[test]
+    fn a_segment_needs_a_whole_window_before_it() {
+        let before = sample(WSIZE + 5, 17);
+        for level in 1..=9 {
+            for len in [0, 1, 10_000, WSIZE - 1, WSIZE, WSIZE + 5] {
+                let (mut segment, mut stream) = (Any::new(level), Any::new(level));
+                segment.set_segment(&before[..len]);
+                stream.set_dictionary(&before[..len]);
+                // Level 1 predicts nothing.
+                let same = level == 1 || len < WSIZE;
+                assert!((segment == stream) == same, "{level} {len}");
+            }
+            let (mut segment, mut stream) = (Any::new(level), Any::new(level));
+            segment.set_segment(&before);
+            stream.set_segment(&before[5..]);
+            assert!(segment == stream, "{level}");
+        }
+    }
+
+    #[test]
+    fn the_first_block_of_a_segment_is_shorter() {
+        // Noise: a few short matches move the end of a block a little.
+        let mut state = 9u32;
+        let input: Vec<u8> = (0..WSIZE + 5 * BLOCK_BYTES)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            })
+            .collect();
+        for (before, first) in [(0, BLOCK_BYTES), (100, BLOCK_BYTES), (WSIZE, FIRST_BLOCK)] {
+            let (before, input) = input.split_at(before);
+            let mut stream = Stream::new(Chain::new(Level::DEFAULT.config()));
+            stream.set_segment(before);
+            let (mut w, mut out) = (BitWriter::new(), Vec::new());
+            let mut starts = vec![stream.window.block_start];
+            for piece in input.chunks(5000) {
+                stream.write(piece, &mut w, &mut out);
+                starts.push(stream.window.block_start);
+            }
+            starts.dedup();
+            assert!((starts[1] - starts[0]).abs_diff(first) < 10);
+            for ends in starts[1..].windows(2) {
+                assert!((ends[1] - ends[0]).abs_diff(BLOCK_BYTES) < 10);
             }
         }
     }

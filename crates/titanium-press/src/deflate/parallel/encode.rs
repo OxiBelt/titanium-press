@@ -164,13 +164,13 @@ fn compress_segment<C: Check>(
     let mut check = C::default();
     check.update(data);
 
-    let dictionary = &input[start.saturating_sub(WINDOW_SIZE)..start];
+    let before = &input[start.saturating_sub(WINDOW_SIZE)..start];
     let mut encoder = match deflater.take() {
         Some(mut encoder) => {
-            encoder.restart(dictionary);
+            encoder.restart(before);
             encoder
         }
-        None => Deflater::with_dictionary(level, dictionary),
+        None => Deflater::for_segment(level, before),
     };
     encoder.write(data, &mut bytes);
     if is_last {

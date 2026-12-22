@@ -60,15 +60,14 @@ use super::parallel;
 ///
 /// At levels 1 to 9 the encoder starts over after every
 /// [`Deflater::SEGMENT_LEN`] bytes of input, once more input follows: it
-/// flushes and keeps only the last 32 KiB, as its dictionary. Level 0
-/// does not. So several encoders of one of these levels can compress a
-/// long input at the same time, each one some consecutive segments. Their
-/// outputs, joined in order, are the output of a single encoder that is
-/// never told to flush, when
+/// flushes and keeps only the last 32 KiB. Level 0 does not. So several
+/// encoders of one of these levels can compress a long input at the same
+/// time, each one some consecutive segments. Their outputs, joined in
+/// order, are the output of a single encoder that is never told to flush,
+/// when
 ///
-/// - the first starts as the single one would, and each other one with
-///   the 32 KiB before its segments as the dictionary
-///   ([`Deflater::with_dictionary`]);
+/// - the first starts as the single one would, and each other one from the
+///   32 KiB of input before its segments ([`Deflater::for_segment`]);
 /// - each but the last ends with one [`Deflater::flush`];
 /// - the last has at least one byte of input and ends with
 ///   [`Deflater::finish`].
@@ -85,7 +84,7 @@ use super::parallel;
 /// deflater.flush(&mut out);
 ///
 /// // Nothing here needs the first encoder: both could run at once.
-/// let mut deflater = Deflater::with_dictionary(Level::DEFAULT, first);
+/// let mut deflater = Deflater::for_segment(Level::DEFAULT, first);
 /// deflater.write(rest, &mut out);
 /// deflater.finish(&mut out);
 /// assert!(out == deflate(&input, Level::DEFAULT));
@@ -155,13 +154,34 @@ impl Deflater {
         deflater
     }
 
+    /// An encoder at `level` for input that follows `before`, in the state
+    /// of an encoder that starts over between them
+    /// ([segments](Deflater#segments)). Only the last 32 768 bytes of
+    /// `before` count, and level 0 ignores them all.
+    ///
+    /// The decoder must know the last 32 768 bytes of `before` when it gets
+    /// here, as after a preset dictionary. In contrast to
+    /// [`Deflater::with_dictionary`], the encoder also predicts from their
+    /// end which matches are worth taking. That takes a few microseconds
+    /// and pays off in long inputs. With fewer bytes, both are the same.
+    #[must_use]
+    pub fn for_segment(level: Level, before: &[u8]) -> Self {
+        let mut deflater = Self::new(level);
+        match &mut deflater.engine {
+            Engine::Fast(fast) => fast.set_segment(before),
+            Engine::Chain(chain) => chain.set_segment(before),
+            Engine::Stored(_) => {}
+        }
+        deflater
+    }
+
     /// After a [`Deflater::flush`], starts over as
-    /// [`Deflater::with_dictionary`] does, with the same allocations.
+    /// [`Deflater::for_segment`] does, with the same allocations.
     #[cfg(feature = "std")]
-    pub(super) fn restart(&mut self, dictionary: &[u8]) {
+    pub(super) fn restart(&mut self, before: &[u8]) {
         match &mut self.engine {
-            Engine::Fast(fast) => fast.reset(dictionary),
-            Engine::Chain(chain) => chain.reset(dictionary),
+            Engine::Fast(fast) => fast.reset(before),
+            Engine::Chain(chain) => chain.reset(before),
             Engine::Stored(_) => {}
         }
         self.total_in = 0;

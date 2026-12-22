@@ -217,17 +217,27 @@ the one-shot functions decode the body into one vector.
 - Segments: after every 1 MiB of input (`Deflater::SEGMENT_LEN`), once
   more follows, a stream flushes and starts over. The ring keeps only the
   last 32 KiB, the tables are cleared and entered again from these bytes,
-  and every prediction is reset. The state is then exactly that of a new
-  encoder with these 32 KiB as its dictionary, down to the unused parts of
-  the ring and the tables. So encoders that each compress some segments
-  write the bytes of a single encoder when their outputs are joined in
-  order. Without this, the minimum match length, the key width, the ends
-  of the blocks and what is left in old links would tie the parse to all
-  of the input before it. A segment costs a sync marker, a shorter last
-  block and a first block without a prediction. The whole Silesia corpus
-  grows by 0.02 to 0.03% at levels 2 to 9 and by less than 0.001% at
-  level 1. The file that grows most is nci, by 0.34% at level 2. The
-  encoder runs about 1% more instructions. Level 0 does not start over.
+  and every prediction is made anew. The state is then exactly that of a
+  new encoder that is given these 32 KiB (`Deflater::for_segment`), down
+  to the unused parts of the ring and the tables. So encoders that each
+  compress some segments write the bytes of a single encoder when their
+  outputs are joined in order. Without this, the minimum match length, the
+  key width, the ends of the blocks and what is left in old links would
+  tie the parse to all of the input before it. Level 0 does not start
+  over.
+- The start of a segment (`chain/predict`): levels 2 to 9 parse the last
+  6 KiB before it as two blocks that are not written, with a shallow
+  search. They predict the first block of the segment as any block
+  predicts the next one. That block ends after 24 KiB, since it is
+  predicted from less than the others. A preset dictionary gets no such
+  parse, which would cost short messages more than it saves.
+- A segment costs a sync marker, a shorter last block and a rougher
+  prediction for the first one. Compared with an encoder that never starts
+  over, the Silesia corpus and three large files, on which the lengths
+  above were tuned, give 0.002 to 0.008% fewer bytes at levels 2 to 9 and
+  less than 0.001% more at level 1. No file grows by more than 0.062%. Ten
+  other files give 0.01 to 0.03% more bytes together, and none of them
+  grows by more than 0.094%. The encoder runs about 1% more instructions.
 - `block`: blocks of at most 48 KiB of input and 16384 matches, kept as
   the matches with the number of literals before each, and written as
   the smallest of a stored, fixed or dynamic block by exact bit count.
