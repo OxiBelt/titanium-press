@@ -46,7 +46,7 @@
 //! # Safety
 //!
 //! - The `#[target_feature]` functions are called only by the kernels in
-//!   [`CANDIDATES`], each after `is_x86_feature_detected!` of every
+//!   [`CANDIDATES`], each after `has_feature!` of every
 //!   feature the called function enables, or by each other with a subset
 //!   of the caller's features.
 //! - Every load reads a whole `[u8; N]` array of the input, with `N` the
@@ -63,10 +63,9 @@ use core::arch::x86_64::{
     _mm512_broadcast_i32x4, _mm512_clmulepi64_epi128, _mm512_extracti32x4_epi32,
     _mm512_loadu_si512, _mm512_ternarylogic_epi64, _mm512_xor_si512, _mm512_zextsi128_si512,
 };
-use std::arch::is_x86_feature_detected;
 
 use super::{Kernel, braid};
-use crate::accel::{Backend, Candidate, Kind};
+use crate::accel::{Backend, Candidate, Kind, has_feature};
 
 /// The shortest input that [`super::Crc32::update`] gives to a kernel.
 /// At 16 bytes the braid and the 128-bit fold with its reduction measured
@@ -113,15 +112,15 @@ const MU: u64 = 0x1_F701_1641;
 const P33: u64 = 0x1_DB71_0641;
 
 fn has_pclmul() -> bool {
-    is_x86_feature_detected!("sse4.1") && is_x86_feature_detected!("pclmulqdq")
+    has_feature!("sse4.1") && has_feature!("pclmulqdq")
 }
 
 fn has_avx2() -> bool {
-    has_pclmul() && is_x86_feature_detected!("avx2") && is_x86_feature_detected!("vpclmulqdq")
+    has_pclmul() && has_feature!("avx2") && has_feature!("vpclmulqdq")
 }
 
 fn has_avx512() -> bool {
-    has_avx2() && is_x86_feature_detected!("avx512f")
+    has_avx2() && has_feature!("avx512f")
 }
 
 /// Feeds `data` to the register `crc` with PCLMULQDQ.

@@ -7,6 +7,9 @@
 //! the stream; like every candidate, it only counts when the bytes there
 //! match and it is at most 32 KiB back.
 
+use alloc::boxed::Box;
+use alloc::vec;
+
 use super::ring::{Ring, View};
 use super::window::{BLOCK_BYTES, BLOCK_SEQS, MAX_MATCH, Parser, WSIZE, Window};
 

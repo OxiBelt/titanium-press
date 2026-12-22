@@ -1,5 +1,7 @@
 //! The gzip decoders.
 
+use alloc::vec::Vec;
+
 use super::Header;
 use super::header::HeaderParser;
 use crate::checksum::Crc32;

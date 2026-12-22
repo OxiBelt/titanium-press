@@ -14,5 +14,14 @@ keywords = ["compression", "decompression"]
 categories = ["compression"]
 include = ["/src/**/*.rs", "/README.md", "/LICENSE"]
 
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["std"]
+# Run-time detection of processor instructions. Without it the crate is
+# `no_std` (with `alloc`) and uses the instructions of the build target.
+std = []
+
 [lints]
 workspace = true

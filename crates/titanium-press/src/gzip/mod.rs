@@ -31,6 +31,8 @@ mod decode;
 mod encode;
 mod header;
 
+use alloc::vec::Vec;
+
 pub use decode::{Decoder, GzipOptions, decompress, decompress_with};
 pub use encode::{Encoder, EncoderBuilder, HeaderFieldError, compress};
 

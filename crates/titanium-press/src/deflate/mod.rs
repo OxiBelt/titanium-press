@@ -40,6 +40,8 @@ mod huffman;
 mod inflate;
 mod window;
 
+use alloc::vec::Vec;
+
 pub use encode::{Deflater, Level, deflate};
 pub use error::DecodeError;
 pub use inflate::Status;

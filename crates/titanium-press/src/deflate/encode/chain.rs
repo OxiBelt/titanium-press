@@ -24,6 +24,9 @@
 
 mod search;
 
+use alloc::boxed::Box;
+use alloc::vec;
+
 use super::block::MatchCosts;
 use super::huffman::build_lengths;
 use super::level::{Config, Strategy};

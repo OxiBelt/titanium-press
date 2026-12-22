@@ -13,6 +13,8 @@
 //! bits held between calls always belong to the next step, and the bytes
 //! after the end of the stream stay unconsumed for a container trailer.
 
+use alloc::boxed::Box;
+
 use super::DecodeError;
 use super::fast::{IN_MARGIN, copy_match};
 use super::huffman::{

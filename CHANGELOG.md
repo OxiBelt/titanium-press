@@ -6,6 +6,11 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: the crate is `no_std` with `alloc`. The new `std`
+  feature, on by default, adds the run-time detection of processor
+  instructions; without it a kernel is used only if the build target has
+  its instructions. Targets without vector registers in their ABI, such
+  as `x86_64-unknown-none`, use the portable code.
 - `titanium-press`: DEFLATE levels 2 to 9 no longer follow hash chains
   from heads more than a ring size back, which read as recent positions
   and led searches through unrelated candidates. Compressed bytes may

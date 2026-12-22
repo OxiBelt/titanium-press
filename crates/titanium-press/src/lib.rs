@@ -6,10 +6,23 @@
 //! and encodes raw DEFLATE ([`deflate`]) and its [`zlib`] and [`gzip`]
 //! containers; see the
 //! [roadmap](https://github.com/OxiBelt/titanium-press/blob/main/docs/Roadmap.md).
+//!
+//! # `no_std`
+//!
+//! The crate needs `alloc`, not `std`. The `std` feature, on by default,
+//! adds the run-time detection of processor instructions ([`accel`]);
+//! without it (`default-features = false`) every format works the same
+//! and uses the instructions that the build target has.
 
 // `unsafe_code` is denied by the workspace lints. Only the architecture
 // backend modules (`x86_64.rs` and `aarch64.rs` files) allow it; see
 // docs/Architecture.md, "Unsafe code".
+
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
+#[cfg(feature = "std")]
+extern crate std;
 
 pub mod accel;
 pub mod checksum;

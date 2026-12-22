@@ -10,11 +10,11 @@
 //! [`crate::accel`] selects one: carry-less multiplication on x86-64
 //! (`x86_64`), the CRC-32 instructions on aarch64 (`aarch64`).
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod aarch64;
 mod braid;
 mod fold;
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod x86_64;
 
 use crate::accel::{self, Backend, Candidate};
@@ -25,21 +25,27 @@ use crate::accel::{self, Backend, Candidate};
 type Kernel = fn(u32, &[u8]) -> u32;
 
 /// The kernels of this target, the best first.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 const CANDIDATES: &[Candidate<Kernel>] = &x86_64::CANDIDATES;
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 const CANDIDATES: &[Candidate<Kernel>] = &aarch64::CANDIDATES;
-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(not(any(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    all(target_arch = "aarch64", target_feature = "neon")
+)))]
 const CANDIDATES: &[Candidate<Kernel>] = &[];
 
 /// The shortest input given to a kernel; shorter ones, such as the bytes
 /// of a gzip header, go through the braid without asking [`accel`].
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 const KERNEL_MIN_LEN: usize = x86_64::MIN_LEN;
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 const KERNEL_MIN_LEN: usize = aarch64::MIN_LEN;
-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-const KERNEL_MIN_LEN: usize = usize::MAX;
+#[cfg(not(any(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    all(target_arch = "aarch64", target_feature = "neon")
+)))]
+const KERNEL_MIN_LEN: usize = isize::MAX as usize;
 
 /// The reflected CRC-32 polynomial.
 const POLY: u32 = 0xEDB8_8320;

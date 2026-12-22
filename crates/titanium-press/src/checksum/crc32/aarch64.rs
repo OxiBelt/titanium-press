@@ -30,7 +30,7 @@
 //! # Safety
 //!
 //! - The `#[target_feature]` functions are called only by the kernels in
-//!   [`CANDIDATES`], each after `is_aarch64_feature_detected!` of every
+//!   [`CANDIDATES`], each after `has_feature!` of every
 //!   feature the called function enables, or by each other with a subset
 //!   of the caller's features.
 //! - The kernels read the input only through slices and arrays; there is
@@ -39,10 +39,9 @@
 #![allow(unsafe_code)]
 
 use core::arch::aarch64::{__crc32b, __crc32d, vmull_p64};
-use std::arch::is_aarch64_feature_detected;
 
 use super::{Kernel, braid};
-use crate::accel::{Backend, Candidate, Kind};
+use crate::accel::{Backend, Candidate, Kind, has_feature};
 
 /// The shortest input that [`super::Crc32::update`] gives to a kernel.
 /// One `CRC32X` per eight bytes is faster than the tables from there on.
@@ -71,11 +70,11 @@ const SHORT: usize = 128;
 const SHORT_K: [u32; 2] = [0x910E_EEC1, 0xE95C_1271];
 
 fn has_crc() -> bool {
-    is_aarch64_feature_detected!("crc")
+    has_feature!("crc")
 }
 
 fn has_crc_pmull() -> bool {
-    has_crc() && is_aarch64_feature_detected!("aes")
+    has_crc() && has_feature!("aes")
 }
 
 /// Feeds `data` to the register `crc` with the CRC-32 instructions.

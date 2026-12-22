@@ -1,5 +1,7 @@
 //! The zlib decoders.
 
+use alloc::vec::Vec;
+
 use crate::checksum::Adler32;
 use crate::deflate::{
     DecodeError, Expect, InflateOptions, Inflater, Progress, Status, WINDOW_SIZE, inflate_append,

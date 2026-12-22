@@ -1,6 +1,8 @@
 //! The zlib stream writer: a 2-byte header, an optional preset dictionary
 //! identifier, the DEFLATE stream and the Adler-32 of the data (RFC 1950).
 
+use alloc::vec::Vec;
+
 use crate::checksum::Adler32;
 use crate::deflate::{Deflater, Level};
 

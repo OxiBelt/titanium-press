@@ -1,6 +1,8 @@
 //! The gzip member writer: a header, the DEFLATE stream and a trailer
 //! with the CRC-32 and the size of the data (RFC 1952).
 
+use alloc::vec;
+use alloc::vec::Vec;
 use core::fmt;
 
 use crate::checksum::Crc32;
@@ -96,7 +98,7 @@ impl fmt::Display for HeaderFieldError {
     }
 }
 
-impl std::error::Error for HeaderFieldError {}
+impl core::error::Error for HeaderFieldError {}
 
 fn check_field(field: &'static str, value: &[u8]) -> Result<Vec<u8>, HeaderFieldError> {
     match value.iter().position(|&b| b == 0) {
