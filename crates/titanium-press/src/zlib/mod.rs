@@ -24,4 +24,6 @@ mod decode;
 mod encode;
 
 pub use decode::{Decoder, decompress, decompress_with_dictionary};
+#[cfg(feature = "std")]
+pub use encode::compress_parallel;
 pub use encode::{Encoder, compress};

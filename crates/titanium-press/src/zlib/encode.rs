@@ -2,8 +2,12 @@
 //! identifier, the DEFLATE stream and the Adler-32 of the data (RFC 1950).
 
 use alloc::vec::Vec;
+#[cfg(feature = "std")]
+use core::num::NonZeroUsize;
 
 use crate::checksum::Adler32;
+#[cfg(feature = "std")]
+use crate::deflate::parallel;
 use crate::deflate::{Deflater, Level};
 
 /// A streaming zlib encoder.
@@ -132,6 +136,37 @@ pub fn compress(input: &[u8], level: Level) -> Vec<u8> {
     let mut encoder = Encoder::new(level);
     encoder.write(input, &mut output);
     encoder.finish(&mut output);
+    output
+}
+
+/// Compresses `input` into a zlib stream in one call on up to `threads`
+/// threads, one of which is the calling one.
+///
+/// The result is the same as that of [`compress`]. See
+/// [`deflate_parallel`](crate::deflate::deflate_parallel) for how many
+/// threads an input can use.
+///
+/// ```
+/// use std::num::NonZeroUsize;
+/// use titanium_press::deflate::Level;
+/// use titanium_press::zlib::{compress, compress_parallel};
+///
+/// let input = b"hello, hello ".repeat(200_000);
+/// let threads = NonZeroUsize::new(3).unwrap();
+/// let output = compress_parallel(&input, Level::DEFAULT, threads);
+/// assert!(output == compress(&input, Level::DEFAULT));
+/// ```
+#[cfg(feature = "std")]
+#[must_use]
+pub fn compress_parallel(input: &[u8], level: Level, threads: NonZeroUsize) -> Vec<u8> {
+    if !parallel::splits(input.len(), level, threads) {
+        return compress(input, level);
+    }
+    let header = Header::new(level, None);
+    let header = &header.bytes[..header.len];
+    let (mut output, adler): (_, Adler32) = parallel::compress(header, input, level, threads, 4);
+    output.extend_from_slice(&adler.value().to_be_bytes());
+    output.shrink_to_fit();
     output
 }
 

@@ -82,8 +82,9 @@ titanium-press = { version = "...", features = ["tokio"] }
 
 ## Features
 
-- `std` (default): adds the `std::io` adapters and detects the processor's
-  instructions at run time.
+- `std` (default): adds the `std::io` adapters and the functions that use
+  several threads (`gzip::compress_parallel` and its like), and detects the
+  processor's instructions at run time.
   Without it (`default-features = false`) the crate is `no_std` and needs
   only `alloc`; every format works the same, with the instructions that
   the build target has.

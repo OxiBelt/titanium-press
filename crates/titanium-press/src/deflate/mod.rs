@@ -38,10 +38,14 @@ mod error;
 mod fast;
 mod huffman;
 mod inflate;
+#[cfg(feature = "std")]
+pub(crate) mod parallel;
 mod window;
 
 use alloc::vec::Vec;
 
+#[cfg(feature = "std")]
+pub use encode::deflate_parallel;
 pub use encode::{Deflater, Level, deflate};
 pub use error::DecodeError;
 pub use inflate::Status;
