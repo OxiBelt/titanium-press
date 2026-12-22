@@ -6,6 +6,13 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: DEFLATE levels 1 to 9 start over after every 1 MiB of
+  input (`Deflater::SEGMENT_LEN`), with the last 32 KiB as the dictionary.
+  Encoders that each compress some of these segments, given the 32 KiB
+  before them as their dictionary and ended with a flush, now give exactly
+  the bytes of a single encoder. Inputs longer than 1 MiB give other bytes
+  than before: 0.02 to 0.03% more for the whole Silesia corpus at levels 2
+  to 9, and up to 0.34% more for one of its files.
 - `titanium-press`: DEFLATE levels 2 to 9 give the same bytes however the
   input is split between writes, as documented. The upkeep of the hash
   chains also ran where a write ended, which changed the matches of a few

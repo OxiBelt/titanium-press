@@ -126,6 +126,77 @@ mod roundtrip {
         out
     }
 
+    const SEGMENT_LEN: usize = Deflater::SEGMENT_LEN;
+
+    /// The joined outputs of encoders that each compress `count` segments
+    /// of `input`, given nothing else but the 32 KiB before them.
+    fn joined(input: &[u8], level: Level, count: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut start = 0;
+        loop {
+            let end = input.len().min(start + count * SEGMENT_LEN);
+            let window = &input[start.saturating_sub(32_768)..start];
+            let mut deflater = Deflater::with_dictionary(level, window);
+            deflater.write(&input[start..end], &mut out);
+            if end == input.len() {
+                deflater.finish(&mut out);
+                return out;
+            }
+            deflater.flush(&mut out);
+            start = end;
+        }
+    }
+
+    #[test]
+    fn segments_compressed_apart_join_into_the_output_of_one_encoder() {
+        let mut rng = Rng(0x5bd1_e995);
+        // Text, few symbols and noise, so that the blocks are of every
+        // type and the predictions and hash keys change on the way.
+        let mut input = Vec::new();
+        while input.len() < 2 * SEGMENT_LEN + 1 {
+            let n = 1 + rng.next() as usize % 200_000;
+            match rng.next() % 4 {
+                0 => input.extend((0..n).map(|_| b"acgt"[rng.next() as usize % 4])),
+                1 => input.extend((0..n).map(|_| rng.next() as u8)),
+                _ => input.extend(text(n, &mut rng)),
+            }
+        }
+        // One level of every kind of lazy search.
+        for level in [4, 6, 9].into_iter().filter_map(Level::new) {
+            let input = &input[..SEGMENT_LEN + 150_000];
+            assert!(
+                joined(input, level, 1) == deflate(input, level),
+                "{level:?}"
+            );
+        }
+        // Both kinds of greedy search, which are fast enough for more. The
+        // end of the input ends the last segment, also where another one
+        // would start.
+        for (level, len) in [
+            (1, 2 * SEGMENT_LEN - 1),
+            (1, 2 * SEGMENT_LEN),
+            (1, 2 * SEGMENT_LEN + 1),
+            (2, 2 * SEGMENT_LEN + 1),
+        ] {
+            let input = &input[..len];
+            let level = Level::new(level).unwrap();
+            let one = deflate(input, level);
+            // With more segments each, one encoder would have them all.
+            for count in 1..=(len - 1) / SEGMENT_LEN {
+                assert!(
+                    joined(input, level, count) == one,
+                    "{level:?} {len} {count}"
+                );
+            }
+            assert!(
+                chunked(input, level, &[SEGMENT_LEN - 1, 1]) == one,
+                "{level:?} {len}"
+            );
+            let decoded = inflate(&one, &InflateOptions::default());
+            assert!(decoded.as_deref() == Ok(input), "{level:?} {len}");
+        }
+    }
+
     #[test]
     fn local_key_changes_are_independent_of_write_sizes() {
         let mut rng = Rng(411);

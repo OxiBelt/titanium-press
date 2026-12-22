@@ -50,6 +50,41 @@ use writer::BitWriter;
 /// deflater.finish(&mut out);
 /// assert_eq!(out, deflate(b"hello, hello, hello", Level::DEFAULT));
 /// ```
+///
+/// # Segments
+///
+/// At levels 1 to 9 the encoder starts over after every
+/// [`Deflater::SEGMENT_LEN`] bytes of input, once more input follows: it
+/// flushes and keeps only the last 32 KiB, as its dictionary. Level 0
+/// does not. So several encoders of one of these levels can compress a
+/// long input at the same time, each one some consecutive segments. Their
+/// outputs, joined in order, are the output of a single encoder that is
+/// never told to flush, when
+///
+/// - the first starts as the single one would, and each other one with
+///   the 32 KiB before its segments as the dictionary
+///   ([`Deflater::with_dictionary`]);
+/// - each but the last ends with one [`Deflater::flush`];
+/// - the last has at least one byte of input and ends with
+///   [`Deflater::finish`].
+///
+/// ```
+/// use titanium_press::deflate::{Deflater, Level, deflate};
+///
+/// let input = b"hello, hello ".repeat(100_000);
+/// let (first, rest) = input.split_at(Deflater::SEGMENT_LEN);
+///
+/// let mut out = Vec::new();
+/// let mut deflater = Deflater::new(Level::DEFAULT);
+/// deflater.write(first, &mut out);
+/// deflater.flush(&mut out);
+///
+/// // Nothing here needs the first encoder: both could run at once.
+/// let mut deflater = Deflater::with_dictionary(Level::DEFAULT, first);
+/// deflater.write(rest, &mut out);
+/// deflater.finish(&mut out);
+/// assert!(out == deflate(&input, Level::DEFAULT));
+/// ```
 #[derive(Clone)]
 pub struct Deflater {
     writer: BitWriter,
@@ -77,6 +112,12 @@ impl core::fmt::Debug for Deflater {
 }
 
 impl Deflater {
+    /// The bytes of input after which the encoder starts over at levels 1
+    /// to 9, so that another one can [start there](Deflater#segments):
+    /// 1 MiB. A preset dictionary does not count. Like the output, it may
+    /// change in a later version.
+    pub const SEGMENT_LEN: usize = window::SEGMENT_LEN;
+
     /// An encoder at `level`.
     #[must_use]
     pub fn new(level: Level) -> Self {

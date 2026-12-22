@@ -21,7 +21,10 @@ tests, fuzz targets and the matching
 
 - Raw DEFLATE decoder (RFC 1951) with bounded memory and streaming input,
   then the zlib (RFC 1950) and gzip (RFC 1952) containers.
-- Encoder with selectable levels.
+- Encoder with selectable levels. At levels 1 to 9 it starts over after
+  every 1 MiB of input, so that encoders that each compress some of these
+  segments write the bytes of a single one
+  ([DEFLATE encoder](Architecture.md#deflate-encoder)).
 - Fuzz targets for each decoder (round trips through the encoder, results
   independent of input splitting), and the `decompress:` and `compress:`
   capabilities of `gzip` and `zlib` in the end-to-end peer.

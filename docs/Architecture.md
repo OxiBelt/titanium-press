@@ -175,12 +175,12 @@ the one-shot functions decode the body into one vector.
 
 - `window`: a ring of the last 64 KiB of input, shared by the parsers.
   A position in it is the low 16 bits of a stream offset, so nothing
-  slides and no position is rebased. The ring keeps the 32 KiB before
-  the parse position and the input of the block in progress, from which
-  the block's literals are written. A table entry older than the ring
-  names a position that holds other bytes of the stream: every candidate
-  match is compared byte by byte and must lie at most 32 KiB back; a
-  hash hit alone proves nothing.
+  slides and no position is rebased within a segment (see below). The
+  ring keeps the 32 KiB before the parse position and the input of the
+  block in progress, from which the block's literals are written. A
+  table entry older than the ring names a position that holds other
+  bytes of the stream: every candidate match is compared byte by byte
+  and must lie at most 32 KiB back; a hash hit alone proves nothing.
 - `fast` (level 1): greedy parsing with a table of the two latest
   positions of each 4-byte hash.
 - `chain` (levels 2 to 9): greedy parsing at levels 2 and 3 and lazy matching at
@@ -207,6 +207,20 @@ the one-shot functions decode the body into one vector.
   the change. The two key widths share storage. Stale entries may
   miss opportunities, but every match is verified. Short tails keep
   the current mode and final blocks skip unused prediction work.
+- Segments: after every 1 MiB of input (`Deflater::SEGMENT_LEN`), once
+  more follows, a stream flushes and starts over. The ring keeps only the
+  last 32 KiB, the tables are cleared and entered again from these bytes,
+  and every prediction is reset. The state is then exactly that of a new
+  encoder with these 32 KiB as its dictionary, down to the unused parts of
+  the ring and the tables. So encoders that each compress some segments
+  write the bytes of a single encoder when their outputs are joined in
+  order. Without this, the minimum match length, the key width, the ends
+  of the blocks and what is left in old links would tie the parse to all
+  of the input before it. A segment costs a sync marker, a shorter last
+  block and a first block without a prediction. The whole Silesia corpus
+  grows by 0.02 to 0.03% at levels 2 to 9 and by less than 0.001% at
+  level 1. The file that grows most is nci, by 0.34% at level 2. The
+  encoder runs about 1% more instructions. Level 0 does not start over.
 - `block`: blocks of at most 48 KiB of input and 16384 matches, kept as
   the matches with the number of literals before each, and written as
   the smallest of a stored, fixed or dynamic block by exact bit count.
