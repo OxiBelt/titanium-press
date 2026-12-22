@@ -40,6 +40,9 @@ mod huffman;
 mod inflate;
 #[cfg(feature = "std")]
 pub(crate) mod parallel;
+#[cfg(feature = "std")]
+#[cfg_attr(not(test), expect(dead_code, reason = "for the parallel decoder"))]
+mod planes;
 mod window;
 
 use alloc::vec::Vec;
