@@ -150,6 +150,18 @@ impl<P: Parser> Stream<P> {
         self.start(dictionary.len());
     }
 
+    /// Starts over after `dictionary`, between two blocks. Only the
+    /// allocations stay: the state is that of [`Stream::set_dictionary`]
+    /// on a new stream.
+    #[cfg(feature = "std")]
+    pub(super) fn reset(&mut self, dictionary: &[u8]) {
+        debug_assert!(self.window.block_start == self.window.end);
+        self.window.ring.keep_last(0, 0);
+        self.window.end = 0;
+        self.parser.reset();
+        self.set_dictionary(dictionary);
+    }
+
     /// Starts a segment after the dictionary, the first `len` bytes of an
     /// otherwise empty ring, with a new parser.
     fn start(&mut self, len: usize) {
@@ -323,6 +335,14 @@ mod tests {
             }
         }
 
+        #[cfg(feature = "std")]
+        fn reset(&mut self, dictionary: &[u8]) {
+            match self {
+                Self::Fast(stream) => stream.reset(dictionary),
+                Self::Chain(stream) => stream.reset(dictionary),
+            }
+        }
+
         /// Compresses `input` in pieces of `piece` bytes.
         fn compress(mut self, input: &[u8], piece: usize) -> Vec<u8> {
             let mut w = BitWriter::new();
@@ -470,6 +490,30 @@ mod tests {
                 new.set_dictionary(&input[input.len() - WSIZE..]);
                 assert!(stream == new, "{level}");
                 assert!(w == BitWriter::new(), "{level}");
+            }
+        }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn a_reset_stream_is_as_new_with_the_dictionary() {
+        let text = sample(150_000, 15);
+        let digits: Vec<u8> = sample(90_001, 16).iter().map(|b| b & 3).collect();
+        for level in 1..=9 {
+            let mut stream = Any::new(level);
+            let (mut w, mut out) = (BitWriter::new(), Vec::new());
+            for (input, dictionary) in [
+                (&text, &digits[..]),
+                (&digits, &text[..100]),
+                (&text, &[]),
+                (&digits, &text[..WSIZE]),
+            ] {
+                stream.write(input, &mut w, &mut out);
+                stream.flush(&mut w, &mut out);
+                stream.reset(dictionary);
+                let mut new = Any::new(level);
+                new.set_dictionary(dictionary);
+                assert!(stream == new, "{level} {}", dictionary.len());
             }
         }
     }

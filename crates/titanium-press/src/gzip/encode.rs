@@ -4,8 +4,12 @@
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
+#[cfg(feature = "std")]
+use core::num::NonZeroUsize;
 
 use crate::checksum::Crc32;
+#[cfg(feature = "std")]
+use crate::deflate::parallel;
 use crate::deflate::{Deflater, Level};
 
 /// The `OS` value of the default header: unknown (RFC 1952 section
@@ -243,8 +247,7 @@ impl Encoder {
         self.write_header(output);
         let size = self.deflater.total_in() as u32;
         self.deflater.finish(output);
-        output.extend_from_slice(&self.crc.value().to_le_bytes());
-        output.extend_from_slice(&size.to_le_bytes());
+        write_trailer(self.crc, size, output);
     }
 
     /// The number of input bytes written so far.
@@ -252,6 +255,12 @@ impl Encoder {
     pub const fn total_in(&self) -> u64 {
         self.deflater.total_in()
     }
+}
+
+/// Appends the CRC-32 of the data and its size modulo 2^32.
+fn write_trailer(crc: Crc32, size: u32, output: &mut Vec<u8>) {
+    output.extend_from_slice(&crc.value().to_le_bytes());
+    output.extend_from_slice(&size.to_le_bytes());
 }
 
 /// Compresses `input` into a gzip member with the default header in one
@@ -262,6 +271,36 @@ pub fn compress(input: &[u8], level: Level) -> Vec<u8> {
     let mut encoder = Encoder::new(level);
     encoder.write(input, &mut output);
     encoder.finish(&mut output);
+    output
+}
+
+/// Compresses `input` into a gzip member with the default header in one
+/// call on up to `threads` threads, one of which is the calling one.
+///
+/// The result is the same as that of [`compress`]. See
+/// [`deflate_parallel`](crate::deflate::deflate_parallel) for how many
+/// threads an input can use.
+///
+/// ```
+/// use std::num::NonZeroUsize;
+/// use titanium_press::deflate::Level;
+/// use titanium_press::gzip::{compress, compress_parallel};
+///
+/// let input = b"hello, hello ".repeat(200_000);
+/// let threads = NonZeroUsize::new(3).unwrap();
+/// let output = compress_parallel(&input, Level::DEFAULT, threads);
+/// assert!(output == compress(&input, Level::DEFAULT));
+/// ```
+#[cfg(feature = "std")]
+#[must_use]
+pub fn compress_parallel(input: &[u8], level: Level, threads: NonZeroUsize) -> Vec<u8> {
+    if !parallel::splits(input.len(), level, threads) {
+        return compress(input, level);
+    }
+    let header = EncoderBuilder::new().header(level);
+    let (mut output, crc) = parallel::compress(&header, input, level, threads, 8);
+    write_trailer(crc, input.len() as u32, &mut output);
+    output.shrink_to_fit();
     output
 }
 

@@ -6,6 +6,10 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: `deflate::deflate_parallel`, `zlib::compress_parallel`
+  and `gzip::compress_parallel` compress one input on several threads. The
+  output is that of the serial functions, byte for byte. They need the
+  `std` feature.
 - `titanium-press`: `checksum::Crc32::append` and `Adler32::append` join
   the checksums of parts of a stream that were computed apart.
 - `titanium-press`: DEFLATE levels 1 to 9 start over after every 1 MiB of

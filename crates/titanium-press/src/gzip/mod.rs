@@ -34,6 +34,8 @@ mod header;
 use alloc::vec::Vec;
 
 pub use decode::{Decoder, GzipOptions, decompress, decompress_with};
+#[cfg(feature = "std")]
+pub use encode::compress_parallel;
 pub use encode::{Encoder, EncoderBuilder, HeaderFieldError, compress};
 
 /// The fields of a gzip member header.
