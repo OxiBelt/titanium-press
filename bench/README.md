@@ -104,3 +104,28 @@ system load before launch. `init_bytes` counts heap requests at
 separate complete encode including the output, counting reallocations
 as growth. These are neither resident sizes nor external C allocations.
 See the [DEFLATE experiment notes](research/deflate.md).
+
+## Several threads
+
+`--threads` measures `gzip::compress_parallel` and
+`gzip::decompress_parallel` by the number of threads:
+
+```sh
+cargo run --release --manifest-path bench/Cargo.toml -- \
+  --threads 1,2,4,8,16 --levels 1,6 --rounds 5 /tmp/corpora/silesia \
+  > threads.csv
+```
+
+Each path is one input. The files of a directory are joined. A path that
+ends in `.gz` is a stream to decode, for instance one of pigz. Every
+output is compared with that of the serial functions first.
+
+`call_ms` is the median time of one call, `call_best_ms` the least. The
+time ends when the output is there: that to free it is not included.
+`apart_ms` is the same work on as many threads without a joint: they
+compress the 1 MiB segments of the input, or decode a stream for each,
+and keep what they get. It shows how far the machine itself scales, for
+instance with two threads per core. The difference of the two is what one
+stream costs: for `compress` to join the output, for `decompress` also to
+decode without the window and to fill it in later. Both include the start
+of the threads.
