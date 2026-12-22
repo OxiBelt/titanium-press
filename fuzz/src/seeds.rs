@@ -5,10 +5,11 @@
 //! `cargo fuzz`. `scripts/fuzz/plan.py check` keeps [`TARGETS`] in step
 //! with `targets.toml` and the `[[bin]]` targets of `Cargo.toml`.
 
-use titanium_press::deflate::{self, Level};
+use titanium_press::deflate::{self, Deflater, Level};
 use titanium_press::{gzip, zlib};
 
 use crate::input::{put_field, put_short_field};
+use crate::stream::Encoder;
 
 /// A target name, its harness and its seeds.
 pub type Target = (&'static str, fn(&[u8]), fn() -> Vec<Vec<u8>>);
@@ -31,6 +32,11 @@ pub const TARGETS: &[Target] = &[
     ),
     ("inflate_accel", crate::inflate_accel, inflate_accel),
     ("deflate_accel", crate::deflate_accel, deflate_accel),
+    (
+        "inflate_parallel",
+        crate::inflate_parallel,
+        inflate_parallel,
+    ),
     ("io_adapters", crate::io_adapters, io_adapters),
 ];
 
@@ -317,6 +323,120 @@ fn inflate_accel() -> Vec<Vec<u8>> {
         }
     }
     seeds
+}
+
+fn inflate_parallel() -> Vec<Vec<u8>> {
+    let sizes: [&[u16]; 4] = [&[999], &[1, 300, 5000], &[20_000], &[]];
+    let mut seeds = Vec::new();
+    for (i, data) in [sample(9000), digits(3000), sample(1), sample(30_000)]
+        .into_iter()
+        .enumerate()
+    {
+        for container in 0..3u8 {
+            // Data the harness compresses (mode 1), corrupts (2), truncates
+            // (4), doubles (8) or compresses twice (16), and a stream with
+            // flushes (0).
+            for mode in [1u8, 3, 5, 9, 17, 0] {
+                let k = i + usize::from(container);
+                let mut seed = vec![container, k as u8];
+                match k % 4 {
+                    0 => seed.extend_from_slice(&[1, 0x00, 0xc0, 0x00]),
+                    1 => seed.push(191 + container),
+                    _ => seed.push(0),
+                }
+                seed.extend_from_slice(&[mode, 1 + 2 * k as u8, 15 * u8::from(i < 3), 11]);
+                put_sizes(&mut seed, sizes[(i + usize::from(mode)) % 4]);
+                // Three corruptions, then the truncation length.
+                seed.extend_from_slice(&[0, 5, 40, 0x10, 0, 90, 0x00, 0x81, 1, 2, 3, 4]);
+                seed.extend_from_slice(&[0, 0x40, 0x00]);
+                if mode == 0 {
+                    let level = Level::DEFAULT;
+                    let mut encoder = match container {
+                        0 => Encoder::Raw(Deflater::new(level)),
+                        1 => Encoder::Zlib(zlib::Encoder::new(level)),
+                        _ => Encoder::Gzip(gzip::Encoder::new(level)),
+                    };
+                    for piece in data.chunks(700) {
+                        encoder.write(piece, &mut seed);
+                        encoder.flush(&mut seed);
+                    }
+                    encoder.finish(&mut seed);
+                } else {
+                    seed.extend_from_slice(&data);
+                }
+                seeds.push(seed);
+            }
+        }
+    }
+    let stream = almost_a_marker();
+    for threads in 0..3 {
+        let mut seed = vec![0, threads];
+        seed.resize(seed.len() + 21, 0);
+        seed.extend_from_slice(&stream);
+        seeds.push(seed);
+    }
+    seeds
+}
+
+/// A stream with a place that looks like the end of a marker. The decoder
+/// gets there after a block, but the last bit before it already starts the
+/// next block, the last one. A decoder that starts there instead reads the
+/// rest as a block that others follow.
+fn almost_a_marker() -> Vec<u8> {
+    let stored = |out: &mut Vec<u8>, data: &[u8]| {
+        let len = data.len() as u16;
+        out.push(0);
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(data);
+    };
+    // More than a window, with markers.
+    let mut out = Vec::new();
+    for data in digits(36_000).chunks(700) {
+        stored(&mut out, data);
+        stored(&mut out, &[]);
+    }
+    let mut bits = Vec::new();
+    let mut put = |value: u32, n: u32| {
+        bits.extend((0..n).map(|i| (value >> i) as u8 & 1));
+        bits.len()
+    };
+    // A dynamic block with codes for 257 literals and one distance.
+    put(0b100, 3);
+    put(0, 10);
+    put(15, 4);
+    // The lengths up to 12 have codes of 4 bits, the others of 5 bits.
+    let order = [
+        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+    ];
+    for len in order {
+        put(4 + u32::from(len > 12), 3);
+    }
+    // The 15 letters from `a` on: a zero bit after more and more ones. The
+    // end of the block is 15 ones.
+    for symbol in 0..258 {
+        let len: u32 = match symbol {
+            97..112 => symbol - 96,
+            256 => 15,
+            257 => 1,
+            _ => 0,
+        };
+        let (code, n) = if len > 12 { (len + 13, 5) } else { (len, 4) };
+        put(code.reverse_bits() >> (32 - n), n);
+    }
+    // So much that a thread looks for a marker from within the block on.
+    for _ in 0..2500 {
+        put(0x0fff, 13);
+    }
+    // The four bytes: two of zeros, the end of the block and one more bit.
+    while put(0, 1) % 8 != 0 {}
+    put(0, 16);
+    put(0x7fff, 15);
+    put(1, 1);
+    let bytes = bits.chunks(8);
+    out.extend(bytes.map(|bits| bits.iter().rev().fold(0, |byte, bit| byte << 1 | bit)));
+    stored(&mut out, &digits(9000));
+    out
 }
 
 fn deflate_accel() -> Vec<Vec<u8>> {

@@ -53,7 +53,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(targets(["crates/titanium-press/src/format.rs"]), {"format_detect"})
         self.assertEqual(
             targets(["crates/titanium-press/src/deflate/inflate.rs"]),
-            {"inflate", "zlib_decode", "gzip_decode", "deflate_roundtrip"},
+            {"inflate", "zlib_decode", "gzip_decode", "deflate_roundtrip", "inflate_parallel"},
         )
         self.assertEqual(
             targets(["crates/titanium-press/src/gzip/header.rs"]),

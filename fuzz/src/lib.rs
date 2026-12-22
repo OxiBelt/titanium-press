@@ -25,6 +25,7 @@ mod format_detect;
 mod gzip_decode;
 mod inflate;
 mod inflate_accel;
+mod inflate_parallel;
 mod io_adapters;
 mod policies;
 mod stream;
@@ -37,6 +38,7 @@ pub use format_detect::format_detect;
 pub use gzip_decode::gzip_decode;
 pub use inflate::inflate;
 pub use inflate_accel::inflate_accel;
+pub use inflate_parallel::inflate_parallel;
 pub use io_adapters::io_adapters;
 pub use zlib_decode::zlib_decode;
 
