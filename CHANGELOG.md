@@ -6,6 +6,9 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: the `tokio` feature, off by default, implements tokio's
+  `AsyncRead` for `io::DecodeReader` and `AsyncWrite` for
+  `io::EncodeWriter`. Without it the crate still has no dependencies.
 - `titanium-press`: `std::io` adapters for every format:
   `io::DecodeReader` reads the data of a compressed `BufRead` source and
   leaves what follows the stream in it, and `io::EncodeWriter` compresses

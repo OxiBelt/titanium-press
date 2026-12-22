@@ -156,7 +156,7 @@ jobs:
   # aarch64 targets whose ABI has no vector registers, which must leave the
   # kernels out.
   no-std:
-    name: no_std
+    name: no_std and single features
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
@@ -181,6 +181,15 @@ jobs:
           for target in ${NO_STD_TARGETS}; do
             cargo clippy -p titanium-press --no-default-features --locked \
               --target "${target}" -- -D warnings
+          done
+
+      # `--all-features` and the dev-dependencies of the tests hide a
+      # feature that lacks another one or a feature of a dependency.
+      - name: Clippy with each feature alone
+        run: |
+          for feature in std tokio; do
+            cargo clippy -p titanium-press --no-default-features \
+              --features "${feature}" --locked -- -D warnings
           done
 
       - name: Test without the std feature

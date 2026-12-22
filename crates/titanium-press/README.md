@@ -9,7 +9,8 @@ decodes raw DEFLATE (`deflate::inflate` and the streaming
 `deflate::Inflater`) and its zlib and gzip containers (`zlib::decompress`,
 `gzip::decompress` and their streaming `Decoder`s). It encodes them at
 levels 0 to 9 (`deflate::deflate`, `zlib::compress`, `gzip::compress` and
-the streaming `Deflater` and `Encoder`s). It has no dependencies. See the
+the streaming `Deflater` and `Encoder`s). It has no dependencies
+unless the `tokio` feature is on. See the
 [project README](https://github.com/OxiBelt/titanium-press#readme).
 
 ## Decoding untrusted input
@@ -70,6 +71,15 @@ The source of a `DecodeReader` is a `BufRead`: wrap a file or a socket in a
 `BufReader`. An `EncodeWriter` must be finished; dropping it leaves a
 truncated stream.
 
+With the `tokio` feature the same types implement tokio's `AsyncRead` (over
+an `AsyncBufRead`, such as tokio's `BufReader`) and `AsyncWrite`; there,
+`shutdown` ends the stream:
+
+```toml
+[dependencies]
+titanium-press = { version = "...", features = ["tokio"] }
+```
+
 ## Features
 
 - `std` (default): adds the `std::io` adapters and detects the processor's
@@ -77,6 +87,9 @@ truncated stream.
   Without it (`default-features = false`) the crate is `no_std` and needs
   only `alloc`; every format works the same, with the instructions that
   the build target has.
+- `tokio` (off by default): implements tokio's I/O traits for the adapters.
+  It uses only the traits of the `tokio` crate and enables none of its
+  features; the application chooses its runtime. Implies `std`.
 
 ## Requirements
 

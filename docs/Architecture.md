@@ -82,10 +82,17 @@ source or sink. The decisions about the stream are in `Decoding` and
   sink takes, an error loses nothing and the call can be repeated. A flush
   without new input emits nothing, so a flush that was interrupted can
   start over.
-- The end of a stream is written only by `finish` or `try_finish`, not on
-  drop: a program that gives up half-way leaves a truncated stream, which
-  decoders detect, not a valid stream with part of the data.
+- The end of a stream is written only by `finish`, `try_finish` or tokio's
+  `shutdown`, not on drop: a program that gives up half-way leaves a
+  truncated stream, which decoders detect, not a valid stream with part of
+  the data.
 - Decoding errors become `io::Error` with the `DecodeError` inside.
+- The `tokio` feature, off by default, implements tokio's `AsyncRead` and
+  `AsyncWrite` for the same types, over the same `Decoding` and `Encoding`.
+  It needs only tokio's traits, so it enables no feature of tokio. The
+  source or sink has to be `Unpin`: that avoids pin projection, which
+  needs `unsafe` code or a macro dependency. The adapters start no task
+  and do not depend on a tokio runtime.
 
 The end-to-end peer streams through these adapters, and the `io_adapters`
 fuzz target compares them with the one-shot functions over sources and

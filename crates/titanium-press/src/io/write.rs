@@ -19,7 +19,8 @@ const SEND: usize = 8 * 1024;
 ///
 /// The end of the stream must be written explicitly, with
 /// [`finish`](EncodeWriter::finish) or
-/// [`try_finish`](EncodeWriter::try_finish). Dropping the writer does not
+/// [`try_finish`](EncodeWriter::try_finish), or in asynchronous code with
+/// tokio's `shutdown`. Dropping the writer does not
 /// do it: a program that gives up half-way because of an error then leaves
 /// a truncated stream, which decoders detect, instead of a valid stream
 /// with part of the data.
@@ -32,8 +33,8 @@ const SEND: usize = 8 * 1024;
 /// Output is buffered, and written on in pieces of about 8 KiB or more, so
 /// the underlying writer needs no buffer of its own.
 pub struct EncodeWriter<W, E> {
-    inner: W,
-    state: Encoding<E>,
+    pub(super) inner: W,
+    pub(super) state: Encoding<E>,
 }
 
 impl<W: fmt::Debug, E: fmt::Debug> fmt::Debug for EncodeWriter<W, E> {
@@ -136,7 +137,7 @@ impl<W: Write, E: Encode> Write for EncodeWriter<W, E> {
 
 /// The encoder of an [`EncodeWriter`] and its output that has not been
 /// written on.
-struct Encoding<E> {
+pub(super) struct Encoding<E> {
     /// `None` once the stream has ended.
     encoder: Option<E>,
     /// Compressed output, of which the first `sent` bytes have been
@@ -149,17 +150,17 @@ struct Encoding<E> {
 
 impl<E> Encoding<E> {
     /// The output to write on.
-    fn pending(&self) -> &[u8] {
+    pub(super) fn pending(&self) -> &[u8] {
         &self.output[self.sent..]
     }
 
     /// Whether the output must be written on before more input is taken.
-    fn must_send(&self) -> bool {
+    pub(super) fn must_send(&self) -> bool {
         self.pending().len() >= SEND
     }
 
     /// Drops the first `n` bytes of the output, which were written on.
-    fn sent(&mut self, n: usize) -> io::Result<()> {
+    pub(super) fn sent(&mut self, n: usize) -> io::Result<()> {
         if n == 0 {
             return Err(ErrorKind::WriteZero.into());
         }
@@ -174,7 +175,7 @@ impl<E> Encoding<E> {
 
 impl<E: Encode> Encoding<E> {
     /// Compresses the start of `input`; returns the length taken.
-    fn write(&mut self, input: &[u8]) -> io::Result<usize> {
+    pub(super) fn write(&mut self, input: &[u8]) -> io::Result<usize> {
         let Some(encoder) = &mut self.encoder else {
             return Err(io::Error::new(
                 ErrorKind::BrokenPipe,
@@ -195,7 +196,7 @@ impl<E: Encode> Encoding<E> {
 
     /// Makes all input so far decodable. Doing it again without new input
     /// changes nothing, so an interrupted flush can start over.
-    fn flush(&mut self) {
+    pub(super) fn flush(&mut self) {
         if let Some(encoder) = &mut self.encoder
             && self.unflushed
         {
@@ -205,7 +206,7 @@ impl<E: Encode> Encoding<E> {
     }
 
     /// Ends the stream, once.
-    fn finish(&mut self) {
+    pub(super) fn finish(&mut self) {
         if let Some(encoder) = self.encoder.take() {
             encoder.finish(&mut self.output);
         }

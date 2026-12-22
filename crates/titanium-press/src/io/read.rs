@@ -27,8 +27,8 @@ use crate::stream::Decode;
 /// [`max_output`](crate::deflate::InflateOptions::max_output): set one, or
 /// use `take`, for an untrusted source.
 pub struct DecodeReader<R, D> {
-    inner: R,
-    state: Decoding<D>,
+    pub(super) inner: R,
+    pub(super) state: Decoding<D>,
 }
 
 impl<R: fmt::Debug, D: fmt::Debug> fmt::Debug for DecodeReader<R, D> {
@@ -74,7 +74,7 @@ impl<R, D: Decode> DecodeReader<R, D> {
 }
 
 /// The decoder of a [`DecodeReader`] and what a read has to do next.
-struct Decoding<D> {
+pub(super) struct Decoding<D> {
     decoder: D,
     /// The last output buffer was filled after the decoder had consumed
     /// all the input it was given: it holds more output, which must not
@@ -83,7 +83,7 @@ struct Decoding<D> {
 }
 
 /// What a read does next.
-enum Next {
+pub(super) enum Next {
     /// Call [`Decoding::decode`] with the source's buffer.
     Fill,
     /// Call [`Decoding::decode`] without input.
@@ -93,7 +93,7 @@ enum Next {
 }
 
 impl<D: Decode> Decoding<D> {
-    fn next(&self) -> Next {
+    pub(super) fn next(&self) -> Next {
         if self.holds_output {
             Next::Drain
         } else if self.decoder.accepts_input() {
@@ -107,7 +107,7 @@ impl<D: Decode> Decoding<D> {
     /// source's buffer, which is empty at the end of the source, or
     /// `None` to drain the decoder. Returns the input bytes consumed and
     /// the result of the read, or `None` if it has to go on.
-    fn decode(
+    pub(super) fn decode(
         &mut self,
         input: Option<&[u8]>,
         output: &mut [u8],

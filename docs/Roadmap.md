@@ -40,7 +40,7 @@ the peer.
 - `std::io` adapters on top of it (`titanium_press::io`), with the
   `io_adapters` fuzz target. Landed.
 - The same adapters for tokio's I/O traits, behind a `tokio` feature that
-  is off by default.
+  is off by default. Landed.
 
 ## Later milestones
 
