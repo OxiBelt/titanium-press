@@ -2,8 +2,9 @@
 //! source, [`EncodeWriter`] compresses what is written to it. Both work
 //! with every format of [`crate::stream`].
 //!
-//! They implement the `std::io` traits. This module needs the `std`
-//! feature, which is on by default.
+//! They implement the `std::io` traits and, with the `tokio` feature,
+//! [those of tokio](#tokio). This module needs the `std` feature, which is
+//! on by default.
 //!
 //! ```
 //! use std::io::{Read, Write};
@@ -54,8 +55,50 @@
 //! lose nothing: after [`WouldBlock`](io::ErrorKind::WouldBlock) or
 //! [`Interrupted`](io::ErrorKind::Interrupted), the same call can be made
 //! again.
+//!
+//! # tokio
+//!
+//! With the `tokio` feature, which is off by default, the same types also
+//! work in asynchronous code: [`DecodeReader`] implements tokio's
+//! `AsyncRead` over an `AsyncBufRead` source, and [`EncodeWriter`] its
+//! `AsyncWrite` over an `AsyncWrite` sink, both of which have to be
+//! `Unpin`. `shutdown` ends the stream and shuts the sink down;
+//! [`finish`](EncodeWriter::finish) is for `std::io` sinks only.
+//!
+#![cfg_attr(feature = "tokio", doc = "```")]
+#![cfg_attr(not(feature = "tokio"), doc = "```ignore")]
+//! use titanium_press::deflate::Level;
+//! use titanium_press::gzip;
+//! use titanium_press::io::{DecodeReader, EncodeWriter};
+//! use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+//!
+//! # tokio::runtime::Builder::new_current_thread().build()?.block_on(async {
+//! // A pipe in memory, in place of a socket.
+//! let (client, server) = tokio::io::duplex(1024);
+//!
+//! let mut writer = EncodeWriter::new(client, gzip::Encoder::new(Level::DEFAULT));
+//! writer.write_all(b"hello, world").await?;
+//! writer.shutdown().await?;
+//!
+//! let mut reader = DecodeReader::new(BufReader::new(server), gzip::Decoder::new());
+//! let mut data = String::new();
+//! reader.read_to_string(&mut data).await?;
+//! assert_eq!(data, "hello, world");
+//! # Ok::<(), std::io::Error>(())
+//! # })?;
+//! # Ok::<(), std::io::Error>(())
+//! ```
+//!
+//! Decoding and encoding run inside the calls and do not yield within one.
+//! A write takes at most 32 KiB, and a read fills at most one buffer.
+//! `read`, `write`, `flush` and `shutdown` are cancel safe: dropping one of
+//! them while it is pending loses nothing. `tokio::io::copy` flushes its
+//! writer whenever its reader has nothing ready, which costs compression
+//! when the data arrives in small pieces.
 
 mod read;
+#[cfg(feature = "tokio")]
+mod tokio;
 mod write;
 
 use std::io;

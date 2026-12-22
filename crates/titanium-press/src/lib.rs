@@ -14,7 +14,8 @@
 //! adds the `io` module and the run-time detection of processor
 //! instructions ([`accel`]). Without it (`default-features = false`) every
 //! format works the same and uses the instructions that the build target
-//! has.
+//! has. The `tokio` feature, off by default, adds tokio's I/O traits to the
+//! adapters of the `io` module.
 
 // `unsafe_code` is denied by the workspace lints. Only the architecture
 // backend modules (`x86_64.rs` and `aarch64.rs` files) allow it; see
