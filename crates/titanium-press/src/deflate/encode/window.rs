@@ -15,7 +15,9 @@
 //! After every [`SEGMENT_LEN`] bytes of input the stream flushes and starts
 //! over, with the last 32 KiB as its dictionary. A segment depends on
 //! nothing else before it, so streams that each compress some of the
-//! segments write what a single stream writes.
+//! segments write what a single stream writes. Stream offsets count from
+//! the start of the dictionary of the segment, so none is larger than the
+//! sum of [`SEGMENT_LEN`] and 32 KiB.
 
 use alloc::vec::Vec;
 
@@ -38,11 +40,7 @@ pub(super) const BLOCK_BYTES: usize = 48 << 10;
 /// the 32 KiB before it into the tables again. Longer ones would leave
 /// fewer to compress at the same time.
 pub(super) const SEGMENT_LEN: usize = 1 << 20;
-/// Stream offsets are reduced by this, a multiple of the ring size, once
-/// they are a ring size above it, so that none wraps around.
-const OFFSET_LIMIT: usize = 1 << 30;
 
-const _: () = assert!(OFFSET_LIMIT.is_multiple_of(RING_SIZE));
 // A whole window comes before every segment but the first.
 const _: () = assert!(SEGMENT_LEN >= WSIZE);
 
@@ -202,16 +200,6 @@ impl<P: Parser> Stream<P> {
             self.segment_left -= take;
             input = later;
             self.parse(w, out, false);
-            let window = &mut self.window;
-            // Every offset stays above the ring size: the window before
-            // the parse position does not start below 0, as it does at
-            // the start of the stream.
-            if window.block_start >= OFFSET_LIMIT + RING_SIZE {
-                window.end -= OFFSET_LIMIT;
-                window.pos -= OFFSET_LIMIT;
-                window.block_start -= OFFSET_LIMIT;
-                window.run_start -= OFFSET_LIMIT;
-            }
         }
     }
 
@@ -297,13 +285,6 @@ mod tests {
             match config {
                 Some(config) if level >= 2 => Self::Chain(Stream::new(Chain::new(config))),
                 _ => Self::Fast(Stream::new(Fast::new())),
-            }
-        }
-
-        fn window(&mut self) -> &mut Window {
-            match self {
-                Self::Fast(stream) => &mut stream.window,
-                Self::Chain(stream) => &mut stream.window,
             }
         }
 
@@ -469,42 +450,6 @@ mod tests {
                 if level >= 2 {
                     assert_eq!(found, distance <= WSIZE, "{level} {distance}");
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn stream_offsets_wrap_without_a_trace() {
-        // A stream that starts just below the offset limit reduces its
-        // offsets soon, and compresses like one that starts at 0.
-        let input = sample(500_000, 9);
-        for level in [1, 2, 6, 9] {
-            let mut input = input.clone();
-            if level == 9 {
-                // Change keys on either side of a rebase during a deep
-                // search. Fill the real history before the first change.
-                for chunk in input.chunks_mut(RING_SIZE).skip(1).step_by(2) {
-                    for byte in chunk {
-                        *byte &= 3;
-                    }
-                }
-            }
-            let expected = Any::new(level).compress(&input, 50_000);
-            for back in [1, 2, 3] {
-                let mut stream = Any::new(level);
-                let start = OFFSET_LIMIT - back * RING_SIZE;
-                let window = stream.window();
-                window.end = start;
-                window.pos = start;
-                window.block_start = start;
-                window.run_start = start;
-                let mut probe = stream.clone();
-                let out = stream.compress(&input, 50_000);
-                assert!(out == expected, "{level} {back}");
-                // The offsets did come down.
-                let (mut w, mut sink) = (BitWriter::new(), Vec::new());
-                probe.write(&input, &mut w, &mut sink);
-                assert!(probe.window().end < OFFSET_LIMIT, "{level} {back}");
             }
         }
     }

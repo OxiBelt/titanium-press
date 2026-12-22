@@ -287,12 +287,12 @@ pub(super) struct Chains<const N: usize> {
     /// a code of literals alone; 0 if the block is too short to tell,
     /// under 4096 bytes.
     literal_bits: u32,
-    /// Next probe relative to the block, independent of ring rebasing.
+    /// The next probe, relative to the start of the block.
     next_sample: usize,
     /// Key width until the next probe, including a possible short tail.
     long: bool,
     /// The parse position of the last sweep of the chain heads, in the
-    /// ring, which the rebasing of stream offsets does not change.
+    /// ring.
     swept: u16,
 }
 
