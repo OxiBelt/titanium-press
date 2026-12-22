@@ -21,6 +21,7 @@ mod checksums;
 mod codecs;
 mod encode;
 mod experiments;
+mod threads;
 mod timing;
 
 use std::path::{Path, PathBuf};
@@ -82,8 +83,10 @@ fn usage() -> ! {
 }
 
 fn main() {
-    if env::args().nth(1).as_deref() == Some("--encode") {
-        return encode::run();
+    match env::args().nth(1).as_deref() {
+        Some("--encode") => return encode::run(),
+        Some("--threads") => return threads::run(),
+        _ => {}
     }
     let mut corpus: Vec<PathBuf> = Vec::new();
     let mut out = PathBuf::from("results.csv");
