@@ -41,15 +41,15 @@ Brotli have no magic bytes and are never detected.
   build on them.
 - Sans-I/O cores that need only `core` and `alloc`; what needs `std` is
   behind the `std` feature, on by default ([`no_std`](#no_std)).
-  `std::io` adapters go on top.
+  [`std::io` adapters](#io-adapters) go on top.
 - Interoperability is checked against the reference implementation of
   each format in the end-to-end matrix, both ways.
 
 ## no_std
 
 `titanium-press` is `no_std` with `alloc`: every format works without the
-`std` feature, which is on by default. The feature adds only the run-time
-detection of processor instructions
+`std` feature, which is on by default. The feature adds only the [I/O
+adapters](#io-adapters) and the run-time detection of processor instructions
 ([Hardware acceleration](#hardware-acceleration)). The non-test build is
 `no_std` whatever the features, so code that needs `std` names it and is
 behind the feature. CI builds the crate for targets without `std` and runs
@@ -63,6 +63,33 @@ names, so that code on top of the codecs, such as the I/O adapters, is
 written once. They are sealed: adapters rely on their contracts (input
 and output counts within the slices, progress on every call), and they can
 still change with the formats to come.
+
+## I/O adapters
+
+`titanium_press::io` (feature `std`) puts any `Decode` or `Encode` on an I/O
+source or sink. The decisions about the stream are in `Decoding` and
+`Encoding`, which do no I/O; the trait implementations only move bytes.
+
+- `DecodeReader` reads from a `BufRead` and consumes exactly the stream, so
+  what follows it stays in the source. It never asks the source for more
+  while the decoder can give output without it: a peer that waits for an
+  answer to a flushed message is not waited for. Once the stream has ended
+  it does not touch the source again, except that a multi-member gzip
+  decoder has to look for the next member.
+- `EncodeWriter` buffers the output. Once there are 8 KiB, it writes them
+  on before it takes more input, at most 32 KiB per call, and it drops
+  what has been written, so the buffer stays bounded however little the
+  sink takes, an error loses nothing and the call can be repeated. A flush
+  without new input emits nothing, so a flush that was interrupted can
+  start over.
+- The end of a stream is written only by `finish` or `try_finish`, not on
+  drop: a program that gives up half-way leaves a truncated stream, which
+  decoders detect, not a valid stream with part of the data.
+- Decoding errors become `io::Error` with the `DecodeError` inside.
+
+The end-to-end peer streams through these adapters, and the `io_adapters`
+fuzz target compares them with the one-shot functions over sources and
+sinks that split and fail.
 
 ## DEFLATE decoder
 

@@ -26,6 +26,7 @@ pub const TARGETS: &[Target] = &[
     ),
     ("inflate_accel", crate::inflate_accel, inflate_accel),
     ("deflate_accel", crate::deflate_accel, deflate_accel),
+    ("io_adapters", crate::io_adapters, io_adapters),
 ];
 
 fn format_detect() -> Vec<Vec<u8>> {
@@ -298,6 +299,37 @@ fn deflate_accel() -> Vec<Vec<u8>> {
             }
             seed.extend_from_slice(&sample(500 + 1500 * (i % 5)));
             seeds.push(seed);
+        }
+    }
+    seeds
+}
+
+fn io_adapters() -> Vec<Vec<u8>> {
+    let mut seeds = Vec::new();
+    for (i, (level, data)) in payloads().into_iter().enumerate() {
+        for container in 0u8..3 {
+            for encode in [false, true] {
+                let mut seed = vec![container, u8::from(encode)];
+                seed.extend_from_slice(&options(i));
+                // The source or sink, then the reader or writer.
+                put_short_field(&mut seed, [[].as_slice(), &[1, 50, 0], &[255, 7]][i % 3]);
+                seed.push([0, 0b0101_0110, 0xff][i % 3]);
+                put_short_field(&mut seed, [[].as_slice(), &[3, 200], &[0]][i % 3]);
+                seed.push(0);
+                seed.push(level.get());
+                seed.push([0, 0b101][usize::from(container) % 2]);
+                match (encode, container) {
+                    (true, _) => seed.extend_from_slice(&data),
+                    (_, 0) => seed.extend_from_slice(&deflate::deflate(&data, level)),
+                    (_, 1) => seed.extend_from_slice(&zlib::compress(&data, level)),
+                    _ => seed.extend_from_slice(&gzip::compress(&data, level)),
+                }
+                if i == 1 {
+                    // Bytes after the stream.
+                    seed.extend_from_slice(b"rest");
+                }
+                seeds.push(seed);
+            }
         }
     }
     seeds

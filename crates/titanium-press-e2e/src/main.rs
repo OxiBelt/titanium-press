@@ -13,15 +13,17 @@
 //! - `decompress <format>`: decompresses standard input to standard output.
 //!
 //! The peer compresses and decompresses `gzip` and `zlib`, streaming
-//! through the crate's encoders and decoders with fixed-size buffers, at
-//! the default level. Decompression reads every member of a gzip stream
+//! through the crate's `std::io` adapters with fixed-size buffers, at the
+//! default level. Decompression reads every member of a gzip stream
 //! and fails on truncated input and on bytes after the stream. Every other
 //! operation is refused.
 
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::process::ExitCode;
 
-use titanium_press::deflate::{DecodeError, Level, Progress, Status};
+use titanium_press::deflate::{DecodeError, Level};
+use titanium_press::io::{DecodeReader, EncodeWriter};
+use titanium_press::stream::{Decode, Encode};
 use titanium_press::{Format, gzip, zlib};
 
 /// What the peer can do, in the harness's names.
@@ -35,7 +37,7 @@ const CAPABILITIES: &[&str] = &[
 const USAGE: &str = "usage: titanium-press-e2e <capabilities | version | \
                      compress <format> | decompress <format>>";
 
-/// The size of the input and output buffers.
+/// The size of the input buffer.
 const BUFFER: usize = 64 * 1024;
 
 fn main() -> ExitCode {
@@ -90,110 +92,42 @@ fn run(
     input: &mut dyn Read,
     output: &mut dyn Write,
 ) -> io::Result<()> {
+    let level = Level::DEFAULT;
     match (compress, format) {
-        (true, Format::Gzip) => encode(
-            Encoder::Gzip(gzip::Encoder::new(Level::DEFAULT)),
-            input,
-            output,
-        ),
-        (true, Format::Zlib) => encode(
-            Encoder::Zlib(zlib::Encoder::new(Level::DEFAULT)),
-            input,
-            output,
-        ),
-        (false, Format::Gzip) => {
-            let mut decoder = gzip::Decoder::new();
-            decode(|i, o| decoder.decompress(i, o), input, output)
-        }
-        (false, Format::Zlib) => {
-            let mut decoder = zlib::Decoder::new();
-            decode(|i, o| decoder.decompress(i, o), input, output)
-        }
+        (true, Format::Gzip) => encode(gzip::Encoder::new(level), input, output),
+        (true, Format::Zlib) => encode(zlib::Encoder::new(level), input, output),
+        (false, Format::Gzip) => decode(gzip::Decoder::new(), input, output),
+        (false, Format::Zlib) => decode(zlib::Decoder::new(), input, output),
         // Every capability above needs its operation here.
         _ => Err(io::Error::other("no implementation in titanium-press-e2e")),
     }?;
     output.flush()
 }
 
-enum Encoder {
-    Gzip(gzip::Encoder),
-    Zlib(zlib::Encoder),
+fn encode(encoder: impl Encode, input: &mut dyn Read, output: &mut dyn Write) -> io::Result<()> {
+    let mut input = BufReader::with_capacity(BUFFER, input);
+    let mut writer = EncodeWriter::new(output, encoder);
+    io::copy(&mut input, &mut writer)?;
+    writer.finish()?;
+    Ok(())
 }
 
-/// Reads up to `buffer.len()` bytes, retrying interrupted reads; 0 at the
-/// end of the input.
-fn read(input: &mut dyn Read, buffer: &mut [u8]) -> io::Result<usize> {
-    loop {
-        match input.read(buffer) {
-            Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            result => return result,
-        }
+fn decode(decoder: impl Decode, input: &mut dyn Read, output: &mut dyn Write) -> io::Result<()> {
+    let input = BufReader::with_capacity(BUFFER, input);
+    let mut reader = DecodeReader::new(input, decoder);
+    io::copy(&mut reader, output)?;
+    // A gzip decoder reads every member and reports bytes that do not
+    // start one; a zlib decoder leaves what follows its trailer.
+    if !reader.into_inner().fill_buf()?.is_empty() {
+        return Err(DecodeError::TrailingData.into());
     }
-}
-
-fn encode(mut encoder: Encoder, input: &mut dyn Read, output: &mut dyn Write) -> io::Result<()> {
-    let mut buffer = vec![0u8; BUFFER];
-    let mut out = Vec::with_capacity(BUFFER);
-    loop {
-        let n = read(input, &mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        match &mut encoder {
-            Encoder::Gzip(e) => e.write(&buffer[..n], &mut out),
-            Encoder::Zlib(e) => e.write(&buffer[..n], &mut out),
-        }
-        output.write_all(&out)?;
-        out.clear();
-    }
-    match encoder {
-        Encoder::Gzip(e) => e.finish(&mut out),
-        Encoder::Zlib(e) => e.finish(&mut out),
-    }
-    output.write_all(&out)
-}
-
-fn decode(
-    mut decompress: impl FnMut(&[u8], &mut [u8]) -> Result<Progress, DecodeError>,
-    input: &mut dyn Read,
-    output: &mut dyn Write,
-) -> io::Result<()> {
-    let invalid = |error: DecodeError| io::Error::new(ErrorKind::InvalidData, error);
-    let mut buffer = vec![0u8; BUFFER];
-    let mut out = vec![0u8; BUFFER];
-    let mut done = false;
-    loop {
-        let n = read(input, &mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        let mut chunk = &buffer[..n];
-        loop {
-            let p = decompress(chunk, &mut out).map_err(invalid)?;
-            output.write_all(&out[..p.produced])?;
-            chunk = &chunk[p.consumed..];
-            done = p.status == Status::Done;
-            match p.status {
-                Status::NeedsOutput => {}
-                // A gzip decoder reads every member and reports bytes that
-                // do not start one; a zlib decoder consumes nothing after
-                // its trailer.
-                Status::Done if !chunk.is_empty() => {
-                    return Err(invalid(DecodeError::TrailingData));
-                }
-                _ => break,
-            }
-        }
-    }
-    if done {
-        Ok(())
-    } else {
-        Err(invalid(DecodeError::Truncated))
-    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
+
     use super::*;
 
     fn apply(compress: bool, format: Format, input: &[u8]) -> io::Result<Vec<u8>> {
@@ -245,7 +179,7 @@ mod tests {
             let stream = apply(true, format, &data).unwrap();
             for bad in [&b""[..], &stream[..stream.len() - 1]] {
                 let error = apply(false, format, bad).unwrap_err();
-                assert_eq!(error.kind(), ErrorKind::InvalidData);
+                assert_eq!(error.kind(), ErrorKind::UnexpectedEof);
                 assert!(error.to_string().contains("truncated"), "{error}");
             }
             let mut trailing = stream.clone();

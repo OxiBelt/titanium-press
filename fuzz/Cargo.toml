@@ -78,6 +78,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "io_adapters"
+path = "fuzz_targets/io_adapters.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "deflate_accel"
 path = "fuzz_targets/deflate_accel.rs"
 test = false

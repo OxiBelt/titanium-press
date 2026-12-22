@@ -24,6 +24,7 @@ mod format_detect;
 mod gzip_decode;
 mod inflate;
 mod inflate_accel;
+mod io_adapters;
 mod policies;
 mod stream;
 mod zlib_decode;
@@ -34,6 +35,7 @@ pub use format_detect::format_detect;
 pub use gzip_decode::gzip_decode;
 pub use inflate::inflate;
 pub use inflate_accel::inflate_accel;
+pub use io_adapters::io_adapters;
 pub use zlib_decode::zlib_decode;
 
 /// The pieces `data` is split into: the next byte of `sizes` gives the

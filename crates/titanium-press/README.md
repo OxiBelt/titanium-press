@@ -41,9 +41,39 @@ members together. The one-shot functions keep the whole output in memory.
 A streaming decoder writes into the caller's buffer, so its own memory
 stays bounded without a limit, but the total output does not.
 
+## Reading and writing streams
+
+The streaming decoders and encoders do no I/O themselves. `io::DecodeReader`
+and `io::EncodeWriter` put any of them on a `std::io` source or sink:
+
+```rust
+use std::io::{Read, Write};
+
+use titanium_press::deflate::Level;
+use titanium_press::gzip;
+use titanium_press::io::{DecodeReader, EncodeWriter};
+
+fn main() -> std::io::Result<()> {
+    let mut writer = EncodeWriter::new(Vec::new(), gzip::Encoder::new(Level::DEFAULT));
+    writer.write_all(b"hello, world")?;
+    let stream = writer.finish()?;
+
+    let mut reader = DecodeReader::new(&stream[..], gzip::Decoder::new());
+    let mut data = String::new();
+    reader.read_to_string(&mut data)?;
+    assert_eq!(data, "hello, world");
+    Ok(())
+}
+```
+
+The source of a `DecodeReader` is a `BufRead`: wrap a file or a socket in a
+`BufReader`. An `EncodeWriter` must be finished; dropping it leaves a
+truncated stream.
+
 ## Features
 
-- `std` (default): detects the processor's instructions at run time.
+- `std` (default): adds the `std::io` adapters and detects the processor's
+  instructions at run time.
   Without it (`default-features = false`) the crate is `no_std` and needs
   only `alloc`; every format works the same, with the instructions that
   the build target has.

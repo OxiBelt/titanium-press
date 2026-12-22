@@ -5,15 +5,16 @@
 //! streams by their leading magic bytes ([`Format::detect`]), and decodes
 //! and encodes raw DEFLATE ([`deflate`]) and its [`zlib`] and [`gzip`]
 //! containers. The [`stream`] traits cover the streaming decoders and
-//! encoders of every format. See the
+//! encoders of every format, and `io` has `std::io` adapters over them. See the
 //! [roadmap](https://github.com/OxiBelt/titanium-press/blob/main/docs/Roadmap.md).
 //!
 //! # `no_std`
 //!
 //! The crate needs `alloc`, not `std`. The `std` feature, on by default,
-//! adds the run-time detection of processor instructions ([`accel`]);
-//! without it (`default-features = false`) every format works the same
-//! and uses the instructions that the build target has.
+//! adds the `io` module and the run-time detection of processor
+//! instructions ([`accel`]). Without it (`default-features = false`) every
+//! format works the same and uses the instructions that the build target
+//! has.
 
 // `unsafe_code` is denied by the workspace lints. Only the architecture
 // backend modules (`x86_64.rs` and `aarch64.rs` files) allow it; see
@@ -30,6 +31,8 @@ pub mod checksum;
 pub mod deflate;
 mod format;
 pub mod gzip;
+#[cfg(feature = "std")]
+pub mod io;
 pub mod stream;
 pub mod zlib;
 
