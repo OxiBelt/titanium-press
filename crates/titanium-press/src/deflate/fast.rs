@@ -13,6 +13,11 @@
 //! Kernels for some processors ([`crate::accel`], family `Inflate`) run
 //! the same loop with their instructions and their own margins before
 //! it; they decode exactly like it.
+//!
+//! The loop and the kernels also decode into two planes at once
+//! ([`super::planes`]): what they write to the one, they write to the
+//! other, except that every literal is 0 there. One generic function makes
+//! both forms, so that the code for a single output stays as it is.
 
 use super::DecodeError;
 use super::huffman::{
@@ -40,11 +45,25 @@ mod x86_64;
 #[cfg(test)]
 mod tests;
 
+/// A decoding loop from an input into one output, with older history in a
+/// window. Returns whether it stopped at the end of the block.
+type Loop =
+    fn(&mut Core, &[u8], &mut usize, &mut [u8], &mut usize, &Window) -> Result<bool, DecodeError>;
+/// A decoding loop into two planes of the same length, which hold all of
+/// the history.
+#[cfg(feature = "std")]
+type PlanesLoop =
+    fn(&mut Core, &[u8], &mut usize, &mut [u8], &mut [u8], &mut usize) -> Result<bool, DecodeError>;
+
 /// A kernel of the decoding loop: decodes like [`Core::fast`] without
 /// `EXACT`, from the same state, while its own margins allow, and returns
 /// whether it stopped at the end of the block.
-pub(super) type Kernel =
-    fn(&mut Core, &[u8], &mut usize, &mut [u8], &mut usize, &Window) -> Result<bool, DecodeError>;
+#[derive(Clone, Copy)]
+pub(super) struct Kernel {
+    one: Loop,
+    #[cfg(feature = "std")]
+    two: PlanesLoop,
+}
 
 /// The kernels of the decoding loop, the best first.
 #[cfg(all(
@@ -105,14 +124,33 @@ impl Core {
         window: &Window,
     ) -> Result<bool, DecodeError> {
         if let Some(kernel) = kernel()
-            && kernel(self, input, ip, out, op, window)?
+            && (kernel.one)(self, input, ip, out, op, window)?
         {
             return Ok(true);
         }
-        Ok(
-            (out.len() - *op >= OUT_MARGIN && self.fast::<false>(input, ip, out, op, window)?)
-                || self.fast::<true>(input, ip, out, op, window)?,
-        )
+        Ok((out.len() - *op >= OUT_MARGIN
+            && self.fast::<false, false>(input, ip, out, &mut [], op, window)?)
+            || self.fast::<true, false>(input, ip, out, &mut [], op, window)?)
+    }
+
+    /// As [`Core::fast_any`], into the two planes `low` and `high` of the
+    /// same length, while [`OUT_MARGIN`] bytes of them remain. No match
+    /// may reach before their start.
+    #[cfg(feature = "std")]
+    pub(super) fn fast_planes(
+        &mut self,
+        input: &[u8],
+        ip: &mut usize,
+        low: &mut [u8],
+        high: &mut [u8],
+        op: &mut usize,
+    ) -> Result<bool, DecodeError> {
+        if let Some(kernel) = kernel()
+            && (kernel.two)(self, input, ip, low, high, op)?
+        {
+            return Ok(true);
+        }
+        self.fast::<false, true>(input, ip, low, high, op, &Window::EMPTY)
     }
 
     /// Decodes literals and matches while the margins allow. Returns
@@ -123,14 +161,20 @@ impl Core {
     /// full, leaving a match that does not fit in [`State::Copy`]. It
     /// decodes the end of a buffer too short for the fast loop, such as
     /// the last [`OUT_MARGIN`] bytes of every streaming call.
-    pub(super) fn fast<const EXACT: bool>(
+    ///
+    /// With `TWO`, `out` is the plane of the literals, and every match is
+    /// copied within `high`, too, which is as long, and where every
+    /// literal is 0. Otherwise `high` is not used.
+    pub(super) fn fast<const EXACT: bool, const TWO: bool>(
         &mut self,
         input: &[u8],
         ip: &mut usize,
         out: &mut [u8],
+        high: &mut [u8],
         op: &mut usize,
         window: &Window,
     ) -> Result<bool, DecodeError> {
+        const { assert!(!(EXACT && TWO), "nothing decodes two planes exactly") };
         let litlen = &self.tables.litlen;
         let dists = &self.tables.dist;
         let ceiling = self.ceiling;
@@ -161,6 +205,15 @@ impl Core {
                 count -= n;
             };
         }
+        macro_rules! literal {
+            ($entry:expr) => {
+                out[o] = value($entry) as u8;
+                if TWO {
+                    high[o] = 0;
+                }
+                o += 1;
+            };
+        }
 
         let result = loop {
             if input.len() - i < IN_MARGIN || out_len - o < margin {
@@ -170,21 +223,18 @@ impl Core {
             let mut entry = litlen[(bits & mask(LITLEN_BITS)) as usize];
             if entry & LITERAL != 0 {
                 consume!(total_bits(entry));
-                out[o] = value(entry) as u8;
-                o += 1;
+                literal!(entry);
                 if EXACT {
                     continue;
                 }
                 entry = litlen[(bits & mask(LITLEN_BITS)) as usize];
                 if entry & LITERAL != 0 {
                     consume!(total_bits(entry));
-                    out[o] = value(entry) as u8;
-                    o += 1;
+                    literal!(entry);
                     entry = litlen[(bits & mask(LITLEN_BITS)) as usize];
                     if entry & LITERAL != 0 {
                         consume!(total_bits(entry));
-                        out[o] = value(entry) as u8;
-                        o += 1;
+                        literal!(entry);
                         continue;
                     }
                 }
@@ -199,8 +249,7 @@ impl Core {
                     entry = litlen[start + (bits & mask(code_bits(entry))) as usize];
                     if entry & LITERAL != 0 {
                         consume!(total_bits(entry));
-                        out[o] = value(entry) as u8;
-                        o += 1;
+                        literal!(entry);
                         continue;
                     }
                 }
@@ -252,7 +301,11 @@ impl Core {
                     break Err(DecodeError::DistanceTooFarBack);
                 }
                 copy_chunked(out, o, dist, len);
+                if TWO {
+                    copy_chunked(high, o, dist, len);
+                }
             } else {
+                // Two planes have no window: no match gets past this.
                 if dist > ceiling || dist - o > history {
                     break Err(DecodeError::DistanceTooFarBack);
                 }

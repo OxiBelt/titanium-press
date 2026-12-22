@@ -29,6 +29,9 @@
 //!   bytes, and at most 48 bytes from its start. Longer matches cannot
 //!   come out of the tables; the kernel checks anyway and gives such a
 //!   match to the bounds-checked portable copy.
+//! - Two planes: a kernel that writes to a second output makes sure at its
+//!   start that this one is as long as `out`. It writes there at the same
+//!   positions and reads from the same ones, so the bounds hold for both.
 //! - A vector match copy reads `dist` bytes before what it writes, with
 //!   `1 <= dist <= o` checked first, so its loads stay inside `out` too.
 //!   Matches that reach into the window take the portable,
@@ -66,12 +69,20 @@ pub(super) const CANDIDATES: [Candidate<Kernel>; 2] = [
     (
         Backend::new("x86-64 bmi2 ssse3", &[Kind::Dedicated, Kind::Simd]),
         has_ssse3,
-        ssse3,
+        Kernel {
+            one: ssse3,
+            #[cfg(feature = "std")]
+            two: ssse3_planes,
+        },
     ),
     (
         Backend::new("x86-64 bmi2", &[Kind::Dedicated]),
         has_bmi2,
-        bmi2,
+        Kernel {
+            one: bmi2,
+            #[cfg(feature = "std")]
+            two: bmi2_planes,
+        },
     ),
 ];
 
@@ -96,10 +107,27 @@ fn ssse3(
     window: &Window,
 ) -> Result<bool, DecodeError> {
     if !has_ssse3() {
-        return core.fast::<false>(input, ip, out, op, window);
+        return core.fast::<false, false>(input, ip, out, &mut [], op, window);
     }
     // SAFETY: BMI1, BMI2 and SSSE3 were detected just above.
     unsafe { fast_ssse3(core, input, ip, out, op, window) }
+}
+
+/// [`ssse3`] into two planes.
+#[cfg(feature = "std")]
+fn ssse3_planes(
+    core: &mut Core,
+    input: &[u8],
+    ip: &mut usize,
+    low: &mut [u8],
+    high: &mut [u8],
+    op: &mut usize,
+) -> Result<bool, DecodeError> {
+    if !has_ssse3() {
+        return core.fast::<false, true>(input, ip, low, high, op, &Window::EMPTY);
+    }
+    // SAFETY: BMI1, BMI2 and SSSE3 were detected just above.
+    unsafe { planes_ssse3(core, input, ip, low, high, op) }
 }
 
 /// The BMI2 kernel: [`fast_bmi2`] if the processor has its instructions,
@@ -113,10 +141,27 @@ fn bmi2(
     window: &Window,
 ) -> Result<bool, DecodeError> {
     if !has_bmi2() {
-        return core.fast::<false>(input, ip, out, op, window);
+        return core.fast::<false, false>(input, ip, out, &mut [], op, window);
     }
     // SAFETY: BMI1 and BMI2 were detected just above.
     unsafe { fast_bmi2(core, input, ip, out, op, window) }
+}
+
+/// [`bmi2`] into two planes.
+#[cfg(feature = "std")]
+fn bmi2_planes(
+    core: &mut Core,
+    input: &[u8],
+    ip: &mut usize,
+    low: &mut [u8],
+    high: &mut [u8],
+    op: &mut usize,
+) -> Result<bool, DecodeError> {
+    if !has_bmi2() {
+        return core.fast::<false, true>(input, ip, low, high, op, &Window::EMPTY);
+    }
+    // SAFETY: BMI1 and BMI2 were detected just above.
+    unsafe { planes_bmi2(core, input, ip, low, high, op) }
 }
 
 /// Loads eight little-endian bytes at `at`.
@@ -147,21 +192,27 @@ unsafe fn put(out: &mut [u8], at: usize, byte: u8) {
 
 /// Decodes like [`Core::fast`] without `EXACT`, while at least
 /// [`IN_MARGIN`] input and [`OUT_MARGIN`] output bytes remain; with
-/// vector match copies if `SIMD`. Inlined into [`fast_ssse3`] and
-/// [`fast_bmi2`], which build it with their instructions.
+/// vector match copies if `SIMD`, and into two planes, `out` and `high`,
+/// if `TWO`. Inlined into the functions that build it with their
+/// instructions, such as [`fast_ssse3`].
 ///
 /// # Safety
 ///
 /// The processor has BMI1 and BMI2, and SSSE3 if `SIMD`.
 #[inline(always)]
-unsafe fn run<const SIMD: bool>(
+unsafe fn run<const SIMD: bool, const TWO: bool>(
     core: &mut Core,
     input: &[u8],
     ip: &mut usize,
     out: &mut [u8],
+    high: &mut [u8],
     op: &mut usize,
     window: &Window,
 ) -> Result<bool, DecodeError> {
+    if TWO {
+        // What holds for a position in `out` then holds in `high`.
+        assert!(high.len() == out.len());
+    }
     let litlen = &core.tables.litlen;
     let dists = &core.tables.dist;
     let ceiling = core.ceiling;
@@ -215,6 +266,10 @@ unsafe fn run<const SIMD: bool>(
             // SAFETY: an iteration starts with `OUT_MARGIN` bytes after
             // `o` and writes at most three literals.
             unsafe { put(out, o, value($entry) as u8) };
+            if TWO {
+                // SAFETY: `high` is as long as `out`.
+                unsafe { put(high, o, 0) };
+            }
             o += 1;
         };
     }
@@ -306,10 +361,18 @@ unsafe fn run<const SIMD: bool>(
                 // past the start of the iteration, so
                 // `o + MAX_MATCH + 31 <= out.len()` (OUT_MARGIN).
                 unsafe { copy_match(out, o, dist, len) };
+                if TWO {
+                    // SAFETY: as above, since `high` is as long as `out`.
+                    unsafe { copy_match(high, o, dist, len) };
+                }
             } else {
                 copy_chunked(out, o, dist, len);
+                if TWO {
+                    copy_chunked(high, o, dist, len);
+                }
             }
         } else {
+            // Two planes have no window: no match gets past this.
             if dist > ceiling || dist - o > history {
                 break Err(DecodeError::DistanceTooFarBack);
             }
@@ -344,7 +407,22 @@ fn fast_ssse3(
     window: &Window,
 ) -> Result<bool, DecodeError> {
     // SAFETY: this function enables BMI1, BMI2 and SSSE3.
-    unsafe { run::<true>(core, input, ip, out, op, window) }
+    unsafe { run::<true, false>(core, input, ip, out, &mut [], op, window) }
+}
+
+/// [`fast_ssse3`] into two planes.
+#[cfg(feature = "std")]
+#[target_feature(enable = "bmi1,bmi2,ssse3")]
+fn planes_ssse3(
+    core: &mut Core,
+    input: &[u8],
+    ip: &mut usize,
+    low: &mut [u8],
+    high: &mut [u8],
+    op: &mut usize,
+) -> Result<bool, DecodeError> {
+    // SAFETY: this function enables BMI1, BMI2 and SSSE3.
+    unsafe { run::<true, true>(core, input, ip, low, high, op, &Window::EMPTY) }
 }
 
 /// [`run`] with BMI1 and BMI2: the portable match copies.
@@ -358,7 +436,22 @@ fn fast_bmi2(
     window: &Window,
 ) -> Result<bool, DecodeError> {
     // SAFETY: this function enables BMI1 and BMI2.
-    unsafe { run::<false>(core, input, ip, out, op, window) }
+    unsafe { run::<false, false>(core, input, ip, out, &mut [], op, window) }
+}
+
+/// [`fast_bmi2`] into two planes.
+#[cfg(feature = "std")]
+#[target_feature(enable = "bmi1,bmi2")]
+fn planes_bmi2(
+    core: &mut Core,
+    input: &[u8],
+    ip: &mut usize,
+    low: &mut [u8],
+    high: &mut [u8],
+    op: &mut usize,
+) -> Result<bool, DecodeError> {
+    // SAFETY: this function enables BMI1 and BMI2.
+    unsafe { run::<false, true>(core, input, ip, low, high, op, &Window::EMPTY) }
 }
 
 /// Shuffle masks that repeat the first `dist` bytes of a vector, for

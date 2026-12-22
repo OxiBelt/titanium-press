@@ -125,6 +125,12 @@ implemented. Its modules:
   refill with exact copies, so a streaming call leaves the slow path
   only the end of the input.
 - `window`: the history ring of the streaming decoder.
+- `planes` (feature `std`): decoding from the middle of a stream, without
+  the 32 KiB before it. The output is two planes of bytes that say for
+  each byte what it is, or which byte of the unknown window. A match copies
+  both planes alike, so the fast loop writes both with its usual copies.
+  Once the window is known, a lookup per byte gives the output. Nothing
+  that the decoder checks depends on the bytes of the window.
 
 The streaming `Inflater` writes directly into the caller's output; a
 match that reaches before the current output reads the window, which is
@@ -322,7 +328,8 @@ looked up before each refill, bit fields extracted with `shrx` and
 checked once per iteration; table lookups and matches that reach into
 the streaming window stay bounds-checked. A kernel stops at its own,
 larger output margin (291 bytes) and leaves the rest of the block to the
-portable loop. aarch64 uses the portable loop.
+portable loop. aarch64 uses the portable loop. Each kernel has a second
+form, made from the same generic function, that writes two planes.
 
 The encoder's match search uses safe Rust. Most candidates fail the
 four-byte tests. A trial accelerating longer matches with AVX2 had
