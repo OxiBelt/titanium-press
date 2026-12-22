@@ -31,6 +31,11 @@ pub const TARGETS: &[Target] = &[
     ),
     ("inflate_accel", crate::inflate_accel, inflate_accel),
     ("deflate_accel", crate::deflate_accel, deflate_accel),
+    (
+        "inflate_parallel",
+        crate::inflate_parallel,
+        inflate_parallel,
+    ),
     ("io_adapters", crate::io_adapters, io_adapters),
 ];
 
@@ -311,6 +316,45 @@ fn inflate_accel() -> Vec<Vec<u8>> {
                     // Fewer bytes: the harness expands copies.
                     seed.extend_from_slice(&data[..data.len().min(4000)]);
                     seed.extend_from_slice(&[0xc3, 40, b'x', 0xff, 200]);
+                }
+                seeds.push(seed);
+            }
+        }
+    }
+    seeds
+}
+
+fn inflate_parallel() -> Vec<Vec<u8>> {
+    let sizes: [&[u16]; 4] = [&[999], &[1, 300, 5000], &[20_000], &[]];
+    let mut seeds = Vec::new();
+    for (i, data) in [sample(9000), digits(3000), sample(1), sample(30_000)]
+        .into_iter()
+        .enumerate()
+    {
+        for container in 0..3u8 {
+            // Data the harness compresses (mode 1), corrupts (2), truncates
+            // (4) or doubles (8), and a stream (0).
+            for mode in [1u8, 3, 5, 9, 0] {
+                let k = i + usize::from(container);
+                let mut seed = vec![container, k as u8];
+                match k % 3 {
+                    0 => seed.extend_from_slice(&[1, 0x00, 0xc0, 0x00]),
+                    _ => seed.push(0),
+                }
+                seed.extend_from_slice(&[mode, 1 + 2 * k as u8, 15 * u8::from(i < 3), 11]);
+                put_sizes(&mut seed, sizes[(i + usize::from(mode)) % 4]);
+                // Three corruptions, then the truncation length.
+                seed.extend_from_slice(&[0, 5, 40, 0x10, 0, 90, 0x00, 0x81, 1, 2, 3, 4]);
+                seed.extend_from_slice(&[0, 0x40, 0x00]);
+                if mode == 0 {
+                    let level = Level::DEFAULT;
+                    seed.extend_from_slice(&match container {
+                        0 => deflate::deflate(&data, level),
+                        1 => zlib::compress(&data, level),
+                        _ => gzip::compress(&data, level),
+                    });
+                } else {
+                    seed.extend_from_slice(&data);
                 }
                 seeds.push(seed);
             }

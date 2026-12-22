@@ -49,6 +49,8 @@ the peer.
 
 - One-shot compression of the DEFLATE family on several threads, with the
   bytes of the serial encoder. Landed.
+- One-shot decompression of the DEFLATE family on several threads, with
+  the results of the serial decoder. Landed.
 
 ## Later milestones
 

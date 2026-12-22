@@ -6,7 +6,10 @@
 
 use std::num::NonZeroUsize;
 
-use titanium_press::deflate::{Deflater, Level, deflate, deflate_parallel};
+use titanium_press::deflate::{
+    DecodeError, Deflater, InflateOptions, Level, deflate, deflate_parallel, inflate,
+    inflate_parallel,
+};
 use titanium_press::{gzip, zlib};
 
 const SEGMENT_LEN: usize = Deflater::SEGMENT_LEN;
@@ -91,5 +94,116 @@ fn containers_frame_the_bytes_of_one_thread() {
                 "{level:?} {len} {n}"
             );
         }
+    }
+}
+
+/// Decodes a stream on one thread, or on several.
+type OneThread = fn(&[u8], &InflateOptions) -> Result<Vec<u8>, DecodeError>;
+type Threads = fn(&[u8], &InflateOptions, NonZeroUsize) -> Result<Vec<u8>, DecodeError>;
+
+/// Checks that any number of threads gives the output of one, or its error.
+fn compare(name: &str, stream: &[u8], options: &InflateOptions, one: OneThread, several: Threads) {
+    let expected = one(stream, options);
+    for n in [1, 2, 3, 8] {
+        let got = several(stream, options, threads(n));
+        assert!(
+            got == expected,
+            "{name} {n}: {:?} instead of {:?}",
+            got.map(|out| out.len()),
+            expected.map(|out| out.len()),
+        );
+    }
+}
+
+#[test]
+fn decompression_gives_the_result_of_one_thread() {
+    let input = sample(3 * SEGMENT_LEN + 77_777);
+    let level = Level::new(3).unwrap();
+    let gzip_stream = gzip::compress(&input, level);
+    let limit = |limit: usize| InflateOptions {
+        max_output: Some(limit as u64),
+        ..InflateOptions::default()
+    };
+    let cases: [(&str, Vec<u8>, OneThread, Threads); 4] = [
+        ("raw", deflate(&input, level), inflate, inflate_parallel),
+        (
+            "zlib",
+            zlib::compress(&input, level),
+            zlib::decompress,
+            zlib::decompress_parallel,
+        ),
+        (
+            "gzip",
+            gzip_stream.clone(),
+            gzip::decompress,
+            gzip::decompress_parallel,
+        ),
+        // The size at the end is not that of the first member.
+        (
+            "two members",
+            [&gzip_stream, &gzip::compress(b"another", level)[..]].concat(),
+            gzip::decompress,
+            gzip::decompress_parallel,
+        ),
+    ];
+    for (name, mut stream, one, several) in cases {
+        let compare = |stream: &[u8], options| compare(name, stream, &options, one, several);
+        let unlimited = InflateOptions::default();
+        let whole = one(&stream, &unlimited).unwrap();
+        assert!(whole.starts_with(&input), "{name}");
+        compare(&stream, unlimited);
+        for max in [whole.len(), whole.len() - 1, 2 * SEGMENT_LEN, 100_000, 0] {
+            compare(&stream, limit(max));
+        }
+        for len in [
+            stream.len() - 1,
+            stream.len() - 9,
+            stream.len() / 2,
+            1000,
+            0,
+        ] {
+            compare(&stream[..len], unlimited);
+        }
+        stream.push(0);
+        compare(&stream, unlimited);
+        // Damage in the second half and at the end.
+        for at in [stream.len() / 3 * 2, stream.len() - 6] {
+            stream[at] ^= 0x10;
+            compare(&stream, unlimited);
+        }
+    }
+}
+
+#[test]
+fn streams_flushed_often_decode_on_several_threads() {
+    let input = sample(3 << 20);
+    for every in [100, 10_000, 131_072] {
+        let mut stream = Vec::new();
+        let mut deflater = Deflater::new(Level::FASTEST);
+        for piece in input.chunks(every) {
+            deflater.write(piece, &mut stream);
+            deflater.flush(&mut stream);
+        }
+        deflater.finish(&mut stream);
+        let options = InflateOptions::default();
+        compare("flushed", &stream, &options, inflate, inflate_parallel);
+        assert!(inflate(&stream, &options).as_ref() == Ok(&input));
+    }
+}
+
+/// Data that hardly compresses, or very well, which the threads have to
+/// share out in other lengths of input than usual.
+#[test]
+fn unusual_ratios_decode_on_several_threads() {
+    let mut rng = Rng(0x9e37_79b9);
+    let noise: Vec<u8> = (0..3 << 20).map(|_| (rng.next() >> 9) as u8).collect();
+    let mut mixed = vec![0; 20 << 20];
+    mixed.extend_from_slice(&noise);
+    mixed.extend(b"a line of a log\n".repeat(1 << 20));
+    for (name, input) in [("noise", noise), ("mixed", mixed)] {
+        let options = InflateOptions::default();
+        let stream = deflate(&input, Level::FASTEST);
+        compare(name, &stream, &options, inflate, inflate_parallel);
+        assert!(inflate(&stream, &options) == Ok(input), "{name}");
     }
 }
