@@ -38,6 +38,7 @@ const fn code_length_extra(symbol: u8) -> u32 {
 
 /// A match and the literals before it.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 struct Seq {
     /// The number of literals between the previous match and this one.
     run: u32,
@@ -52,6 +53,7 @@ struct Seq {
 /// The current block: its matches with the number of literals before
 /// each, and the counts of its literals, which stay in the input.
 #[derive(Clone)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(super) struct Block {
     seqs: Vec<Seq>,
     /// The occurrences of each literal counted so far.

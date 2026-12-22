@@ -55,17 +55,18 @@ const INPUT_SAMPLE: usize = 4096;
 /// few matches to tell.
 const MATCH_BITS: u32 = 18 * 16;
 
-/// The chain heads are clamped after at most this many positions.
+/// The chain heads are clamped again at least this many positions later.
 const SWEEP_INTERVAL: usize = 24 << 10;
 /// A position as far back as this is outside the window.
 const BEYOND: u16 = WSIZE as u16 + 1;
 
 const _: () = assert!(MAX_MATCH + 8 <= SPAN);
-// A parse stops for the next sweep at most a probe interval and a match
-// late. A head clamped just outside the window is then still less than
-// a ring size back when it is next entered or clamped again.
+// A sweep waits until a probe of the key width is due, or a flush ends
+// the block: at most a probe interval and the lookahead. A head clamped
+// just outside the window is then still less than a ring size back when
+// it is next entered or clamped again.
 const _: () =
-    assert!((BEYOND as usize) + SWEEP_INTERVAL + PROBE_INTERVAL + MAX_MATCH + 1 < RING_SIZE);
+    assert!((BEYOND as usize) + SWEEP_INTERVAL + PROBE_INTERVAL + MAX_MATCH + LONG_KEY < RING_SIZE);
 const _: () = assert!(PROBE_BYTES <= MAX_MATCH);
 
 /// The hashes of the 3 and of the 4 bytes of `bytes`, little-endian.
@@ -104,6 +105,7 @@ fn u32_in(span: &[u8; SPAN], at: usize) -> u32 {
 
 /// What the tables held for a position when it was entered.
 #[derive(Clone, Copy, Default)]
+#[cfg_attr(test, derive(PartialEq))]
 struct Heads {
     /// The latest position with its 3-byte hash.
     near: u16,
@@ -113,6 +115,7 @@ struct Heads {
 
 /// The hash tables.
 #[derive(Clone)]
+#[cfg_attr(test, derive(PartialEq))]
 struct Tables<const N: usize = WSIZE> {
     /// The latest position of each 3-byte hash.
     head3: Box<[u16; HASH3_SIZE]>,
@@ -245,6 +248,7 @@ fn search<const TAIL: bool, const LONG: bool, const N: usize>(
 /// An interior key may use the new entry but must still point back
 /// after subtracting the key offset.
 #[derive(Clone, Copy, Default)]
+#[cfg_attr(test, derive(PartialEq))]
 struct Ahead {
     entered: bool,
     /// What the tables held for it.
@@ -261,6 +265,7 @@ pub(super) type ShortChain = Chains<SHORT_INPUT>;
 /// The parser of levels 2 to 9, with one link per possible position
 /// up to the window size. All other tables have their usual sizes.
 #[derive(Clone)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(super) struct Chains<const N: usize> {
     tables: Tables<N>,
     /// Whether the tables have the parse position.
@@ -355,14 +360,19 @@ impl<const N: usize> Parser for Chains<N> {
     fn run<const TAIL: bool>(&mut self, window: &mut Window, stop: usize) -> bool {
         loop {
             let at = window.pos as u16;
-            if usize::from(at.wrapping_sub(self.swept)) >= SWEEP_INTERVAL {
+            let relative = window.pos - window.block_start;
+            // Only where a probe is due: the parse also stops where a
+            // write ends, and a sweep there would make the chains, and
+            // with them the output, depend on how the input is split.
+            if relative >= self.next_sample
+                && usize::from(at.wrapping_sub(self.swept)) >= SWEEP_INTERVAL
+            {
                 // Every entered position is at most the parse position.
                 self.tables.sweep(at);
                 self.swept = at;
             }
             let mut limit = stop;
             if !TAIL {
-                let relative = window.pos - window.block_start;
                 // Only normal parsing guarantees the entire sample.
                 // Recheck after the sampled span, at the next parse
                 // position. A short run of zeroes may be followed by

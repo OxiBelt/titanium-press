@@ -17,6 +17,7 @@ const PADDED: usize = RING_SIZE + SPAN;
 
 /// The ring.
 #[derive(Clone)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(super) struct Ring {
     bytes: Box<[u8; PADDED]>,
 }

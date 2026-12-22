@@ -13,6 +13,7 @@ use alloc::vec::Vec;
 /// Between calls the register holds fewer than 32 bits, so one call can
 /// add up to 32 bits without overflow.
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(super) struct BitWriter {
     bits: u64,
     count: u32,
