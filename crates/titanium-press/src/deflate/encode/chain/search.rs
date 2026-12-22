@@ -240,14 +240,23 @@ mod tests {
                 _ => b"the cat sat on a mat "[i % 21],
             })
             .collect();
-        for level in [2, 6, 9] {
+        // Short writes that each end in a flush leave the parse to its tail.
+        for (level, size, flush) in [
+            (2, 7001, false),
+            (6, 7001, false),
+            (9, 7001, false),
+            (6, 250, true),
+        ] {
             let level = Level::new(level).unwrap_or_default();
             let mut stream = Stream::new(Chain::new(level.config()));
             let mut w = BitWriter::new();
             let mut out = Vec::new();
             let mut written = 0;
-            for piece in input.chunks(7001) {
+            for piece in input.chunks(size) {
                 stream.write(piece, &mut w, &mut out);
+                if flush {
+                    stream.flush(&mut w, &mut out);
+                }
                 written += piece.len();
                 let end = written as u16;
                 let heads = &stream.parser_mut().tables.head4;

@@ -48,6 +48,7 @@ fn extend(ring: View<'_>, a: u16, b: u16, max_len: usize) -> usize {
 
 /// The level 1 parser.
 #[derive(Clone)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(super) struct Fast {
     /// The two latest positions of each hash: the latest in the low half
     /// of the entry.

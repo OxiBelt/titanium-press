@@ -190,12 +190,13 @@ the one-shot functions decode the body into one vector.
   chain normally ends where it reaches a position more than 32 KiB back. So that
   no chain head stays long enough to read as a recent position again, every 24
   to 29 KiB of parsing the heads older than 32 KiB are moved to just outside the
-  window. Links are not cleared: one that keeps a position until it reads as
-  recent costs search time up to the level's depth. At levels 8 and 9, after 16
-  positions a deep search with a known prefix of at least seven bytes may
-  instead probe the middle and end of the prefix it needs. It follows the chain
-  starting furthest back for the rest of the same budget. The shifted source
-  must be within the actual history, including at stream start.
+  window, at points that depend only on the data and the flushes. Links are not
+  cleared: one that keeps a position until it reads as recent costs search time
+  up to the level's depth. At levels 8 and 9, after 16 positions a deep search
+  with a known prefix of at least seven bytes may instead probe the middle and
+  end of the prefix it needs. It follows the chain starting furthest back for
+  the rest of the same budget. The shifted source must be within the actual
+  history, including at stream start.
 - The minimum match length comes from the previous block's codes and a
   literal-only estimate. Levels 2 to 9 also check 256 bytes of lookahead
   at the start of a block and after about 4 KiB of ordinary parsing.

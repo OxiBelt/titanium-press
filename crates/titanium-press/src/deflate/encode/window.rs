@@ -36,6 +36,7 @@ const _: () = assert!(OFFSET_LIMIT.is_multiple_of(RING_SIZE));
 
 /// The window and the block in progress.
 #[derive(Clone)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(super) struct Window {
     pub(super) ring: Ring,
     /// The stream offset of the end of the input in the ring.
@@ -81,6 +82,7 @@ pub(super) trait Parser {
 /// A parser and its input: the state of a [`Deflater`](super::Deflater)
 /// of the levels 1 to 9.
 #[derive(Clone)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(super) struct Stream<P> {
     window: Window,
     parser: P,
@@ -241,7 +243,7 @@ mod tests {
     use super::*;
 
     /// A stream per level from 1 to 9, behind one type.
-    #[derive(Clone)]
+    #[derive(Clone, PartialEq)]
     enum Any {
         Fast(Stream<Fast>),
         Chain(Stream<Chain>),
@@ -368,6 +370,27 @@ mod tests {
             for piece in [261, 262, 263, 4097, 65_536, 100_000] {
                 let out = Any::new(level).compress(&input, piece);
                 assert!(out == whole, "{level} {piece}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_state_does_not_depend_on_the_size_of_the_writes() {
+        // Enough input for several sweeps of the chains. A difference in
+        // the tables may take much more to reach the output.
+        let input = sample(150_000, 6);
+        for level in 1..=9 {
+            let mut whole = Any::new(level);
+            let (mut w, mut out) = (BitWriter::new(), Vec::new());
+            whole.write(&input, &mut w, &mut out);
+            for size in [1000, 4096, 40_000] {
+                let mut stream = Any::new(level);
+                let (mut v, mut sink) = (BitWriter::new(), Vec::new());
+                for piece in input.chunks(size) {
+                    stream.write(piece, &mut v, &mut sink);
+                }
+                assert!(stream == whole, "{level} {size}");
+                assert!(v == w && sink == out, "{level} {size}");
             }
         }
     }

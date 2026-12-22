@@ -6,6 +6,10 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: DEFLATE levels 2 to 9 give the same bytes however the
+  input is split between writes, as documented. The upkeep of the hash
+  chains also ran where a write ended, which changed the matches of a few
+  inputs. Every such stream decoded correctly.
 - `titanium-press`: the `tokio` feature, off by default, implements tokio's
   `AsyncRead` for `io::DecodeReader` and `AsyncWrite` for
   `io::EncodeWriter`. Without it the crate still has no dependencies.
