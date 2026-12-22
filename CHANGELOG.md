@@ -13,6 +13,8 @@ published crate of the workspace (docs/Maintenance.md#releases).
   the bytes of a single encoder. Inputs longer than 1 MiB give other bytes
   than before: 0.02 to 0.03% more for the whole Silesia corpus at levels 2
   to 9, and up to 0.34% more for one of its files.
+- Fuzzing: the `deflate_segments` target checks that the joined output of
+  an encoder for each segment is the output of a single encoder.
 - `titanium-press`: DEFLATE levels 2 to 9 give the same bytes however the
   input is split between writes, as documented. The upkeep of the hash
   chains also ran where a write ended, which changed the matches of a few

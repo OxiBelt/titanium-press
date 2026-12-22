@@ -23,6 +23,7 @@ returns without panicking.
 | `zlib_decode` | deflate | as `inflate`, with an optional preset dictionary, then a zlib stream | the same agreement between `zlib::decompress` (or `decompress_with_dictionary`) and `zlib::Decoder`; decoded data round-trips through `zlib::Encoder` with the same dictionary, which matches `zlib::compress` without one |
 | `gzip_decode` | deflate | as `inflate`, with `GzipOptions` (multi-member, field limits), then a gzip stream | the same agreement between `gzip::decompress_with` (and `gzip::decompress` for the default options) and `gzip::Decoder`; header fields stay within their limits; decoded data round-trips through `gzip::Encoder` with the first member's header fields, which read back unchanged |
 | `deflate_roundtrip` | deflate | a container (raw, zlib, gzip), a level, a repeat count, piece sizes and sync flush points, a zlib dictionary or gzip header fields, then data | the output decodes back to the data, one-shot and streaming; after each `flush` the output so far decodes to all the data so far; without flushes the output equals one write of the whole data and the one-shot function; gzip header fields read back unchanged and a name or comment with a zero byte is refused at that byte |
+| `deflate_segments` | deflate | a level from 1 to 9, a repeat count and piece sizes, then the end of the first segment of the input (`Deflater::SEGMENT_LEN`) and the data after it | one encoder, however its input is split, gives the joined output of an encoder for each segment, the second of which only knows the 32 KiB before its own; the output decodes back to the data |
 | `inflate_accel` | deflate | a container (raw, zlib, gzip), decoder options, a mode, a level, a zlib dictionary, input and output split sizes, per-call policy choices, corruptions and a truncation length, then a stream or data to compress into one | under every `accel::Policy` (portable, all kinds, no SIMD, no dedicated instructions) the one-shot functions give the portable code's output or error, and a streaming decoder fed fuzzed input pieces and exact-size output buffers gives the portable code's progress or error on every call and its output, also with the policy changed on every call; nothing is written past the output limit |
 | `deflate_accel` | deflate | a container (raw, zlib, gzip), a level, a repeat count, piece sizes and sync flush points, per-step policy choices and a zlib dictionary, then data | under every `accel::Policy`, and with the policy changed on every write and flush, the encoder gives exactly the portable code's output, as do the one-shot functions; the output decodes back to the data |
 | `io_adapters` | io | a container (raw, zlib, gzip), reading or writing, decoder options, piece sizes and `WouldBlock` or `Interrupted` errors of the source or sink and of the calls, a level, flush points, then a stream or data | an `io::DecodeReader` gives the one-shot decoder's data or error and leaves the bytes after a stream in the source; an `io::EncodeWriter` without flushes gives the one-shot encoder's stream; after a flush all data so far decodes from the sink; what it writes reads back as the data |
@@ -43,7 +44,10 @@ The DEFLATE-family harnesses bound their work so that every run stays
 fast: they decode streams of at most 64 KiB with an output limit of at
 most 1 MiB (or none for a stream of at most 1 KiB, which cannot decode to
 much more), re-encode at most 64 KiB of decoded data and compress at most
-64 KiB.
+64 KiB. `deflate_segments` needs a whole segment, 1 MiB, before its data:
+its runs start from copies of encoders that have taken all of it but the
+last 64 KiB, as zeros. It compresses at most 128 KiB with each and
+decodes the stream once, without a limit: at most 1 MiB and 64 KiB.
 
 ## Adding a target
 
