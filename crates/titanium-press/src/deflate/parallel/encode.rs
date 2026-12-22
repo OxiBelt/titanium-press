@@ -183,13 +183,13 @@ fn compress_job<C: Check>(
     let mut check = C::default();
     check.update(data);
 
-    let dictionary = &input[range.start.saturating_sub(WINDOW_SIZE)..range.start];
+    let before = &input[range.start.saturating_sub(WINDOW_SIZE)..range.start];
     let mut encoder = match deflater.take() {
         Some(mut encoder) => {
-            encoder.restart(dictionary);
+            encoder.restart(before);
             encoder
         }
-        None => Deflater::with_dictionary(level, dictionary),
+        None => Deflater::for_segment(level, before),
     };
     encoder.write(data, &mut bytes);
     if range.end == input.len() {

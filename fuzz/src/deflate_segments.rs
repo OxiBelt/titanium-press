@@ -86,7 +86,7 @@ pub fn deflate_segments(data: &[u8]) {
         encoder.finish(&mut joined);
     } else {
         encoder.flush(&mut joined);
-        let mut encoder = Deflater::with_dictionary(start.level, first);
+        let mut encoder = Deflater::for_segment(start.level, first);
         encoder.write(second, &mut joined);
         encoder.finish(&mut joined);
     }
