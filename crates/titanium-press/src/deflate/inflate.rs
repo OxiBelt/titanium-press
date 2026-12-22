@@ -193,152 +193,168 @@ impl Core {
         window: &Window,
     ) -> Result<Status, DecodeError> {
         loop {
-            match self.state {
-                State::Header => {
-                    if !self.need(3, input, ip) {
-                        return Ok(Status::NeedsInput);
-                    }
-                    let header = self.bits & 7;
-                    self.consume(3);
-                    self.last = header & 1 != 0;
-                    self.state = match header >> 1 {
-                        0 => {
-                            let pad = self.count % 8;
-                            self.consume(pad);
-                            State::StoredLength
-                        }
-                        1 => {
-                            self.load_fixed();
-                            State::Body
-                        }
-                        2 => State::DynamicHeader,
-                        _ => return Err(DecodeError::InvalidBlockType),
-                    };
-                }
-                State::StoredLength => {
-                    if !self.need(32, input, ip) {
-                        return Ok(Status::NeedsInput);
-                    }
-                    let len = self.bits & 0xffff;
-                    let nlen = (self.bits >> 16) & 0xffff;
-                    if len != !nlen & 0xffff {
-                        return Err(DecodeError::StoredLengthMismatch);
-                    }
-                    self.consume(32);
-                    self.state = State::Stored(len as usize);
-                }
-                State::Stored(left) => {
-                    if left == 0 {
-                        self.end_block(ip);
-                        continue;
-                    }
-                    if *op == out.len() {
-                        return Ok(Status::NeedsOutput);
-                    }
-                    let mut left = left;
-                    // Whole bytes still in the bit buffer come first.
-                    while left > 0 && self.count >= 8 && *op < out.len() {
-                        out[*op] = self.bits as u8;
-                        self.consume(8);
-                        *op += 1;
-                        left -= 1;
-                    }
-                    let n = left.min(out.len() - *op).min(input.len() - *ip);
-                    out[*op..*op + n].copy_from_slice(&input[*ip..*ip + n]);
-                    *op += n;
-                    *ip += n;
-                    left -= n;
-                    self.state = State::Stored(left);
-                    if left > 0 {
-                        return Ok(if *op == out.len() {
-                            Status::NeedsOutput
-                        } else {
-                            Status::NeedsInput
-                        });
-                    }
-                }
-                State::DynamicHeader => {
-                    if !self.need(14, input, ip) {
-                        return Ok(Status::NeedsInput);
-                    }
-                    let v = self.bits as usize;
-                    self.hlit = 257 + (v & 31);
-                    self.hdist = 1 + ((v >> 5) & 31);
-                    self.hclen = 4 + ((v >> 10) & 15);
-                    if self.hlit > 286 || self.hdist > 30 {
-                        return Err(DecodeError::TooManySymbols);
-                    }
-                    self.consume(14);
-                    self.tables.precode_lens = [0; 19];
-                    self.state = State::Precode(0);
-                }
-                State::Precode(i) => {
-                    if i == self.hclen {
-                        let t = &mut *self.tables;
-                        huffman::build(
-                            &mut t.precode,
-                            &t.precode_lens,
-                            PRECODE_BITS,
-                            &PRECODE_TEMPLATES,
-                            Kind::Precode,
-                        )?;
-                        self.state = State::Lengths(0);
-                        continue;
-                    }
-                    if !self.need(3, input, ip) {
-                        return Ok(Status::NeedsInput);
-                    }
-                    let sym = usize::from(PRECODE_ORDER[i]);
-                    self.tables.precode_lens[sym] = (self.bits & 7) as u8;
-                    self.consume(3);
-                    self.state = State::Precode(i + 1);
-                }
-                State::Lengths(i) => {
-                    if input.len() - *ip >= 8 && i < self.hlit + self.hdist {
-                        self.fast_lengths(i, input, ip)?;
-                        continue;
-                    }
-                    if !self.read_length(i, input, ip)? {
-                        return Ok(Status::NeedsInput);
-                    }
-                }
-                State::Body => {
-                    if input.len() - *ip >= IN_MARGIN {
-                        if self.fast_any(input, ip, out, op, window)? {
-                            self.end_block(ip);
-                            continue;
-                        }
-                        if self.state != State::Body {
-                            // A match that did not fit.
-                            continue;
-                        }
-                    }
-                    if let Some(status) = self.slow_step(input, ip, out, op, window)? {
-                        return Ok(status);
-                    }
-                }
-                State::Copy { len, dist } => {
-                    let room = out.len() - *op;
-                    if room == 0 {
-                        return Ok(Status::NeedsOutput);
-                    }
-                    let n = len.min(room);
-                    copy_any(out, *op, dist, n, window);
-                    *op += n;
-                    if n < len {
-                        self.state = State::Copy { len: len - n, dist };
-                        return Ok(Status::NeedsOutput);
-                    }
-                    self.state = State::Body;
-                }
-                State::Done => return Ok(Status::Done),
+            if let Some(status) = self.step(input, ip, out, op, window)? {
+                return Ok(status);
             }
         }
     }
 
+    /// One step of [`Core::run`]: a part of a block header or as much of
+    /// the data of a block as possible. A step that reaches the end of a
+    /// block goes no further. Returns the status to stop with, if any.
+    #[inline(always)]
+    pub(super) fn step(
+        &mut self,
+        input: &[u8],
+        ip: &mut usize,
+        out: &mut [u8],
+        op: &mut usize,
+        window: &Window,
+    ) -> Result<Option<Status>, DecodeError> {
+        match self.state {
+            State::Header => {
+                if !self.need(3, input, ip) {
+                    return Ok(Some(Status::NeedsInput));
+                }
+                let header = self.bits & 7;
+                self.consume(3);
+                self.last = header & 1 != 0;
+                self.state = match header >> 1 {
+                    0 => {
+                        let pad = self.count % 8;
+                        self.consume(pad);
+                        State::StoredLength
+                    }
+                    1 => {
+                        self.load_fixed();
+                        State::Body
+                    }
+                    2 => State::DynamicHeader,
+                    _ => return Err(DecodeError::InvalidBlockType),
+                };
+            }
+            State::StoredLength => {
+                if !self.need(32, input, ip) {
+                    return Ok(Some(Status::NeedsInput));
+                }
+                let len = self.bits & 0xffff;
+                let nlen = (self.bits >> 16) & 0xffff;
+                if len != !nlen & 0xffff {
+                    return Err(DecodeError::StoredLengthMismatch);
+                }
+                self.consume(32);
+                self.state = State::Stored(len as usize);
+            }
+            State::Stored(left) => {
+                if left == 0 {
+                    self.end_block(ip);
+                    return Ok(None);
+                }
+                if *op == out.len() {
+                    return Ok(Some(Status::NeedsOutput));
+                }
+                let mut left = left;
+                // Whole bytes still in the bit buffer come first.
+                while left > 0 && self.count >= 8 && *op < out.len() {
+                    out[*op] = self.bits as u8;
+                    self.consume(8);
+                    *op += 1;
+                    left -= 1;
+                }
+                let n = left.min(out.len() - *op).min(input.len() - *ip);
+                out[*op..*op + n].copy_from_slice(&input[*ip..*ip + n]);
+                *op += n;
+                *ip += n;
+                left -= n;
+                self.state = State::Stored(left);
+                if left > 0 {
+                    return Ok(Some(if *op == out.len() {
+                        Status::NeedsOutput
+                    } else {
+                        Status::NeedsInput
+                    }));
+                }
+            }
+            State::DynamicHeader => {
+                if !self.need(14, input, ip) {
+                    return Ok(Some(Status::NeedsInput));
+                }
+                let v = self.bits as usize;
+                self.hlit = 257 + (v & 31);
+                self.hdist = 1 + ((v >> 5) & 31);
+                self.hclen = 4 + ((v >> 10) & 15);
+                if self.hlit > 286 || self.hdist > 30 {
+                    return Err(DecodeError::TooManySymbols);
+                }
+                self.consume(14);
+                self.tables.precode_lens = [0; 19];
+                self.state = State::Precode(0);
+            }
+            State::Precode(i) => {
+                if i == self.hclen {
+                    let t = &mut *self.tables;
+                    huffman::build(
+                        &mut t.precode,
+                        &t.precode_lens,
+                        PRECODE_BITS,
+                        &PRECODE_TEMPLATES,
+                        Kind::Precode,
+                    )?;
+                    self.state = State::Lengths(0);
+                    return Ok(None);
+                }
+                if !self.need(3, input, ip) {
+                    return Ok(Some(Status::NeedsInput));
+                }
+                let sym = usize::from(PRECODE_ORDER[i]);
+                self.tables.precode_lens[sym] = (self.bits & 7) as u8;
+                self.consume(3);
+                self.state = State::Precode(i + 1);
+            }
+            State::Lengths(i) => {
+                if input.len() - *ip >= 8 && i < self.hlit + self.hdist {
+                    self.fast_lengths(i, input, ip)?;
+                    return Ok(None);
+                }
+                if !self.read_length(i, input, ip)? {
+                    return Ok(Some(Status::NeedsInput));
+                }
+            }
+            State::Body => {
+                if input.len() - *ip >= IN_MARGIN {
+                    if self.fast_any(input, ip, out, op, window)? {
+                        self.end_block(ip);
+                        return Ok(None);
+                    }
+                    if self.state != State::Body {
+                        // A match that did not fit.
+                        return Ok(None);
+                    }
+                }
+                return self.slow_step(input, ip, out, op, window);
+            }
+            State::Copy { len, dist } => {
+                let room = out.len() - *op;
+                if room == 0 {
+                    return Ok(Some(Status::NeedsOutput));
+                }
+                let n = len.min(room);
+                copy_any(out, *op, dist, n, window);
+                *op += n;
+                if n < len {
+                    self.state = State::Copy { len: len - n, dist };
+                    return Ok(Some(Status::NeedsOutput));
+                }
+                self.state = State::Body;
+            }
+            State::Done => return Ok(Some(Status::Done)),
+        }
+        Ok(None)
+    }
+
     /// Ends a block; after the last one, drops the padding bits and gives
     /// back the whole bytes read ahead.
-    fn end_block(&mut self, ip: &mut usize) {
+    pub(super) fn end_block(&mut self, ip: &mut usize) {
         if !self.last {
             self.state = State::Header;
             return;
