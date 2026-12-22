@@ -50,22 +50,25 @@ use crate::deflate::{
 
 /// The end of an empty stored block.
 const MARKER: [u8; 4] = [0, 0, 0xff, 0xff];
+/// `cargo fuzz` builds with `--cfg fuzzing`: then the work is cut so many
+/// times finer, for the short streams that a fuzzer makes.
+const FINER: usize = if cfg!(fuzzing) { 1 << 8 } else { 1 };
 /// Shorter inputs are not worth a second thread.
-const MIN_INPUT: usize = 1 << 18;
+const MIN_INPUT: usize = (1 << 18) / FINER;
 /// The least output that is worth a thread.
-const MIN_SHARE: usize = 1 << 18;
+const MIN_SHARE: usize = (1 << 18) / FINER;
 /// The output that the calling thread decodes before the others start, at
 /// least. It tells how well the data compresses.
-const HEAD: usize = 1 << 15;
+const HEAD: usize = (1 << 15) / FINER;
 /// The most output of a run: this, or the other one for each thread.
-const RUN: usize = 1 << 18;
-const RUN_PER_THREAD: usize = 1 << 16;
+const RUN: usize = (1 << 18) / FINER;
+const RUN_PER_THREAD: usize = (1 << 16) / FINER;
 /// The output of a part, about, unless a run is longer.
-const PART: usize = 1 << 20;
+const PART: usize = (1 << 20) / FINER;
 /// The most output in runs that wait for the front, for each thread.
-const AHEAD: usize = 1 << 22;
+const AHEAD: usize = (1 << 22) / FINER;
 /// The front gives its output to a job after about this much.
-const PIECE: usize = 1 << 20;
+const PIECE: usize = (1 << 20) / FINER;
 /// A job fills in and checksums this much at a time, so that it stays in
 /// the cache in between.
 const BLOCK: usize = 1 << 14;
