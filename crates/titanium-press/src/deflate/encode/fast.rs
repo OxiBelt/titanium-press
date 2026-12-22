@@ -11,7 +11,7 @@ use alloc::boxed::Box;
 use alloc::vec;
 
 use super::ring::{Ring, View};
-use super::window::{BLOCK_BYTES, BLOCK_SEQS, MAX_MATCH, Parser, WSIZE, Window};
+use super::window::{BLOCK_SEQS, MAX_MATCH, Parser, WSIZE, Window};
 
 const MIN_MATCH: usize = 4;
 const HASH_BITS: u32 = 15;
@@ -89,7 +89,7 @@ impl Parser for Fast {
         let table = &mut *self.table;
         let block = &mut window.block;
         let end = window.end;
-        let block_end = window.block_start + BLOCK_BYTES;
+        let block_end = window.block_end;
         let mut pos = window.pos;
         let mut run_start = window.run_start;
         let stop = stop.min(block_end - 1);
