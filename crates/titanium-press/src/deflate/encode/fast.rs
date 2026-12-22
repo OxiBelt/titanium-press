@@ -2,10 +2,10 @@
 //! 4-byte hash.
 //!
 //! The table holds positions in the ring of the [`Window`]: the low 16
-//! bits of stream offsets. Nothing slides. A table entry may be older
-//! than the ring, and then names a position that holds other bytes of
-//! the stream; like every candidate, it only counts when the bytes there
-//! match and it is at most 32 KiB back.
+//! bits of stream offsets. Nothing slides within a segment. A table entry
+//! may be older than the ring, and then names a position that holds other
+//! bytes of the stream; like every candidate, it only counts when the
+//! bytes there match and it is at most 32 KiB back.
 
 use alloc::boxed::Box;
 use alloc::vec;
@@ -71,6 +71,10 @@ impl Parser for Fast {
     /// position covers.
     const LOOKAHEAD: usize = MAX_MATCH + MIN_MATCH;
     const BACK: usize = WSIZE;
+
+    fn reset(&mut self) {
+        self.table.fill(0);
+    }
 
     fn prime(&mut self, ring: &Ring, len: usize) {
         for p in 0..len.saturating_sub(MIN_MATCH - 1) {

@@ -326,6 +326,31 @@ impl<const N: usize> Parser for Chains<N> {
     /// A match that starts one position back reaches 32 KiB before it.
     const BACK: usize = WSIZE + 1;
 
+    fn reset(&mut self) {
+        // Names every field, so that none can be forgotten.
+        let Self {
+            tables,
+            ahead,
+            held_len,
+            held_dist,
+            depth: _,
+            nice: _,
+            lazy: _,
+            min_len,
+            literal_bits,
+            next_sample,
+            long,
+            swept,
+        } = self;
+        tables.head3.fill(0);
+        tables.head4.fill(0);
+        tables.links.fill(0);
+        *ahead = Ahead::default();
+        (*held_len, *held_dist) = (0, 0);
+        (*min_len, *literal_bits) = (MIN_MATCH, 0);
+        (*next_sample, *long, *swept) = (0, false, 0);
+    }
+
     fn prime(&mut self, ring: &Ring, len: usize) {
         let mut tables = self.tables.refs();
         for p in 0..len.saturating_sub(3) {

@@ -1,9 +1,10 @@
 //! The window of the parsers: a ring of the last 64 KiB of the input.
 //!
 //! A position in the ring is the low 16 bits of an offset in the stream,
-//! so the ring never slides and positions never change. [`SPAN`] bytes
-//! past the end of the ring repeat its start, so that as many bytes can
-//! be read from any position as one slice, without a bounds check.
+//! so the ring does not slide and positions do not change until a new
+//! segment starts ([`Ring::keep_last`]). [`SPAN`] bytes past the end of
+//! the ring repeat its start, so that as many bytes can be read from any
+//! position as one slice, without a bounds check.
 
 use alloc::boxed::Box;
 use alloc::vec;
@@ -42,6 +43,16 @@ impl Ring {
             // The start of the ring changed: repeat it past the end.
             self.bytes.copy_within(..SPAN, RING_SIZE);
         }
+    }
+
+    /// Moves the `len` bytes before the stream offset `end`, at most
+    /// [`RING_SIZE`], to the start of the ring and clears the rest: the
+    /// ring is then as new, with only these bytes written to it.
+    pub(super) fn keep_last(&mut self, end: usize, len: usize) {
+        let ring = &mut self.bytes[..RING_SIZE];
+        ring.rotate_left((end - len) % RING_SIZE);
+        ring[len..].fill(0);
+        self.bytes.copy_within(..SPAN, RING_SIZE);
     }
 
     /// The bytes of the ring, for reading.
@@ -150,6 +161,21 @@ mod tests {
             let all: Vec<u8> = a.iter().chain(b).copied().collect();
             let expected: Vec<u8> = (oldest..offset).map(byte).collect();
             assert_eq!(all, expected);
+        }
+    }
+
+    #[test]
+    fn a_ring_that_keeps_its_last_bytes_is_as_new() {
+        for end in [RING_SIZE, 70_000, 2 * RING_SIZE + 32_767] {
+            let input: Vec<u8> = (end - RING_SIZE..end).map(byte).collect();
+            for len in [0, 1, SPAN - 1, SPAN, 32_768, RING_SIZE] {
+                let mut ring = Ring::new();
+                ring.write(end - RING_SIZE, &input);
+                ring.keep_last(end, len);
+                let mut new = Ring::new();
+                new.write(0, &input[RING_SIZE - len..]);
+                assert!(ring == new, "{end} {len}");
+            }
         }
     }
 }
