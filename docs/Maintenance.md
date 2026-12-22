@@ -28,8 +28,8 @@ official upstream release. Jobs get `contents: read` unless they need more,
 and checkouts do not persist credentials.
 
 Dependabot proposes weekly updates of the GitHub Actions and Cargo
-dependencies (the workspace and the fuzz project) and of the digest-pinned
-images of the
+dependencies (the workspace, the fuzz project and the benchmark harness) and
+of the digest-pinned images of the
 [end-to-end peers](../tests/e2e/README.md). Review the generated changes
 before merging; there is no automatic merge.
 
@@ -64,10 +64,12 @@ change.
 |---|---|---|
 | `Cargo.toml` (workspace) | `Cargo.lock` | Every Rust CI job with `--locked`; `cargo deny` |
 | `fuzz/Cargo.toml` (cargo-fuzz project, outside the workspace) | `fuzz/Cargo.lock` | The fuzz harness job of the Rust workflow and the Fuzz workflow with `--locked`; `cargo deny` with the same `deny.toml` |
+| `bench/Cargo.toml` (benchmark harness, outside the workspace) | `bench/Cargo.lock` | `cargo deny` with the same `deny.toml`; no CI job builds it |
 
 | Dependency | Used by | Why | Review notes |
 |---|---|---|---|
 | `libfuzzer-sys` (`0.4`) | `fuzz/` only | The libFuzzer runtime and `fuzz_target!` of the cargo-fuzz targets | Development tooling, never part of a titanium-press build. "(MIT OR Apache-2.0) AND NCSA": it bundles LLVM's libFuzzer (C++, NCSA licence), which `deny.toml` admits for the exact locked version only; the exception is due for review by 2027-06-11 and has to be revisited whenever the version changes. It builds the C++ sources with `cc` (with `jobserver`, `shlex`, `find-msvc-tools`) and depends on `arbitrary`; all MIT or Apache-2.0, from crates.io. |
+| `flate2` (`1.1`), `miniz_oxide` (`0.8`), `libdeflater` (`1.27`) | `bench/` only | The DEFLATE implementations the benchmarks compare titanium-press with; `flate2` runs `zlib-rs` | Development tooling, never part of a titanium-press build. All from crates.io, and MIT, Apache-2.0 or a choice that includes them, except `zlib-rs` (Zlib), which `deny.toml` admits for the exact locked version only; the exception is due for review by 2027-06-21 and has to be revisited whenever the version changes. `libdeflate-sys` builds the C sources of libdeflate with `cc`. |
 
 ### Fuzzing
 
