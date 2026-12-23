@@ -259,6 +259,7 @@ impl Finder {
     /// Tables of these shapes, by increasing key length, for a window of
     /// `window` bytes, with as few rows as `positions` bytes of input need.
     pub(super) fn new(shapes: &[Shape], window: usize, positions: usize) -> Self {
+        debug_assert!(shapes.len() <= MAX_TABLES);
         Self {
             tables: shapes
                 .iter()
@@ -278,8 +279,9 @@ impl Finder {
 
     /// Forgets all positions: the next one to enter is 0.
     pub(super) fn reset(&mut self) {
-        // Old entries stay, but more than a window before all new ones.
-        self.origin -= (self.end + self.window) as i64;
+        // Old entries stay, but in front of the data, where no distance
+        // leads.
+        self.origin -= self.end as i64;
         self.end = 0;
         for table in &mut self.tables {
             table.next = 0;
@@ -484,7 +486,7 @@ mod tests {
     ];
 
     /// How far in front of `end` the entries of each row are that lie in the
-    /// window.
+    /// window and in the data.
     fn entries(finder: &Finder, end: usize) -> Vec<Vec<i64>> {
         let last = end as i64 - finder.origin;
         let rows = finder.tables.iter().flat_map(|table| &table.rows);
@@ -493,7 +495,7 @@ mod tests {
             positions
                 .filter(|&position| position != 0)
                 .map(|position| last - position)
-                .filter(|&distance| distance <= finder.window as i64)
+                .filter(|&distance| distance <= finder.window.min(end) as i64)
                 .collect()
         };
         rows.map(row).collect()
@@ -506,13 +508,15 @@ mod tests {
     }
 
     #[test]
-    fn old_entries_stay_out_of_the_window_when_the_positions_run_out() {
+    fn old_entries_stay_in_front_of_the_data_when_the_positions_run_out() {
         let window = (1 << 20) - 16;
         let new = || Finder::new(&SHAPES, window, 2000);
         let mut old = new();
-        // Each round moves the positions on by more than a window, so this
-        // is more than there are.
-        for round in 0..80 {
+        for round in 0..30 {
+            if round % 10 == 3 {
+                // Room for this round, but not for the next one.
+                old.origin = 5000 - i64::from(POSITION);
+            }
             let data = data(round, 1500 + round);
             let mut fresh = new();
             fresh.prime(&data, data.len());

@@ -195,6 +195,7 @@ impl Optimal {
         position: u64,
         commands: &mut Vec<Command>,
     ) {
+        debug_assert!(range.len() <= 1 << 20);
         let segment = Segment {
             data,
             start: range.start,
