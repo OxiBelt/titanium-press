@@ -5,5 +5,6 @@
 
 mod command;
 mod level;
+mod optimal;
 
 pub use level::Level;
