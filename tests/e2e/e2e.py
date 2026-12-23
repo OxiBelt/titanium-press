@@ -54,7 +54,7 @@ import sys
 import tempfile
 import zlib
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -64,6 +64,8 @@ PEER_DIR = E2E_DIR / "peer"
 LABEL = "titanium-press-e2e.run"
 # The longest a tool may take for one corpus input.
 TOOL_TIMEOUT = 120.0
+# Where Linux lists the interpreters it runs foreign binaries with.
+BINFMT_DIR = Path("/proc/sys/fs/binfmt_misc")
 
 
 @dataclass(frozen=True)
@@ -73,6 +75,11 @@ class Arch:
     platform: str
     # `uname -m` of a host that runs the architecture natively.
     machine: str
+    # The QEMU user-mode emulator other hosts run the architecture with, by
+    # its name in `BINFMT_DIR`; empty if only a native host will do.
+    emulator: str = ""
+    # What Cargo needs in its environment to build for the target.
+    cargo_env: dict[str, str] = field(default_factory=dict)
 
 
 ARCHES: dict[str, Arch] = {
@@ -339,6 +346,7 @@ def build(arch_name: str) -> None:
         ],
         check=True,
         cwd=ROOT,
+        env=os.environ | arch.cargo_env,
     )
     binary = ROOT / "target" / arch.rust_target / "release" / "titanium-press-e2e"
     with tempfile.TemporaryDirectory(prefix="titanium-press-e2e-image.") as context:
@@ -351,7 +359,7 @@ def build(arch_name: str) -> None:
 
 
 def build_peer(suite: str) -> None:
-    """Build the suite's tool image."""
+    """Build the suite's tool image, for the architecture of the host."""
     docker(
         "build", "--tag", peer_image(suite),
         "--file", str(PEER_DIR / SUITES[suite].dockerfile), str(PEER_DIR),
@@ -395,12 +403,15 @@ class Run:
         """Run `command` of `image` on `data`."""
         self.count += 1
         name = f"{self.id}-{self.count}"
+        # The other images are for the host.
+        ours = image == titanium_press_image(self.arch)
         argv = [
             "docker", "run", "--rm", "--interactive", "--name", name,
             "--label", f"{LABEL}={self.id}",
             "--network", "none", "--read-only", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges", "--user", "65532:65532",
             "--memory", "1g", "--pids-limit", "64",
+            *(("--platform", ARCHES[self.arch].platform) if ours else ()),
             image, *command,
         ]
         try:
@@ -609,17 +620,38 @@ def run_pools(current: Run, capabilities: set[str], inputs: dict[str, bytes]) ->
 
 
 def check_host(arch_name: str) -> None:
+    """Exit unless the host runs the architecture, natively or emulated."""
+    arch = ARCHES[arch_name]
     machine = platform.machine()
-    if machine != ARCHES[arch_name].machine:
+    if machine == arch.machine:
+        return
+    if not arch.emulator:
         raise SystemExit(
-            f"--arch {arch_name} needs an {ARCHES[arch_name].machine} host, this is {machine}"
+            f"--arch {arch_name} needs a native ({arch.machine}) host, this is {machine}"
+        )
+    try:
+        lines = (BINFMT_DIR / arch.emulator).read_text().splitlines()
+    except OSError:
+        lines = []
+    # With the flag F the kernel keeps the emulator open, so that it is
+    # there for a container, which does not have its file.
+    flags = "".join(line for line in lines if line.startswith("flags:"))
+    if "enabled" not in lines or "F" not in flags:
+        raise SystemExit(
+            f"--arch {arch_name} needs a native ({arch.machine}) host or {arch.emulator} "
+            f"registered in {BINFMT_DIR} with the flag F (tests/e2e/README.md), this is {machine}"
         )
 
 
+def ask_titanium_press(arch: str, command: str) -> str:
+    """The output of a `titanium-press-e2e` command that has no input."""
+    return docker("run", "--rm", "--network", "none", "--platform", ARCHES[arch].platform,
+                  titanium_press_image(arch), command, capture=True).stdout
+
+
 def titanium_press_capabilities(arch: str) -> set[str]:
-    result = docker("run", "--rm", "--network", "none", titanium_press_image(arch), "capabilities",
-                    capture=True)
-    return {line.strip() for line in result.stdout.splitlines() if line.strip()}
+    output = ask_titanium_press(arch, "capabilities")
+    return {line.strip() for line in output.splitlines() if line.strip()}
 
 
 def run(
@@ -638,9 +670,8 @@ def run(
     inputs = corpus()
     with Run(arch, suite_name) as current:
         try:
-            version = docker("run", "--rm", "--network", "none", titanium_press_image(arch),
-                             "version", capture=True)
-            log(f"image: {version.stdout.strip()} ({ARCHES[arch].platform})")
+            version = ask_titanium_press(arch, "version").strip()
+            log(f"image: {version} ({ARCHES[arch].platform})")
             capabilities = titanium_press_capabilities(arch)
             log(f"titanium-press capabilities: {', '.join(sorted(capabilities)) or 'none'}")
 
