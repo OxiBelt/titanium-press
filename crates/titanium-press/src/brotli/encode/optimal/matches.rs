@@ -48,7 +48,7 @@ impl Match {
 }
 
 /// A table: the length of its keys and the binary logarithm of the most
-/// rows. Keys have 2 to 6 or 8 to 256 bytes.
+/// rows. Keys have 2 to 256 bytes.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Shape {
     pub(super) key: usize,

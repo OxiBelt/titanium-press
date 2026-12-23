@@ -48,11 +48,11 @@ const fn shape(key: usize, bits: u32) -> Shape {
 const LEVEL_10: Settings = Settings {
     shapes: &[
         shape(3, 16),
-        shape(5, 18),
-        shape(8, 19),
-        shape(12, 19),
-        shape(20, 18),
-        shape(48, 17),
+        shape(5, 19),
+        shape(8, 20),
+        shape(12, 20),
+        shape(20, 19),
+        shape(48, 18),
     ],
     long: 150,
     passes: &[Effort { rings: 1, slack: 4 }, Effort { rings: 2, slack: 4 }],
