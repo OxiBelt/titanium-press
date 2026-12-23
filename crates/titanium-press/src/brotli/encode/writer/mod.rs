@@ -14,6 +14,7 @@
 
 mod assign;
 mod bits;
+mod blocks;
 mod body;
 mod category;
 mod cluster;
@@ -24,6 +25,7 @@ mod greedy;
 mod map;
 mod plan;
 mod prefix;
+mod refine;
 mod split;
 mod symbols;
 #[cfg(test)]
@@ -37,14 +39,13 @@ use self::body::Body;
 use self::category::{Category, Histograms, Tools};
 use self::contexts::{ContextChooser, Literals};
 use self::distance::{DistanceChooser, DistanceCode};
-use self::greedy::Tuning;
 use self::plan::Planner;
 use self::prefix::Effort;
 use self::symbols::{LENGTHS, Symbols};
 use super::command::Command;
 use super::level::Level;
 use crate::brotli::codes::COMMAND_SYMBOLS;
-use crate::brotli::context::{self, DISTANCE_CONTEXTS, LITERAL_CONTEXTS};
+use crate::brotli::context::{DISTANCE_CONTEXTS, LITERAL_CONTEXTS};
 use crate::deflate::encode::writer::BitWriter;
 
 /// The most bytes of one meta-block.
@@ -53,13 +54,6 @@ pub(super) const MAX_META_BLOCK: usize = 1 << 24;
 /// About how many distances are looked at to choose their code at the levels
 /// below 4.
 const DISTANCE_SAMPLE: usize = 1 << 13;
-
-/// The least symbols in the pieces that are put into blocks.
-const PIECE: usize = 512;
-/// About the most pieces of a category at the levels below 10.
-const MAX_PIECES: usize = 512;
-/// The types that a piece is compared with from level 10 on.
-const MOST_COMPARED: usize = 128;
 
 /// How a meta-block is to be written.
 #[derive(Clone, Copy, Debug)]
@@ -95,8 +89,8 @@ pub(super) struct Writer {
     planner: Planner,
     chooser: DistanceChooser,
     contexts: ContextChooser,
-    /// A category in another form, to compare with.
-    other: Category,
+    /// The current category in other forms, to compare with.
+    others: [Category; 2],
 }
 
 impl Writer {
@@ -266,109 +260,6 @@ impl Writer {
         self.distance.map.clear();
         self.distance.map.resize(DISTANCE_CONTEXTS, 0);
         self.distance.code(counts, effort, &mut self.tools);
-    }
-
-    /// Divides the categories into blocks where that makes them smaller.
-    fn code_blocks(
-        &mut self,
-        literals: Literals<'_>,
-        level: Level,
-        effort: Effort,
-        contexts: bool,
-    ) {
-        let tuning = |symbols: usize| match level.get() {
-            0..10 => Tuning {
-                piece: PIECE.max(symbols / MAX_PIECES),
-                switch: 20 * cost::BIT,
-                compared: 4,
-                rounds: 0,
-            },
-            level => Tuning {
-                piece: PIECE / 2,
-                switch: 20 * cost::BIT,
-                compared: MOST_COMPARED,
-                rounds: if level == 10 { 2 } else { 5 },
-            },
-        };
-        let planner = &mut self.planner;
-        if self.symbols.literals != 0 {
-            let mut groups = [0; LITERAL_CONTEXTS];
-            let mut mode = 0;
-            if contexts {
-                let grouping = self.contexts.choose(literals, self.symbols.literals, 32);
-                (mode, groups) = (grouping.mode, grouping.group_of);
-            }
-            let width = planner.start(self.counts[0].row(0));
-            planner.symbols.reserve(self.symbols.literals);
-            let numbers = &planner.numbers;
-            let single = groups == [0; LITERAL_CONTEXTS];
-            if single {
-                literals.runs(|run, _| {
-                    let numbered = run.iter().map(|&byte| numbers[usize::from(byte)]);
-                    planner.symbols.extend(numbered);
-                });
-            } else {
-                let first = groups.map(|group| u16::from(group) * width);
-                let [last_table, second_table] = &context::LITERAL[usize::from(mode)];
-                literals.runs(|run, [mut last, mut second]| {
-                    planner.symbols.extend(run.iter().map(|&byte| {
-                        let id = last_table[usize::from(last)] | second_table[usize::from(second)];
-                        (last, second) = (byte, last);
-                        first[usize::from(id)] + numbers[usize::from(byte)]
-                    }));
-                });
-            }
-            planner.run(
-                &groups,
-                tuning(self.symbols.literals),
-                effort,
-                &mut self.tools,
-                &mut self.other,
-            );
-            if self.other.bits() < self.literal.bits() {
-                core::mem::swap(&mut self.literal, &mut self.other);
-                if !single {
-                    self.modes.resize(self.literal.split.type_count, mode);
-                }
-            }
-        }
-
-        planner.start(self.counts[1].row(0));
-        let commands = self.symbols.commands.iter();
-        let numbers = &planner.numbers;
-        planner
-            .symbols
-            .extend(commands.map(|&symbol| numbers[usize::from(symbol)]));
-        planner.run(
-            &[],
-            tuning(self.symbols.commands.len()),
-            effort,
-            &mut self.tools,
-            &mut self.other,
-        );
-        if self.other.bits() < self.command.bits() {
-            core::mem::swap(&mut self.command, &mut self.other);
-        }
-
-        if !self.symbols.distances.is_empty() {
-            let width = planner.start(self.counts[2].row(0));
-            let contexts = &self.symbols.distance_contexts;
-            let distances = self.symbols.distance_symbols.iter().zip(contexts);
-            let numbers = &planner.numbers;
-            planner.symbols.extend(distances.map(|(&symbol, &context)| {
-                u16::from(context) * width + numbers[usize::from(symbol)]
-            }));
-            planner.run(
-                &[0, 1, 2, 3],
-                tuning(self.symbols.distances.len()),
-                effort,
-                &mut self.tools,
-                &mut self.other,
-            );
-            if self.other.bits() < self.distance.bits() {
-                core::mem::swap(&mut self.distance, &mut self.other);
-            }
-        }
     }
 
     /// Puts everything in front of the first command into the header.

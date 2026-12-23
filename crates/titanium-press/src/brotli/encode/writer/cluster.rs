@@ -3,6 +3,8 @@
 use alloc::vec::Vec;
 
 use super::cost::{Stats, weigh};
+use super::greedy::Input;
+use super::split::Split;
 
 /// Histograms of items. An item has some rows, each with the counts for a
 /// prefix code of its own.
@@ -48,6 +50,23 @@ impl Table {
 
     pub(super) fn stats_of(&self, item: usize) -> &[Stats] {
         &self.stats[item * self.rows..][..self.rows]
+    }
+
+    /// Counts the symbols of each type of blocks as an item.
+    pub(super) fn count(&mut self, input: Input<'_>, split: &Split) {
+        self.reset(input.width, input.rows);
+        self.push_empty(split.type_count);
+        let size = self.size();
+        let mut rest = input.symbols;
+        for (&kind, &length) in split.types.iter().zip(&split.lengths) {
+            let (block, behind) = rest.split_at(length as usize);
+            rest = behind;
+            let counts = &mut self.counts[usize::from(kind) * size..][..size];
+            for &symbol in block {
+                counts[usize::from(symbol)] += 1;
+            }
+        }
+        self.update_stats();
     }
 
     /// Counts again what the counts say.
