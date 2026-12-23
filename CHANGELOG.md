@@ -6,6 +6,8 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: `checksum::Xxh64` computes XXH64, the checksum of
+  Zstandard frames.
 - `titanium-press`: with the `tokio` feature, the `pool` module decides
   which encoding and decoding operations go first, by a priority number.
   `pool::Pool` encodes and decodes whole inputs in the background,
