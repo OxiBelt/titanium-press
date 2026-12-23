@@ -85,11 +85,11 @@ class Arch:
 ARCHES: dict[str, Arch] = {
     "amd64": Arch("ubuntu-26.04", "x86_64-unknown-linux-musl", "linux/amd64", "x86_64"),
     "arm64": Arch("ubuntu-26.04-arm", "aarch64-unknown-linux-musl", "linux/arm64", "aarch64"),
-    # GitHub hosts no riscv64 runners. By default Rust links this target
-    # dynamically, and with the C compiler of the host, which cannot link for
-    # riscv64.
+    # A runner of RISE (tests/e2e/README.md); GitHub hosts none for riscv64.
+    # By default Rust links this target dynamically, and with the C compiler
+    # of the host, which cannot link for riscv64 on another architecture.
     "riscv64": Arch(
-        "ubuntu-26.04", "riscv64gc-unknown-linux-musl", "linux/riscv64", "riscv64",
+        "ubuntu-24.04-riscv", "riscv64gc-unknown-linux-musl", "linux/riscv64", "riscv64",
         emulator="qemu-riscv64",
         cargo_env={
             "CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_LINKER": "rust-lld",

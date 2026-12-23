@@ -56,7 +56,7 @@ class MatrixTest(unittest.TestCase):
     def test_runners_are_known_to_actionlint(self) -> None:
         config = (e2e.ROOT / ".github" / "actionlint.yaml").read_text()
         for arch in e2e.ARCHES.values():
-            if arch.runner.startswith("ubuntu-26.04"):
+            with self.subTest(runner=arch.runner):
                 self.assertIn(f"- {arch.runner}\n", config)
 
 

@@ -14,15 +14,16 @@ scenarios of one suite on one architecture per job.
 |---|---|---|
 | `amd64` | `ubuntu-26.04` | `x86_64-unknown-linux-musl` |
 | `arm64` | `ubuntu-26.04-arm` | `aarch64-unknown-linux-musl` |
-| `riscv64` | `ubuntu-26.04` (x86-64), titanium-press under QEMU | `riscv64gc-unknown-linux-musl` |
+| `riscv64` | `ubuntu-24.04-riscv` | `riscv64gc-unknown-linux-musl` |
 
-GitHub hosts no riscv64 runners. The `riscv64` jobs build titanium-press for
-riscv64 and run it with QEMU's user-mode emulation on an x86-64 runner. The
-suites' tools are those for x86-64 there, so these jobs check riscv64
-titanium-press against x86-64 tools. They show that the code is right on
-riscv64, not how fast it is, and not how a riscv64 processor or kernel
-behaves. titanium-press has no riscv64 kernels, so they run its portable
-code.
+GitHub hosts no riscv64 runners. `ubuntu-24.04-riscv` is a label of the
+[RISE RISC-V Runners](https://github.com/riseproject-dev/riscv-runner), a
+service that is free for open source projects and runs each job on a
+riscv64 machine of its own. Its GitHub App has to be installed on the
+organization and allowed for the repository. Without it, or while the
+service is down, the `riscv64` jobs wait for a runner. A fork has to install
+it too, or its own runs wait. titanium-press has no riscv64 kernels, so
+these jobs run its portable code.
 
 The matrix runs on Linux runners only. Windows and macOS have no Docker E2E
 jobs; their CI coverage is the unit test matrix of the
@@ -124,7 +125,8 @@ and `build-peer --suite`). `--arch` must match the host, unless `ARCHES` in
 `e2e.py` names an emulator for it and Linux has that registered for foreign
 binaries ("binfmt") with the flag `F`, which containers need. Only
 titanium-press is emulated then; the suite's tools are always those of the
-host. For riscv64, on Debian or Ubuntu:
+host. For riscv64 without its
+hardware, on Debian or Ubuntu:
 
 ```sh
 sudo apt-get install qemu-user-binfmt  # qemu-user-static before Ubuntu 26.04

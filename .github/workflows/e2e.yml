@@ -56,7 +56,8 @@ jobs:
     name: E2E ${{ matrix.arch }} vs ${{ matrix.description }}
     needs: matrix
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    # The riscv64 machines are much slower than the others.
+    timeout-minutes: 60
     permissions:
       contents: read
     strategy:
