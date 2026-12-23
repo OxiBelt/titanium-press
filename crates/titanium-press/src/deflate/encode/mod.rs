@@ -12,11 +12,11 @@ mod block;
 mod chain;
 mod codes;
 mod fast;
-mod huffman;
+pub(crate) mod huffman;
 mod level;
 mod ring;
 mod window;
-mod writer;
+pub(crate) mod writer;
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
