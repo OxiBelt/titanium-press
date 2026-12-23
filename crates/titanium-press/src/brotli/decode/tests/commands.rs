@@ -2,6 +2,7 @@
 
 use super::writer::{Bits, Block, Code, Map, Types};
 use super::*;
+use crate::brotli::codes::{command_symbol, copy_code};
 use crate::brotli::context;
 use crate::brotli::decode::bits::{Held, Reader, Stop};
 use crate::brotli::decode::block::{Blocks, COMMANDS, DISTANCES, LITERALS};
@@ -464,10 +465,7 @@ fn block_switches_choose_the_commands() {
     let mut block = Block::new(16);
     block.types[COMMANDS] = Some(Types { types: 2, first: 1 });
     // One and two literals, then two and three bytes to copy.
-    let code = |insert, copy| {
-        let symbol = crate::brotli::codes::command_symbol(insert, copy, false);
-        Code::new(704, &[(symbol, 1)])
-    };
+    let code = |insert, copy| Code::new(704, &[(command_symbol(insert, copy, false), 1)]);
     block.commands = vec![code(1, 0), code(2, 1)];
     check_block(
         &block,
@@ -516,6 +514,56 @@ fn block_switches_choose_the_distances() {
             block.switch(bits, DISTANCES, 0, 1);
         },
         &ok(b"abcccccddddxyzxyzxuvxuvxwww"),
+    );
+}
+
+#[test]
+fn blocks_have_the_layout_of_the_example_in_section_2() {
+    let mut expected = Vec::new();
+    for (literals, len, distance) in [("abx", 2, 2), ("", 4, 4), ("xy", 3, 3), ("a", 5, 4)] {
+        expected.extend_from_slice(literals.as_bytes());
+        copy(&mut expected, distance, len);
+    }
+    let mut block = Block::new(expected.len()).with_distances(0, 4);
+    block.types = [2, 2, 1].map(|first| Some(Types { types: 2, first }));
+    block.modes = vec![0; 2];
+    let map: Vec<_> = (0..128).map(|i| i / 64).collect();
+    block.maps = [&map[..], &[0, 0, 0, 0, 1, 1, 1, 1]].map(|map| Some(Map::plain(2, map)));
+    // Each type has two symbols of its own, with the codes 0 and 1.
+    let code = |alphabet, a, b| Code::new(alphabet, &[(a, 1), (b, 1)]);
+    let literals = [code(256, 97, 98), code(256, 120, 121)];
+    let distances = [code(68, 16, 17), code(68, 18, 19)];
+    let command = |insert, copy: u32| command_symbol(insert, copy_code(copy), false);
+    let commands = [
+        code(704, command(0, 4), command(3, 2)),
+        code(704, command(1, 5), command(2, 3)),
+    ];
+    block.literals = literals.to_vec();
+    block.commands = commands.to_vec();
+    block.distances = distances.to_vec();
+    check_block(
+        &block,
+        |block, bits| {
+            commands[0].put(bits, command(3, 2));
+            literals[0].put(bits, b'a'.into());
+            literals[0].put(bits, b'b'.into());
+            block.switch(bits, LITERALS, 2 + 1, 3);
+            literals[1].put(bits, b'x'.into());
+            distances[0].put(bits, 15 + 2);
+            commands[0].put(bits, command(0, 4));
+            block.switch(bits, DISTANCES, 2 + 1, 3);
+            distances[1].put(bits, 15 + 4);
+            block.switch(bits, COMMANDS, 2 + 1, 2);
+            commands[1].put(bits, command(2, 3));
+            literals[1].put(bits, b'x'.into());
+            literals[1].put(bits, b'y'.into());
+            distances[1].put(bits, 15 + 3);
+            commands[1].put(bits, command(1, 5));
+            block.switch(bits, LITERALS, 2, 1);
+            literals[0].put(bits, b'a'.into());
+            distances[1].put(bits, 15 + 4);
+        },
+        &Ok(expected),
     );
 }
 

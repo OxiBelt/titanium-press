@@ -165,6 +165,23 @@ fn simple_codes_have_up_to_four_symbols() {
 }
 
 #[test]
+fn the_code_of_the_example_in_section_3() {
+    let lengths = [3, 3, 3, 3, 3, 2, 4, 4].into_iter().enumerate();
+    let lengths: Vec<_> = lengths.map(|(i, len)| (65 + i, len)).collect();
+    let codes = [
+        ("010", b'A'),
+        ("011", b'B'),
+        ("100", b'C'),
+        ("101", b'D'),
+        ("110", b'E'),
+        ("00", b'F'),
+        ("1110", b'G'),
+        ("1111", b'H'),
+    ];
+    with_literal_code(|bits| Code::new(256, &lengths).describe(bits), &codes);
+}
+
+#[test]
 fn simple_codes_name_each_symbol_once() {
     let error = invalid(FormatError::InvalidSymbol);
     for symbols in [&[7, 7][..], &[1, 2, 1], &[1, 2, 3, 2]] {

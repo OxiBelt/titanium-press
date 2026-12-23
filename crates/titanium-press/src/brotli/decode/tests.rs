@@ -5,6 +5,7 @@ mod headers;
 mod writer;
 
 use self::writer::{Bits, Block};
+use super::bits::{Held, Reader};
 use super::*;
 use crate::brotli::FormatError;
 
@@ -133,6 +134,16 @@ fn store(data: &[u8]) -> Vec<u8> {
     }
     out.push(3);
     out
+}
+
+#[test]
+fn bits_are_packed_like_the_example_in_section_1() {
+    let bytes = [0b1001_0110, 0b1100_0101, 0b1110_0010];
+    let mut reader = Reader::new(&bytes, 0, Held::default());
+    // Two numbers, two codes with the first bit lowest, and a number.
+    let values = [3, 4, 3, 2, 12].map(|n| reader.take(n).unwrap());
+    assert_eq!(values, [6, 2, 0b011, 0b01, 3628]);
+    assert_eq!(reader.remaining(), 0);
 }
 
 #[test]
