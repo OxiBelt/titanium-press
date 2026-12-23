@@ -40,6 +40,12 @@ pub(super) fn word(len: usize, index: usize) -> &'static [u8] {
     &WORDS[start..start + len]
 }
 
+/// The first four bytes of a word, little-endian.
+pub(super) const fn first_bytes(len: usize, index: usize) -> u32 {
+    let at = OFFSETS[len] as usize + index * len;
+    u32::from_le_bytes([WORDS[at], WORDS[at + 1], WORDS[at + 2], WORDS[at + 3]])
+}
+
 /// What a transform does with the bytes of the word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Change {

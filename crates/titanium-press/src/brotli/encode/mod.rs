@@ -4,7 +4,10 @@
 //! the parse makes [`command::Command`]s, and one meta-block holds them.
 
 mod command;
+mod finder;
 mod level;
 mod writer;
+mod parse;
+mod words;
 
 pub use level::Level;
