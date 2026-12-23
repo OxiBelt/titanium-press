@@ -17,7 +17,7 @@ cargo-fuzz = true
 [workspace]
 
 [dependencies]
-titanium-press = { path = "../crates/titanium-press" }
+titanium-press = { path = "../crates/titanium-press", features = ["tokio"] }
 libfuzzer-sys = "0.4"
 
 [lints.rust]
@@ -101,6 +101,13 @@ bench = false
 [[bin]]
 name = "deflate_accel"
 path = "fuzz_targets/deflate_accel.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pool_contexts"
+path = "fuzz_targets/pool_contexts.rs"
 test = false
 doc = false
 bench = false

@@ -2,8 +2,9 @@
 
 A [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) project for the
 untrusted-input surfaces of titanium-press: the format detection of
-`titanium_press::Format`, the DEFLATE, zlib and gzip decoders and encoders
-and the I/O adapters over them, and the other formats as they land
+`titanium_press::Format`, the DEFLATE, zlib and gzip decoders and encoders,
+the I/O adapters over them, the pool that uses them for one stream after
+another, and the other formats as they land
 ([Roadmap](../docs/Roadmap.md)).
 
 The project is not a member of the workspace (the root `Cargo.toml`
@@ -28,6 +29,7 @@ returns without panicking.
 | `deflate_accel` | deflate | a container (raw, zlib, gzip), a level, a repeat count, piece sizes and sync flush points, per-step policy choices and a zlib dictionary, then data | under every `accel::Policy`, and with the policy changed on every write and flush, the encoder gives exactly the portable code's output, as do the one-shot functions; the output decodes back to the data |
 | `inflate_parallel` | deflate | a container (raw, zlib, gzip), a number of threads, an output limit, a mode, a level, a zlib window size, a repeat count, the bytes between flushes, corruptions and a truncation length, then a stream or data to compress into one | `inflate_parallel` and `decompress_parallel` give the output or the error of the serial functions |
 | `io_adapters` | io | a container (raw, zlib, gzip), reading or writing, decoder options, piece sizes and `WouldBlock` or `Interrupted` errors of the source or sink and of the calls, a level, flush points, then a stream or data | an `io::DecodeReader` gives the one-shot decoder's data or error and leaves the bytes after a stream in the source; an `io::EncodeWriter` without flushes gives the one-shot encoder's stream; after a flush all data so far decodes from the sink; what it writes reads back as the data |
+| `pool_contexts` | pool | the number of contexts a `pool::ContextPool` keeps, then several streams, each with a container (raw, zlib, gzip), encoding or decoding, whether it stops half-way, piece sizes, a level, flush points and data, or decoder options, output buffer sizes and a stream | an encoder that was used for the streams before writes the bytes of a new one; such a decoder gives the output, the progress or the error of a new one in every call |
 
 `src/lib.rs` holds the shared helpers: `input::Input` reads a fuzz input as
 a program (every read succeeds, so any input is valid), and `split` cuts

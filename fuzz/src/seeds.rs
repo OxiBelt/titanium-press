@@ -38,6 +38,7 @@ pub const TARGETS: &[Target] = &[
         inflate_parallel,
     ),
     ("io_adapters", crate::io_adapters, io_adapters),
+    ("pool_contexts", crate::pool_contexts, pool_contexts),
 ];
 
 fn format_detect() -> Vec<Vec<u8>> {
@@ -491,6 +492,43 @@ fn io_adapters() -> Vec<Vec<u8>> {
                 seeds.push(seed);
             }
         }
+    }
+    seeds
+}
+
+fn pool_contexts() -> Vec<Vec<u8>> {
+    let mut seeds = Vec::new();
+    for (i, (_, data)) in payloads().into_iter().enumerate() {
+        // Streams of every kind, one after another on the same contexts.
+        let mut seed = vec![(i % 3) as u8];
+        for step in 0..12u8 {
+            let container = step % 3;
+            let level = step.wrapping_mul(3).wrapping_add(i as u8) % 10;
+            let data = &data[..data.len().min(3000 * usize::from(step % 4 + 1))];
+            seed.push(container);
+            seed.push(step / 2);
+            put_short_field(
+                &mut seed,
+                [[].as_slice(), &[1, 50, 0]][usize::from(step) % 2],
+            );
+            if step % 2 == 0 {
+                seed.push(level);
+                seed.push([0, 0, 0b101][i % 3]);
+                seed.push(step % 4);
+                put_field(&mut seed, data);
+            } else {
+                seed.extend_from_slice(&options(i));
+                put_short_field(&mut seed, [[].as_slice(), &[9, 0]][i % 2]);
+                let level = Level::new(level).unwrap_or_default();
+                let stream = match container {
+                    0 => deflate::deflate(data, level),
+                    1 => zlib::compress(data, level),
+                    _ => gzip::compress(data, level),
+                };
+                put_field(&mut seed, &stream);
+            }
+        }
+        seeds.push(seed);
     }
     seeds
 }

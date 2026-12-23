@@ -52,6 +52,11 @@ the peer.
 - One-shot decompression of the DEFLATE family on several threads, with
   the results of the serial decoder. Landed.
 
+## Milestone 4: pools for asynchronous code
+
+- Reusable encoders and decoders (`titanium_press::pool::ContextPool`),
+  with the `pool_contexts` fuzz target. Landed.
+
 ## Later milestones
 
 The order is not fixed yet:

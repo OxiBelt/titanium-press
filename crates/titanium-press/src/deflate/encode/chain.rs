@@ -323,6 +323,15 @@ impl<const N: usize> Chains<N> {
         }
     }
 
+    /// Gives a new parser the settings of another level.
+    #[cfg(feature = "tokio")]
+    pub(super) fn set_config(&mut self, config: Config) {
+        self.level_depth = config.depth.div_ceil(4);
+        self.depth = self.level_depth;
+        self.nice = config.nice;
+        self.lazy = config.strategy == Strategy::Lazy;
+    }
+
     /// Makes everything but the tables as new.
     fn forget(&mut self) {
         // Names every field, so that none can be forgotten.

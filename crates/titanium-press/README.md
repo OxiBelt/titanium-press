@@ -88,9 +88,11 @@ titanium-press = { version = "...", features = ["tokio"] }
   Without it (`default-features = false`) the crate is `no_std` and needs
   only `alloc`; every format works the same, with the instructions that
   the build target has.
-- `tokio` (off by default): implements tokio's I/O traits for the adapters.
-  It uses only the traits of the `tokio` crate and enables none of its
-  features; the application chooses its runtime. Implies `std`.
+- `tokio` (off by default): implements tokio's I/O traits for the adapters
+  and adds the `pool` module, whose `ContextPool` lends encoders and
+  decoders that use the memory of earlier ones. It uses only the traits of
+  the `tokio` crate and enables none of its features; the application
+  chooses its runtime. Implies `std`.
 
 ## Requirements
 

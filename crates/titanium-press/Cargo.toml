@@ -23,8 +23,9 @@ default = ["std"]
 # run-time detection of processor instructions. Without it the crate is
 # `no_std` (with `alloc`) and uses the instructions of the build target.
 std = []
-# The I/O adapters also implement tokio's `AsyncRead` and `AsyncWrite`. Only
-# tokio's I/O traits are used, so none of its features is enabled.
+# The I/O adapters also implement tokio's `AsyncRead` and `AsyncWrite`, and
+# there is the `pool` module. Only tokio's I/O traits are used, so none of
+# its features is enabled.
 tokio = ["std", "dep:tokio"]
 
 [dependencies]

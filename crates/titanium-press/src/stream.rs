@@ -12,6 +12,9 @@
 //! | zlib | [`zlib::Decoder`] | [`zlib::Encoder`] |
 //! | gzip | [`gzip::Decoder`] | [`gzip::Encoder`] |
 //!
+//! With the `tokio` feature, so do the decoders and encoders of a
+//! `pool::ContextPool`, for each of these formats.
+//!
 //! ```
 //! use titanium_press::deflate::Level;
 //! use titanium_press::stream::Encode;
@@ -37,6 +40,8 @@
 use alloc::vec::Vec;
 
 use crate::deflate::{self, DecodeError, Progress};
+#[cfg(feature = "tokio")]
+use crate::pool;
 use crate::{gzip, zlib};
 
 mod sealed {
@@ -138,6 +143,8 @@ macro_rules! decode {
 decode!(deflate::Inflater, []);
 decode!(zlib::Decoder, []);
 decode!(gzip::Decoder, [accepts_input]);
+#[cfg(feature = "tokio")]
+decode!(pool::ContextDecoder, [accepts_input]);
 
 /// Implements [`Encode`] with the type's own methods.
 macro_rules! encode {
@@ -167,6 +174,8 @@ macro_rules! encode {
 encode!(deflate::Deflater);
 encode!(zlib::Encoder);
 encode!(gzip::Encoder);
+#[cfg(feature = "tokio")]
+encode!(pool::ContextEncoder);
 
 #[cfg(test)]
 mod tests {

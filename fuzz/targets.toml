@@ -100,3 +100,18 @@ sources = [
   "crates/titanium-press/src/io/**",
   "crates/titanium-press/src/stream.rs",
 ]
+
+# Encoders and decoders that a pool uses for one stream after another: what
+# a reset leaves of the stream before, in the pool and in the codecs.
+[targets.pool_contexts]
+topic = "pool"
+sources = [
+  "crates/titanium-press/src/pool.rs",
+  "crates/titanium-press/src/pool/contexts.rs",
+  "crates/titanium-press/src/deflate/encode/**",
+  "crates/titanium-press/src/deflate/inflate.rs",
+  "crates/titanium-press/src/deflate/mod.rs",
+  "crates/titanium-press/src/deflate/window.rs",
+  "crates/titanium-press/src/zlib/**",
+  "crates/titanium-press/src/gzip/**",
+]

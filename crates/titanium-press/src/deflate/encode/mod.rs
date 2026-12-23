@@ -194,6 +194,40 @@ impl Deflater {
         self.total_in = 0;
     }
 
+    /// Whether the encoder has allocations to use again: all but level 0.
+    #[cfg(feature = "tokio")]
+    pub(crate) const fn has_tables(&self) -> bool {
+        !matches!(self.engine, Engine::Stored(_))
+    }
+
+    /// Whether an encoder at `level` can use allocations of this one.
+    #[cfg(feature = "tokio")]
+    pub(crate) fn has_tables_for(&self, level: Level) -> bool {
+        match (&self.engine, level.config().strategy) {
+            (Engine::Fast(_), Strategy::Fast)
+            | (Engine::Chain(_), Strategy::Greedy | Strategy::Lazy) => true,
+            (Engine::Stored(_) | Engine::Fast(_) | Engine::Chain(_), _) => false,
+        }
+    }
+
+    /// Starts over at any point as a new encoder at `level`, with the same
+    /// allocations where that level can use them.
+    #[cfg(feature = "tokio")]
+    pub(crate) fn reset(&mut self, level: Level) {
+        let config = level.config();
+        match (&mut self.engine, config.strategy) {
+            (Engine::Stored(pending), Strategy::Stored) => pending.clear(),
+            (Engine::Fast(fast), Strategy::Fast) => fast.reset(),
+            (Engine::Chain(chain), Strategy::Greedy | Strategy::Lazy) => {
+                chain.reset();
+                chain.parser_mut().set_config(config);
+            }
+            _ => *self = Self::new(level),
+        }
+        self.writer = BitWriter::new();
+        self.total_in = 0;
+    }
+
     /// Compresses `input`, appending the compressed bytes completed so far
     /// to `output`. Some input may stay buffered until a later call.
     pub fn write(&mut self, input: &[u8], output: &mut Vec<u8>) {
@@ -227,6 +261,12 @@ impl Deflater {
     /// Emits the rest of the input as the final block and ends the stream
     /// on a byte boundary.
     pub fn finish(mut self, output: &mut Vec<u8>) {
+        self.end(output);
+    }
+
+    /// [`Deflater::finish`] for an encoder that is used again: until then it
+    /// takes no more input.
+    pub(crate) fn end(&mut self, output: &mut Vec<u8>) {
         match &mut self.engine {
             Engine::Fast(fast) => fast.finish(&mut self.writer, output),
             Engine::Chain(chain) => chain.finish(&mut self.writer, output),
