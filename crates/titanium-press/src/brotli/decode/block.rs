@@ -206,26 +206,32 @@ pub(super) const fn literal_contexts(entry: u32) -> (u32, u32) {
     ((value >> 8) & 0x3f, value >> 14)
 }
 
+/// What the lower part of the value of a distance entry is too large by, so
+/// that it is never negative: `4 << postfix` is at most this.
+const DISTANCE_OFFSET: u32 = 32;
+
 /// The table entry of a distance symbol, without its length: for a short
 /// code [`SHORT`] and the code, else what [`distance`] needs.
 ///
-/// The lowest eight bits of the value are the distance with all other bits
-/// zero, plus `4 << postfix`. The two behind them stand in front of the extra
-/// bits.
+/// The value has two parts. The upper two bits stand in front of the extra
+/// bits, and the distance is this number, shifted by `postfix`, plus the
+/// lower eight bits, minus [`DISTANCE_OFFSET`].
 pub(super) const fn distance_template(symbol: u32, postfix: u32, direct: u32) -> u32 {
     if symbol < 16 {
         return SHORT | template(symbol, 0);
     }
-    let offset = 4 << postfix;
     let code = symbol - 16;
     if code < direct {
-        return template(code + 1 + offset, 0);
+        return template(code + 1 + DISTANCE_OFFSET, 0);
     }
     let code = code - direct;
     let extra = 1 + (code >> (postfix + 1));
     let high = 2 | ((code >> postfix) & 1);
     let low = (code & ((1 << postfix) - 1)) + direct + 1;
-    template((high << 8) | low, extra)
+    template(
+        (high << 8) | (low + DISTANCE_OFFSET - (4 << postfix)),
+        extra,
+    )
 }
 
 /// The distance of an entry that is not [`SHORT`], with the value `extra` of
@@ -234,7 +240,7 @@ pub(super) const fn distance_template(symbol: u32, postfix: u32, direct: u32) ->
 pub(super) const fn distance(entry: u32, extra: u32, postfix: u32) -> u32 {
     let bits = total_bits(entry) - code_bits(entry);
     let number = ((value(entry) >> 8) << bits) + extra;
-    (number << postfix) + (value(entry) & 0xff) - (4 << postfix)
+    (number << postfix) + (value(entry) & 0xff) - DISTANCE_OFFSET
 }
 
 /// The last four distances, which short codes refer to.

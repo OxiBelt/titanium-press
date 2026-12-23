@@ -19,6 +19,8 @@ use crate::deflate::{copy_any, copy_chunked, copy_from_window};
 const IN_MARGIN: usize = 4 * 7 + 8;
 /// A copy in steps of 16 bytes may write so many bytes past its end.
 const OVERRUN: usize = 16;
+/// The most bits of a distance: a code and the extra bits.
+const DISTANCE_BITS: u32 = 15 + 24;
 
 /// Finds the entry of the next code in the table that starts at `start`,
 /// with `root` bits, and uses up the code and its extra bits. Returns the
@@ -203,15 +205,16 @@ impl Core {
             let mut distance = last_distances.last();
             let mut is_new = false;
             if !command.repeat {
-                if r.remaining() < IN_MARGIN {
-                    break (State::Distance, Ok(()));
-                }
-                r.refill();
-                if distances.left == 0 {
-                    if let Err(stop) = distances.switch(&mut r, tables) {
-                        break (State::Distance, Err(stop));
+                if r.count < DISTANCE_BITS || distances.left == 0 {
+                    if r.remaining() < IN_MARGIN {
+                        break (State::Distance, Ok(()));
                     }
-                    distance_tables = block.distances[distances.current];
+                    if distances.left == 0 {
+                        if let Err(stop) = distances.switch(&mut r, tables) {
+                            break (State::Distance, Err(stop));
+                        }
+                        distance_tables = block.distances[distances.current];
+                    }
                     r.refill();
                 }
                 distances.left -= 1;
