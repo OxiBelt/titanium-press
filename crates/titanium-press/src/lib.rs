@@ -30,6 +30,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod accel;
+pub mod brotli;
 pub mod checksum;
 pub mod deflate;
 mod format;
