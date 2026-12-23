@@ -4,6 +4,8 @@
 //! the parse makes [`command::Command`]s, and one meta-block holds them.
 
 mod command;
+mod finder;
 mod level;
+mod parse;
 
 pub use level::Level;
