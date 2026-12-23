@@ -29,7 +29,7 @@
 //! A stream chooses the size of its window, from 1 KiB to 16 MiB. The
 //! streaming decoder holds it, but never more than twice the output so far:
 //! it grows in powers of two. The decoding tables take what the prefix codes
-//! of the stream need, usually some 100 KiB and at most 3 MiB.
+//! of the stream need: usually some 100 KiB, at most a few MiB.
 //!
 //! Malformed input is an error, never a panic. A few bytes of Brotli can
 //! stand for megabytes of output; [`DecodeOptions::max_output`] bounds the

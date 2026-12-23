@@ -4,6 +4,7 @@
 use super::writer::{Bits, Block, Code, Map, Types};
 use super::*;
 
+/// A generator of random numbers, which starts with any but 0.
 struct Random(u32);
 
 impl Random {
@@ -39,9 +40,9 @@ impl Random {
         let mut code = vec![0; alphabet];
         for len in lengths {
             let start = self.below(first);
-            let free = (0..first).map(|i| (start + i) % first);
-            let symbol = free.into_iter().find(|&i| code[i] == 0).unwrap();
-            code[symbol] = len.max(1);
+            let mut symbols = (start..start + first).map(|i| i % first);
+            let unused = symbols.find(|&symbol| code[symbol] == 0).unwrap();
+            code[unused] = len.max(1);
         }
         Code(code)
     }
@@ -74,6 +75,7 @@ impl Random {
         })
     }
 
+    /// A meta-block without a length.
     fn block(&mut self) -> Block {
         let postfix = self.below(4) as u32;
         let direct = self.below(16) << postfix;
@@ -93,7 +95,7 @@ impl Random {
         block.literals = (0..codes[0]).map(|_| self.code(256, 256, most)).collect();
         // The first commands have short lengths, and the first distances are
         // short.
-        block.commands = (0..codes[1]).map(|_| self.code(704, 450, 50)).collect();
+        block.commands = (0..codes[1]).map(|_| self.code(704, 384, 50)).collect();
         let (short, all) = (24 + direct + (8 << postfix), 16 + direct + (48 << postfix));
         block.distances = (0..codes[2]).map(|_| self.code(all, short, 24)).collect();
         block
