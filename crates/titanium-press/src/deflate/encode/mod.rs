@@ -20,6 +20,8 @@ mod writer;
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+#[cfg(feature = "std")]
+use core::num::NonZeroUsize;
 
 pub use level::Level;
 
@@ -29,6 +31,9 @@ use fast::Fast;
 use level::Strategy;
 use window::Stream;
 use writer::BitWriter;
+
+#[cfg(feature = "std")]
+use super::parallel;
 
 /// A streaming raw DEFLATE encoder.
 ///
@@ -150,6 +155,18 @@ impl Deflater {
         deflater
     }
 
+    /// After a [`Deflater::flush`], starts over as
+    /// [`Deflater::with_dictionary`] does, with the same allocations.
+    #[cfg(feature = "std")]
+    pub(super) fn restart(&mut self, dictionary: &[u8]) {
+        match &mut self.engine {
+            Engine::Fast(fast) => fast.reset(dictionary),
+            Engine::Chain(chain) => chain.reset(dictionary),
+            Engine::Stored(_) => {}
+        }
+        self.total_in = 0;
+    }
+
     /// Compresses `input`, appending the compressed bytes completed so far
     /// to `output`. Some input may stay buffered until a later call.
     pub fn write(&mut self, input: &[u8], output: &mut Vec<u8>) {
@@ -241,6 +258,35 @@ pub fn deflate(input: &[u8], level: Level) -> Vec<u8> {
     let mut deflater = Deflater::new(level);
     deflater.write(input, &mut output);
     deflater.finish(&mut output);
+    output
+}
+
+/// Compresses `input` into a raw DEFLATE stream in one call on up to
+/// `threads` threads, one of which is the calling one.
+///
+/// The result is the same as that of [`deflate`]. Each thread compresses
+/// one [segment](Deflater#segments) after the other, so an input of up to
+/// [`Deflater::SEGMENT_LEN`] bytes uses one thread, and a longer one at
+/// most a thread per segment. Level 0 uses one thread.
+///
+/// ```
+/// use std::thread::available_parallelism;
+/// use titanium_press::deflate::{Level, deflate, deflate_parallel};
+///
+/// let input = b"hello, hello ".repeat(200_000);
+/// let threads = available_parallelism()?;
+/// let output = deflate_parallel(&input, Level::DEFAULT, threads);
+/// assert!(output == deflate(&input, Level::DEFAULT));
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[cfg(feature = "std")]
+#[must_use]
+pub fn deflate_parallel(input: &[u8], level: Level, threads: NonZeroUsize) -> Vec<u8> {
+    if !parallel::splits(input.len(), level, threads) {
+        return deflate(input, level);
+    }
+    let (mut output, ()) = parallel::compress(&[], input, level, threads, 0);
+    output.shrink_to_fit();
     output
 }
 
