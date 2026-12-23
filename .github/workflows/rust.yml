@@ -83,11 +83,13 @@ jobs:
   # changes early. Nightly failures are reported without failing the run.
   # macOS runs on macOS 27 arm64 only; GitHub labels that image `xcode-27`
   # (there is no `macos-27` label). Windows runs on x86-64 and on Windows 11
-  # arm64.
+  # arm64. `ubuntu-24.04-riscv` is a riscv64 machine of the RISE RISC-V
+  # Runners (docs/Maintenance.md#ci-and-automation), much slower than the
+  # others.
   test:
     name: Test (${{ matrix.toolchain }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     continue-on-error: ${{ matrix.toolchain == 'nightly' }}
     permissions:
       contents: read
@@ -97,6 +99,7 @@ jobs:
         os:
           - ubuntu-26.04
           - ubuntu-26.04-arm
+          - ubuntu-24.04-riscv
           - xcode-27
           - windows-latest
           - windows-11-arm

@@ -33,7 +33,7 @@ of the digest-pinned images of the
 [end-to-end peers](../tests/e2e/README.md). Review the generated changes
 before merging; there is no automatic merge.
 
-The `riscv64` jobs of the Docker E2E workflow run on the third-party
+The riscv64 jobs of the Rust and Docker E2E workflows run on the third-party
 [RISE RISC-V Runners](../tests/e2e/README.md#matrix), whose GitHub App
 registers self-hosted runners for the organization. They are for tests only:
 no job there has secrets or builds a release. The release preflight needs
