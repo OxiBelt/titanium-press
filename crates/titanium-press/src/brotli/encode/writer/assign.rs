@@ -6,27 +6,37 @@ use alloc::vec::Vec;
 use super::cost::BIT;
 use super::split::Split;
 
+/// The types that are looked at together. Their number is rounded up to a
+/// multiple of this, so that no single types are left over.
+const LANES: usize = 16;
+
 /// The bits that a symbol takes with each type, in units of 2^-8 bits.
 #[derive(Clone, Debug, Default)]
 pub(super) struct SymbolCosts {
     types: usize,
-    costs: Vec<i16>,
+    /// The costs of a symbol are `types.div_ceil(LANES)` entries.
+    costs: Vec<[i16; LANES]>,
 }
 
 impl SymbolCosts {
     /// More than any symbol costs, in bits. A path never costs more than
-    /// this and a switch above the best one, which fits an `i16`.
+    /// a switch above the best one, so two of these and a switch fit into an
+    /// `i16`.
     const MOST: u64 = 40;
 
-    /// Starts with costs of 0 for so many symbols and types.
+    /// Starts with so many symbols and types, without their costs.
     pub(super) fn reset(&mut self, symbols: usize, types: usize) {
         self.types = types;
         self.costs.clear();
-        self.costs.resize(symbols * types, 0);
+        // The types that only fill up the last entry are never the best.
+        let missing = 2 * Self::short(Self::MOST * BIT);
+        self.costs
+            .resize(symbols * types.div_ceil(LANES), [missing; LANES]);
     }
 
     pub(super) fn set(&mut self, symbol: usize, kind: usize, cost: u64) {
-        self.costs[symbol * self.types + kind] = Self::short(cost);
+        let entry = symbol * self.types.div_ceil(LANES) + kind / LANES;
+        self.costs[entry][kind % LANES] = Self::short(cost);
     }
 
     /// A cost in the smaller unit.
@@ -45,10 +55,10 @@ const WINDOW: usize = 1 << 16;
 #[derive(Clone, Debug, Default)]
 pub(super) struct Assigner {
     /// What the best path that ends in each type costs above the best one.
-    paths: Vec<i16>,
+    paths: Vec<[i16; LANES]>,
     /// For each symbol of the window and each type, whether the best path
     /// changes to it behind the symbol, and whether it is the best one.
-    marks: Vec<u8>,
+    marks: Vec<[u8; LANES]>,
     /// The blocks of a window, from its end.
     blocks: Vec<(u8, u32)>,
 }
@@ -64,21 +74,20 @@ impl Assigner {
         switch: u64,
         split: &mut Split,
     ) {
-        let types = costs.types;
+        let entries = costs.types.div_ceil(LANES);
         let switch = SymbolCosts::short(switch);
         split.types.clear();
         split.lengths.clear();
-        split.type_count = types;
+        split.type_count = costs.types;
         self.paths.clear();
-        self.paths.resize(types, 0);
+        self.paths.resize(entries, [0; LANES]);
         for window in symbols.chunks(WINDOW) {
-            self.marks.clear();
-            self.marks.resize(window.len() * types, 0);
-            for (&symbol, marks) in window.iter().zip(self.marks.chunks_exact_mut(types)) {
-                let costs = &costs.costs[usize::from(symbol) * types..][..types];
+            self.marks.resize(window.len() * entries, [0; LANES]);
+            for (&symbol, marks) in window.iter().zip(self.marks.chunks_exact_mut(entries)) {
+                let costs = &costs.costs[usize::from(symbol) * entries..][..entries];
                 step(&mut self.paths, costs, switch, marks);
             }
-            self.trace_back(window.len(), types);
+            self.trace_back(window.len(), entries);
             for &(kind, length) in self.blocks.iter().rev() {
                 match (split.types.last(), split.lengths.last_mut()) {
                     (Some(&last), Some(sum)) if last == kind => *sum += length,
@@ -90,26 +99,24 @@ impl Assigner {
             }
             // The next window goes on from the type that this one ends with.
             if let Some(&last) = split.types.last() {
-                self.paths.fill(switch);
-                self.paths[usize::from(last)] = 0;
+                self.paths.fill([switch; LANES]);
+                self.paths.as_flattened_mut()[usize::from(last)] = 0;
             }
         }
     }
 
     /// Follows the best path back through the marks of a window.
-    fn trace_back(&mut self, len: usize, types: usize) {
+    fn trace_back(&mut self, len: usize, entries: usize) {
         self.blocks.clear();
+        let marks_at = |at: usize| self.marks[at * entries..][..entries].as_flattened();
         let cheapest = |at: usize| {
-            let marks = &self.marks[at * types..][..types];
-            marks
-                .iter()
-                .position(|&mark| mark & CHEAPEST != 0)
-                .unwrap_or(0)
+            let best = marks_at(at).iter().position(|&mark| mark & CHEAPEST != 0);
+            best.unwrap_or(0)
         };
         let mut kind = cheapest(len - 1);
         let mut end = len;
         for at in (0..len - 1).rev() {
-            if self.marks[at * types + kind] & SWITCHED != 0 {
+            if marks_at(at)[kind] & SWITCHED != 0 {
                 let before = cheapest(at);
                 if before != kind {
                     self.blocks.push((kind as u8, (end - at - 1) as u32));
@@ -121,18 +128,41 @@ impl Assigner {
     }
 }
 
+/// The least of all lanes, found by halves.
+#[inline(always)]
+fn least_of(mut lanes: [i16; LANES]) -> i16 {
+    let mut half = LANES / 2;
+    while half != 0 {
+        for i in 0..half {
+            lanes[i] = lanes[i].min(lanes[i + half]);
+        }
+        half /= 2;
+    }
+    lanes[0]
+}
+
 /// Goes one symbol further on the best path to each type.
 #[inline]
-fn step(paths: &mut [i16], costs: &[i16], switch: i16, marks: &mut [u8]) {
-    let mut least = i16::MAX;
-    for (path, &cost) in paths.iter_mut().zip(costs) {
-        *path += cost;
-        least = least.min(*path);
+fn step(
+    paths: &mut [[i16; LANES]],
+    costs: &[[i16; LANES]],
+    switch: i16,
+    marks: &mut [[u8; LANES]],
+) {
+    let mut least = [i16::MAX; LANES];
+    for (paths, costs) in paths.iter_mut().zip(costs) {
+        for ((path, cost), least) in paths.iter_mut().zip(costs).zip(&mut least) {
+            *path += cost;
+            *least = (*least).min(*path);
+        }
     }
-    for (path, mark) in paths.iter_mut().zip(marks) {
-        let above = *path - least;
-        *mark = u8::from(above >= switch) * SWITCHED + u8::from(above == 0) * CHEAPEST;
-        *path = above.min(switch);
+    let least = least_of(least);
+    for (paths, marks) in paths.iter_mut().zip(marks) {
+        for (path, mark) in paths.iter_mut().zip(marks) {
+            let above = *path - least;
+            *mark = u8::from(above >= switch) * SWITCHED + u8::from(above == 0) * CHEAPEST;
+            *path = above.min(switch);
+        }
     }
 }
 

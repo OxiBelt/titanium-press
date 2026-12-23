@@ -53,7 +53,8 @@ const fn rounds(level: Level, types: usize, switch: u64) -> Rounds {
     Rounds {
         types,
         switch: switch * BIT,
-        count: if highest { 10 } else { 6 },
+        apart: if highest { 5 } else { 3 },
+        joining: if highest { 3 } else { 2 },
         with_contexts: if highest { 2 } else { 1 },
     }
 }

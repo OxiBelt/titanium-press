@@ -2,8 +2,8 @@
 //!
 //! At first, every stretch of the symbols is a type. Each round assigns
 //! every symbol to the type where it costs least, with a price for each
-//! change of the type, and counts the symbols of the types again. Types that
-//! turn out to be similar are joined.
+//! change of the type, and counts the symbols of the types again. After some
+//! rounds, types that turned out to be similar are joined in each of them.
 
 use super::assign::{Assigner, SymbolCosts};
 use super::cluster::{Clusters, Table};
@@ -18,8 +18,10 @@ pub(super) struct Rounds {
     pub(super) types: usize,
     /// The bits of a switch to another block.
     pub(super) switch: u64,
-    /// The number of rounds.
-    pub(super) count: u32,
+    /// The number of rounds before similar types are joined.
+    pub(super) apart: u32,
+    /// The number of rounds that join them.
+    pub(super) joining: u32,
     /// The number of rounds that take the contexts into account.
     pub(super) with_contexts: u32,
 }
@@ -51,15 +53,21 @@ impl Refiner {
         }
         split.type_count = split.types.len();
         self.types.count(input, split);
-        for _ in 0..rounds.count {
+        for round in 0..rounds.apart + rounds.joining {
+            if split.type_count == 1 {
+                return;
+            }
             self.set_costs();
             self.assigner
                 .run(input.symbols, &self.costs, rounds.switch, split);
             split.rename_in_order();
             self.types.count(input, split);
+            if round >= rounds.apart {
+                self.clusters.run(&mut self.types, 8 * BIT, MAX_TYPES);
+                split.rename(&self.clusters.names);
+                self.types.count(input, split);
+            }
         }
-        self.clusters.run(&mut self.types, 8 * BIT, MAX_TYPES);
-        split.rename(&self.clusters.names);
     }
 
     /// Finds the costs of the symbols with each type.
