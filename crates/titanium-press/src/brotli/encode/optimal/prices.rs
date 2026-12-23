@@ -182,6 +182,11 @@ impl Counts {
     }
 }
 
+/// Most contexts of a short segment have no literals.
+fn is_empty(counts: &[u32; 256]) -> bool {
+    *counts == [0; 256]
+}
+
 /// The price of all literals with a code for each context.
 fn entropy(contexts: &Contexts) -> u64 {
     let entropy = |counts: &[u32; 256]| {
@@ -189,7 +194,11 @@ fn entropy(contexts: &Contexts) -> u64 {
         let price = |&count: &u32| u64::from(count) * u64::from(total - log2(count));
         counts.iter().map(price).sum::<u64>()
     };
-    contexts.iter().map(entropy).sum()
+    contexts
+        .iter()
+        .filter(|counts| !is_empty(counts))
+        .map(entropy)
+        .sum()
 }
 
 /// The prices of the commands that start in a region.
@@ -254,6 +263,8 @@ const ANYWHERE: u32 = 1;
 const BOTH: u32 = NEAR + ANYWHERE;
 /// How many literals of the segment count in each context.
 const PRIOR: u64 = 32;
+/// How much more a distance counts in its own context than in the others.
+const IN_CONTEXT: u32 = 4;
 
 impl Prices {
     /// The prices of commands at a position of the segment.
@@ -336,17 +347,25 @@ impl Prices {
             .collect();
         let anywhere = symbol_prices(&all.literals, 0);
         let total = u64::from(all.literals.iter().sum::<u32>().max(1));
+        let in_context = |counts: &[u32; 256]| {
+            let mut mixed = [0; 256];
+            for (i, mixed) in mixed.iter_mut().enumerate() {
+                let prior = u64::from(all.literals[i]) * PRIOR * 256 / total;
+                *mixed = counts[i] * 256 + prior as u32;
+            }
+            let total = log2(mixed.iter().sum());
+            mixed.map(|count| (total - log2(count)).min(LONGEST_CODE))
+        };
+        let unused = in_context(&[0; 256]);
         let contexts: Vec<_> = statistics
             .contexts
             .iter()
             .map(|counts| {
-                let mut mixed = [0; 256];
-                for (i, mixed) in mixed.iter_mut().enumerate() {
-                    let prior = u64::from(all.literals[i]) * PRIOR * 256 / total;
-                    *mixed = counts[i] * 256 + prior as u32;
+                if is_empty(counts) {
+                    unused
+                } else {
+                    in_context(counts)
                 }
-                let total = log2(mixed.iter().sum());
-                mixed.map(|count| (total - log2(count)).min(LONGEST_CODE))
             })
             .collect();
         let mode = statistics.mode;
@@ -366,14 +385,27 @@ impl Prices {
 
 fn learn_table(near: &Counts, all: &Counts) -> Table {
     let commands = symbol_prices(&mix(&near.commands, &all.commands), BOTH);
-    let mut distances = [0; DISTANCE_SYMBOLS];
-    for (near, all) in near.distances.iter().zip(&all.distances) {
-        for (sum, mixed) in distances.iter_mut().zip(mix(near, all)) {
-            *sum += mixed;
+    let mut distances = [[0; DISTANCE_SYMBOLS]; context::DISTANCE_CONTEXTS];
+    let mut sums = [0; DISTANCE_SYMBOLS];
+    for (mixed, (near, all)) in distances
+        .iter_mut()
+        .zip(near.distances.iter().zip(&all.distances))
+    {
+        *mixed = mix(near, all);
+        for (sum, mixed) in sums.iter_mut().zip(mixed) {
+            *sum += *mixed;
         }
     }
-    let distances = symbol_prices(&distances, BOTH);
-    Table::new(|symbol| commands[symbol], |_, symbol| distances[symbol])
+    let distances = distances.map(|mut counts| {
+        for (count, sum) in counts.iter_mut().zip(&sums) {
+            *count = *count * IN_CONTEXT + sum;
+        }
+        symbol_prices(&counts, BOTH)
+    });
+    Table::new(
+        |symbol| commands[symbol],
+        |context, symbol| distances[context][symbol],
+    )
 }
 
 /// How much each symbol counts.
@@ -400,4 +432,38 @@ fn symbol_prices<const N: usize>(counts: &[u32; N], missing: u32) -> [u32; N] {
             (total - log2(count)).max(BIT)
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn logarithms_are_exact_to_a_step_and_never_fall() {
+        for bits in 0..32 {
+            assert_eq!(log2(1 << bits), bits * BIT);
+        }
+        // 64 * log2(3) = 101.4 and 64 * log2(1000) = 637.8
+        assert_eq!((log2(3), log2(1000)), (101, 638));
+        assert!((1..5000).all(|n| log2(n) <= log2(n + 1)));
+    }
+
+    #[test]
+    fn a_symbol_costs_less_the_more_often_it_occurs() {
+        let prices = symbol_prices(&[8, 0, 4, 4, 0, 0, 0, 0], 1);
+        assert_eq!(prices[0], BIT);
+        assert_eq!(prices[2..4], [2 * BIT; 2]);
+        assert!(prices[1] > 4 * BIT);
+    }
+
+    #[test]
+    fn distance_symbols_have_their_extra_bits() {
+        // RFC 7932 section 4: without direct codes and postfix bits.
+        let first = |symbol: usize| (16..).find(|&code| distance_symbol(code) == symbol);
+        assert_eq!(first(16), Some(16));
+        for symbol in 16..40 {
+            let (from, to) = (first(symbol).unwrap(), first(symbol + 1).unwrap());
+            assert_eq!(to - from, 1 << distance_bits(symbol));
+        }
+    }
 }

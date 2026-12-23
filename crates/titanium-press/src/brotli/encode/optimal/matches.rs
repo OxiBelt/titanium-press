@@ -48,7 +48,7 @@ impl Match {
 }
 
 /// A table: the length of its keys and the binary logarithm of the most
-/// rows. Keys have 2 to 6, 8 to 256 bytes.
+/// rows. Keys have 2 to 6 or 8 to 256 bytes.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Shape {
     pub(super) key: usize,
@@ -56,8 +56,12 @@ pub(super) struct Shape {
 }
 
 /// The entries of a row.
-const WAYS: usize = 4;
-type Row = [u32; WAYS];
+const WAYS: usize = 8;
+
+/// The latest positions with the same hash, newest first.
+#[derive(Clone, Copy)]
+#[repr(align(32))]
+struct Row([u32; WAYS]);
 
 /// An entry has a position, as an offset from an origin, and above it some
 /// more bits of the hash. 0 stands for no position.
@@ -186,7 +190,7 @@ impl Table {
         Self {
             key: shape.key,
             bits,
-            rows: vec![[0; WAYS]; 1 << bits],
+            rows: vec![Row([0; WAYS]); 1 << bits],
             next: 0,
         }
     }
@@ -244,7 +248,8 @@ impl Table {
             let row = &mut rows[(hash >> TAG_BITS) as usize & mask];
             let entry = (first + i as u32) | (hash as u32) << POSITION_BITS;
             let before = *row;
-            *row = [entry, before[0], before[1], before[2]];
+            row.0.copy_within(..WAYS - 1, 1);
+            row.0[0] = entry;
             visit(i, entry, before);
         }
     }
@@ -265,7 +270,7 @@ impl Finder {
             hashes: Box::new([[0; BATCH + MAX_KEY]; 5]),
             batch: Box::new(Batch {
                 found: [0; BATCH],
-                distances: [[[0; WAYS]; BATCH]; MAX_TABLES],
+                distances: [[Row([0; WAYS]); BATCH]; MAX_TABLES],
             }),
             batch_start: 0,
         }
@@ -303,7 +308,7 @@ impl Finder {
         let origin = first.unwrap_or(0) as i64 - self.window as i64 - 1;
         let by = u32::try_from(origin - self.origin).unwrap_or(POSITION);
         for table in &mut self.tables {
-            for entry in table.rows.as_flattened_mut() {
+            for entry in table.rows.iter_mut().flat_map(|row| &mut row.0) {
                 *entry = (*entry & !POSITION) | (*entry & POSITION).saturating_sub(by);
             }
         }
@@ -357,12 +362,12 @@ impl Finder {
             let visit = |i: usize, entry: u32, row: Row| {
                 if FIND {
                     // An entry with another tag gives a large number.
-                    let row = row.map(|candidate| entry.wrapping_sub(candidate));
+                    let row = row.0.map(|candidate| entry.wrapping_sub(candidate));
                     let near = row.iter().fold(0, |bits, &distance| {
                         bits << 1 | u64::from(distance <= window)
                     });
                     found[i % BATCH] |= near << (WAYS * t);
-                    distances[i % BATCH] = row;
+                    distances[i % BATCH] = Row(row);
                 }
             };
             table.enter(data, &self.hashes, positions.clone(), first, visit);
@@ -445,7 +450,7 @@ impl Finder {
                 best = self.tables[table].key - 1;
                 beyond = nearest;
             }
-            let distance = self.batch.distances[table][i][WAYS - 1 - bit % WAYS];
+            let distance = self.batch.distances[table][i].0[WAYS - 1 - bit % WAYS];
             if distance >= beyond || best >= limit {
                 continue;
             }
@@ -464,6 +469,103 @@ impl Finder {
                 nearest = nearest.min(distance);
                 matches.push(Match::of_word(distance, len, 0));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHAPES: [Shape; 3] = [
+        Shape { key: 3, bits: 8 },
+        Shape { key: 8, bits: 9 },
+        Shape { key: 20, bits: 9 },
+    ];
+
+    /// How far in front of `end` the entries of each row are that lie in the
+    /// window.
+    fn entries(finder: &Finder, end: usize) -> Vec<Vec<i64>> {
+        let last = end as i64 - finder.origin;
+        let rows = finder.tables.iter().flat_map(|table| &table.rows);
+        let row = |row: &Row| {
+            let positions = row.0.iter().map(|entry| i64::from(entry & POSITION));
+            positions
+                .filter(|&position| position != 0)
+                .map(|position| last - position)
+                .filter(|&distance| distance <= finder.window as i64)
+                .collect()
+        };
+        rows.map(row).collect()
+    }
+
+    fn data(seed: usize, len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|i| ((i * i / 7 + seed) % 61 % 5) as u8)
+            .collect()
+    }
+
+    #[test]
+    fn old_entries_stay_out_of_the_window_when_the_positions_run_out() {
+        let window = (1 << 20) - 16;
+        let new = || Finder::new(&SHAPES, window, 2000);
+        let mut old = new();
+        // Each round moves the positions on by more than a window, so this
+        // is more than there are.
+        for round in 0..80 {
+            let data = data(round, 1500 + round);
+            let mut fresh = new();
+            fresh.prime(&data, data.len());
+            old.reset();
+            old.prime(&data, data.len());
+            assert!(entries(&old, data.len()) == entries(&fresh, data.len()));
+        }
+    }
+
+    #[test]
+    fn entries_stay_when_the_origin_moves() {
+        let window = 1000;
+        let data = data(3, 9000);
+        let mut old = Finder::new(&SHAPES, window, data.len());
+        // Some position between 2000 and 3000 is the first without an entry.
+        old.origin -= i64::from(POSITION) - 2500;
+        let mut dropped = 0;
+        for end in (500..data.len()).step_by(500) {
+            old.prime(&data[dropped..], end - dropped);
+            let mut fresh = Finder::new(&SHAPES, window, data.len());
+            fresh.prime(&data, end);
+            assert!(entries(&old, end - dropped) == entries(&fresh, end));
+            if end > dropped + 2 * window {
+                old.rebase(window);
+                dropped += window;
+            }
+        }
+    }
+
+    #[test]
+    fn a_search_finds_the_nearest_match_of_each_length() {
+        let data = data(1, 1200);
+        // The rows have room for all positions with the same key.
+        let shapes = [Shape { key: 3, bits: 16 }];
+        let mut finder = Finder::new(&shapes, 100, 1 << 19);
+        finder.begin(&data, 0);
+        for at in 0..data.len() {
+            let mut found = Vec::new();
+            let longest = finder.search(&data, at, at.min(100), 40, &mut found);
+            let mut best = 2;
+            let mut expected = Vec::new();
+            for distance in 1..=at.min(100) {
+                let len = common_prefix(&data, at - distance, at, data.len() - at);
+                if len > best {
+                    best = len;
+                    expected.push(Match::of_word(distance as u32, len, 0));
+                }
+            }
+            assert_eq!(longest, if best > 2 { best } else { 1 });
+            if best > 40 {
+                expected.drain(..expected.len() - 1);
+            }
+            assert_eq!(found, expected, "{at}");
         }
     }
 }

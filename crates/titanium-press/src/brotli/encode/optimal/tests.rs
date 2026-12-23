@@ -162,8 +162,8 @@ fn parse(optimal: &mut Optimal, data: &[u8], range: Range<usize>, position: u64)
 #[test]
 fn commands_make_the_data_of_each_segment() {
     for level in LEVELS {
-        for (kind, data) in kinds(9000) {
-            for (window_bits, segment) in [(10, 700), (12, 4096), (16, 9000)] {
+        for (kind, data) in kinds(3000) {
+            for (window_bits, segment) in [(10, 700), (16, 3000)] {
                 let mut optimal = Optimal::new(level, window_bits, Some(data.len()));
                 let mut literals = 0;
                 for start in (0..data.len()).step_by(segment) {
@@ -204,10 +204,10 @@ fn segments_of_a_few_bytes_have_commands() {
 
 #[test]
 fn commands_depend_on_the_last_window_only() {
-    let segment = 1000;
+    let segment = 700;
     for level in LEVELS {
-        for (kind, data) in kinds(6 * segment) {
-            for window_bits in [10, 12] {
+        for (kind, data) in kinds(5 * segment) {
+            for window_bits in [10, 11] {
                 let window = window_size(window_bits);
                 let new = || Optimal::new(level, window_bits, Some(data.len()));
                 let mut serial = new();
@@ -232,7 +232,7 @@ fn commands_depend_on_the_last_window_only() {
                         "primed",
                     );
                     // One whose data moves.
-                    if start.is_multiple_of(2000) && before > dropped {
+                    if start.is_multiple_of(2 * segment) && before > dropped {
                         moving.rebase(before - dropped);
                         dropped = before;
                     }

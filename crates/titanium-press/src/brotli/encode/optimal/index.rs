@@ -2,8 +2,9 @@
 //! position, with their transforms (RFC 7932 section 8).
 //!
 //! The words are sorted by a hash of their first four letters in lower
-//! case, which one lookup finds in any spelling. Transforms that leave out
-//! the first bytes of a word are not considered.
+//! case, which one lookup finds in any spelling. Not considered are the
+//! transforms that leave out the first bytes of a word and other spellings
+//! of words that are not ASCII.
 
 use super::super::super::dictionary::{
     Change, INDEX_BITS, MAX_TRANSFORMED, MAX_WORD, MIN_WORD, TRANSFORMS, word,
@@ -284,4 +285,74 @@ fn spelling(word: &[u8], data: &[u8]) -> Option<Spelling> {
         .zip(data)
         .all(|(w, d)| w.is_ascii() && w.to_ascii_uppercase() == *d);
     upper.then_some(Spelling::All)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Checks that `found` makes `output` bytes of the data.
+    fn check(data: &[u8], output: usize, found: Word) {
+        let len = found.len as usize;
+        let index = found.id as usize & ((1 << INDEX_BITS[len]) - 1);
+        let transform = found.id as usize >> INDEX_BITS[len];
+        let mut made = [0; MAX_TRANSFORMED];
+        let made_len = TRANSFORMS[transform].apply(word(len, index), &mut made);
+        assert_eq!(made_len, output);
+        assert_eq!(made[..output], data[..output]);
+    }
+
+    /// Whether the three spellings of a word differ.
+    fn has_spellings(word: &[u8]) -> bool {
+        let is_letter = u8::is_ascii_lowercase;
+        word.is_ascii() && is_letter(&word[0]) && word[1..].iter().any(is_letter)
+    }
+
+    #[test]
+    fn words_are_found_with_each_transform_that_keeps_the_first_byte() {
+        for (id, transform) in TRANSFORMS.iter().enumerate() {
+            if matches!(transform.change, Change::OmitFirst(_)) {
+                continue;
+            }
+            for (len, bits) in INDEX_BITS.iter().enumerate().skip(MIN_WORD) {
+                let words = 1 << bits;
+                let index = (id * 911 + len * 17..)
+                    .map(|index| index % words)
+                    .find(|&index| has_spellings(word(len, index)))
+                    .unwrap();
+                let mut data = [b'~'; MAX_TRANSFORMED + 1];
+                let mut made = [0; MAX_TRANSFORMED];
+                let made_len = transform.apply(word(len, index), &mut made);
+                data[..made_len].copy_from_slice(&made[..made_len]);
+                let cut = match transform.change {
+                    Change::OmitLast(cut) => usize::from(cut),
+                    _ => 0,
+                };
+                // The index needs four letters of the word.
+                if len < cut + 4 {
+                    continue;
+                }
+                let mut found = NO_WORDS;
+                let longest = find(&data, &mut found);
+                let expected = (index | id << bits) as u32;
+                assert!(longest >= made_len, "transform {id} length {len}");
+                assert!(found[made_len].id <= expected);
+                for (output, &found) in found.iter().enumerate() {
+                    if found.len != 0 {
+                        assert!(output <= longest);
+                        check(&data, output, found);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn data_without_a_word_has_none() {
+        for data in [&b"tim"[..], b"~~~~~~", b" zq#"] {
+            let mut found = NO_WORDS;
+            assert_eq!(find(data, &mut found), 0);
+            assert!(found == NO_WORDS);
+        }
+    }
 }

@@ -331,11 +331,16 @@ impl Path {
     /// Returns the most bytes that a copy makes.
     #[inline(always)]
     fn other_codes(&mut self, here: &Here<'_>, matches: &[Match], long: usize) -> usize {
-        let Some(longest) = matches.last() else {
+        // The copy code of a word is that of its own length.
+        let most = matches
+            .iter()
+            .map(|found| found.output().max(found.word() as usize))
+            .max();
+        let Some(most) = most else {
             return 0;
         };
         let table = here.table;
-        let mut row = Row::new(longest.output().max(longest.word() as usize));
+        let mut row = Row::new(most);
         let mut codes = 0_u32;
         for start in here.starts {
             let insert = here.i as u32 - start.at;
