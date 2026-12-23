@@ -9,5 +9,6 @@ mod level;
 mod writer;
 mod parse;
 mod words;
+mod optimal;
 
 pub use level::Level;
