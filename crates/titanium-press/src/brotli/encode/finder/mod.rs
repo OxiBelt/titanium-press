@@ -9,8 +9,6 @@ mod bytes;
 mod grid;
 mod lazy;
 mod rows;
-#[cfg(test)]
-mod tests;
 
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -66,6 +64,8 @@ enum Tables {
     Rows16(Lazy<16>),
     Rows32(Lazy<32>),
     Rows64(Lazy<64>),
+    Rows128(Lazy<128>),
+    Rows256(Lazy<256>),
 }
 
 macro_rules! with {
@@ -77,6 +77,8 @@ macro_rules! with {
             Tables::Rows16($table) => $body,
             Tables::Rows32($table) => $body,
             Tables::Rows64($table) => $body,
+            Tables::Rows128($table) => $body,
+            Tables::Rows256($table) => $body,
         }
     };
 }
@@ -89,7 +91,9 @@ impl Tables {
             Method::Lazy { entries: 8 } => Self::Rows8(Lazy::new(settings, len_hint)),
             Method::Lazy { entries: 16 } => Self::Rows16(Lazy::new(settings, len_hint)),
             Method::Lazy { entries: 32 } => Self::Rows32(Lazy::new(settings, len_hint)),
-            Method::Lazy { .. } => Self::Rows64(Lazy::new(settings, len_hint)),
+            Method::Lazy { entries: 64 } => Self::Rows64(Lazy::new(settings, len_hint)),
+            Method::Lazy { entries: 128 } => Self::Rows128(Lazy::new(settings, len_hint)),
+            Method::Lazy { .. } => Self::Rows256(Lazy::new(settings, len_hint)),
         }
     }
 
@@ -107,6 +111,8 @@ impl Tables {
             Self::Rows16(lazy) => parse_lazy(lazy, settings, input, entered, commands),
             Self::Rows32(lazy) => parse_lazy(lazy, settings, input, entered, commands),
             Self::Rows64(lazy) => parse_lazy(lazy, settings, input, entered, commands),
+            Self::Rows128(lazy) => parse_lazy(lazy, settings, input, entered, commands),
+            Self::Rows256(lazy) => parse_lazy(lazy, settings, input, entered, commands),
         }
     }
 }
@@ -168,8 +174,11 @@ impl Finder {
     /// Tells that the first `by` bytes of the data are gone, so that all
     /// indices are less by as much.
     pub(super) fn rebase(&mut self, by: usize) {
-        self.base = self.base.wrapping_add(by as u32);
-        self.entered = self.entered.saturating_sub(by);
+        if self.entered < by {
+            self.skip(by);
+        }
+        self.base = self.number(by);
+        self.entered -= by;
     }
 
     /// Appends the commands of the segment `data[range]`, which has at most
@@ -234,3 +243,6 @@ impl Finder {
 // Between two sweeps a finder enters a window and a segment, and what the
 // first sweep left is up to a window older.
 const _: () = assert!(2 * window_size(22) + MAX_SEGMENT + 1 < PERIOD as usize);
+
+#[cfg(test)]
+mod tests;

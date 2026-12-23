@@ -258,3 +258,95 @@ fn suffix(next: &[u8], form: Form) -> (u8, usize) {
     }
     best
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+
+    use super::*;
+    use crate::brotli::dictionary::MAX_TRANSFORMED;
+
+    /// The longest word found, with a check of what it makes.
+    fn longest(next: &[u8]) -> Option<Word> {
+        let mut first = [0; 8];
+        first.copy_from_slice(&next[..8]);
+        let forms = forms(u64::from_le_bytes(first));
+        let found = find(next, forms, 0, |word| word.output as i32)?;
+        let bits = INDEX_BITS[found.copy as usize];
+        let index = found.beyond as usize - 1;
+        let word = dictionary::word(found.copy as usize, index % (1 << bits));
+        let mut made = [0; MAX_TRANSFORMED];
+        let len = TRANSFORMS[index >> bits].apply(word, &mut made);
+        assert_eq!(len, found.output as usize);
+        assert!(next.starts_with(&made[..len]));
+        Some(found)
+    }
+
+    /// Every word, and some bytes that no transform puts behind it.
+    fn words() -> impl Iterator<Item = Vec<u8>> {
+        (MIN_WORD..=MAX_WORD).flat_map(|len| {
+            let words = (0..1 << INDEX_BITS[len]).map(move |i| dictionary::word(len, i));
+            words.map(|word| [word, b"\0\0\0\0"].concat())
+        })
+    }
+
+    #[test]
+    fn every_word_is_found() {
+        for next in words() {
+            let word = longest(&next).unwrap();
+            assert!(word.output as usize >= next.len() - 4, "{next:?}");
+        }
+    }
+
+    #[test]
+    fn words_are_found_with_what_is_around_them() {
+        for t in &TRANSFORMS {
+            let all = [Form::Plain, Form::AfterSpace, Form::Capital];
+            let omits = matches!(t.change, Change::OmitLast(n) if n > 0);
+            if !all.iter().any(|form| form.has(t)) && !(omits && t.suffix.is_empty()) {
+                continue;
+            }
+            for word in [&b"time"[..], b"children", b"entertainment"] {
+                let mut next = [0; MAX_TRANSFORMED];
+                let len = t.apply(word, &mut next);
+                if len >= MIN_WORD {
+                    let found = longest(&next).unwrap();
+                    assert!(found.output as usize >= len, "{t:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_word_worth_more_is_found() {
+        let next = b"children of";
+        let forms = forms(u64::from_le_bytes(*b"children"));
+        let worth = |word: Word| word.output as i32;
+        let best = find(next, forms, 0, worth).unwrap().output as i32;
+        assert!(best >= 8);
+        assert!(find(next, forms, best - 1, worth).is_some());
+        assert_eq!(find(next, forms, best, worth), None);
+    }
+
+    #[test]
+    fn few_other_bytes_need_a_search() {
+        let mut state = 1u64;
+        let mut next = || {
+            state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+            state ^ state >> 32
+        };
+        let searches = (0..10_000).filter(|_| forms(next()) != 0).count();
+        assert!(searches < 1500, "{searches}");
+    }
+
+    #[test]
+    fn the_end_of_the_data_ends_words() {
+        let next = b" children ";
+        for len in 0..next.len() {
+            for forms in 0..8 {
+                let found = find(&next[..len], forms, 0, |word| word.output as i32);
+                assert!(found.is_none_or(|word| word.output as usize <= len));
+            }
+        }
+    }
+}

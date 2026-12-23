@@ -4,6 +4,27 @@
 ///
 /// Higher levels search harder for matches and for a cheaper way to code
 /// them: they compress better and run slower.
+///
+/// | Level  | Parsing | Candidates | Window  |
+/// |--------|---------|------------|---------|
+/// | 0      | greedy  | 1          | 256 KiB |
+/// | 1      | greedy  | 1          | 256 KiB |
+/// | 2      | greedy  | 1          | 1 MiB   |
+/// | 3      | greedy  | 8          | 1 MiB   |
+/// | 4      | lazy    | 8          | 1 MiB   |
+/// | 5      | lazy    | 16         | 2 MiB   |
+/// | 6      | lazy    | 32         | 4 MiB   |
+/// | 7      | lazy    | 64         | 4 MiB   |
+/// | 8      | lazy    | 128        | 4 MiB   |
+/// | 9      | lazy    | 256        | 4 MiB   |
+/// | 10, 11 | optimal |            | 4 MiB   |
+///
+/// A search looks at the candidates, the latest positions with the same
+/// hash, and at some of the last distances. Levels 0 and 1 have only each
+/// fourth or second position as a candidate. Greedy levels take the first
+/// match or the best one at a position. Lazy levels take the match at the
+/// next position instead if it is clearly better. From level 3 on the
+/// static dictionary counts for the first 256 KiB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Level(u8);
 
@@ -47,133 +68,110 @@ pub(super) enum Method {
     /// position: 1, 2 or 4.
     Grid { key: usize, step: u32 },
     /// Compares the latest positions of a hash, at most `entries`, and may
-    /// wait for a better copy: 8, 16, 32 or 64.
+    /// wait for a better copy: a power of two from 8 to 256.
     Lazy { entries: usize },
 }
 
-/// How a level looks for copies.
+/// How a level looks for copies. What follows `calm` is for
+/// [`Method::Lazy`] only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Settings {
+    /// The binary logarithm of the size of the window, at most 22.
     pub(super) window_bits: u32,
     pub(super) method: Method,
-    /// The binary logarithm of the most rows.
+    /// The binary logarithm of the number of hashes. Short streams have
+    /// fewer.
     pub(super) row_bits: u32,
-    /// How many short distance codes a search tries.
+    /// Behind `1 << calm` literals in a row the search gets sparse.
+    pub(super) calm: u32,
+    /// How many short distance codes a search tries: 2, 4, 10 or 16.
     pub(super) recent: usize,
     /// How often a copy may wait for a better one at the next position.
     pub(super) lazy: u32,
+    /// A copy of so many bytes ends the search and does not wait.
     pub(super) nice: u32,
-    pub(super) calm: u32,
+    /// How many bytes of a stream may come from the static dictionary: the
+    /// window has better copies behind them.
     pub(super) words: u32,
-    pub(super) byte: i32,
-    pub(super) inverse: u32,
-    pub(super) bit: i32,
-    pub(super) margin: i32,
-    pub(super) floor: i32,
-    pub(super) short: [i32; 16],
 }
 
-impl Settings {
-    /// What a copy of `len` bytes is worth.
-    #[inline(always)]
-    pub(super) fn score(&self, len: u32, distance: u32) -> i32 {
-        self.byte * len as i32 - self.bit * (distance | 1).ilog2() as i32
+const fn grid(window_bits: u32, key: usize, step: u32, row_bits: u32, calm: u32) -> Settings {
+    Settings {
+        window_bits,
+        method: Method::Grid { key, step },
+        row_bits,
+        calm,
+        recent: 1,
+        lazy: 0,
+        nice: 0,
+        words: 0,
     }
 }
 
-const SHORT: [i32; 16] = [
-    15, -24, -28, -28, -24, -24, -32, -32, -34, -34, -26, -26, -36, -36, -30, -30,
-];
-
-const BASE: Settings = Settings {
-    window_bits: 22,
-    method: Method::Lazy { entries: 16 },
-    row_bits: 15,
-    recent: 4,
-    lazy: 4,
-    nice: 128,
-    calm: 64,
-    words: 1 << 18,
-    byte: 135,
-    inverse: (1 << 20) / 135,
-    bit: 30,
-    margin: 175,
-    floor: 100,
-    short: SHORT,
-};
+const fn lazy(
+    window_bits: u32,
+    entries: usize,
+    row_bits: u32,
+    recent: usize,
+    lazy: u32,
+) -> Settings {
+    Settings {
+        window_bits,
+        method: Method::Lazy { entries },
+        row_bits,
+        calm: 6,
+        recent,
+        lazy,
+        nice: 128,
+        words: 1 << 18,
+    }
+}
 
 /// The settings of levels 0 to 9.
 const SETTINGS: [Settings; 10] = [
-    Settings {
-        window_bits: 18,
-        method: Method::Grid { key: 6, step: 4 },
-        row_bits: 15,
-        calm: 5,
-        ..BASE
-    },
-    Settings {
-        window_bits: 18,
-        method: Method::Grid { key: 6, step: 2 },
-        row_bits: 16,
-        calm: 6,
-        ..BASE
-    },
-    Settings {
-        window_bits: 20,
-        method: Method::Grid { key: 5, step: 1 },
-        row_bits: 16,
-        calm: 6,
-        ..BASE
-    },
-    Settings {
-        window_bits: 20,
-        method: Method::Lazy { entries: 8 },
-        recent: 2,
-        lazy: 0,
-        row_bits: 14,
-        ..BASE
-    },
-    Settings {
-        window_bits: 20,
-        method: Method::Lazy { entries: 8 },
-        recent: 2,
-        lazy: 1,
-        row_bits: 15,
-        ..BASE
-    },
-    Settings {
-        window_bits: 21,
-        method: Method::Lazy { entries: 16 },
-        recent: 2,
-        lazy: 1,
-        row_bits: 15,
-        ..BASE
-    },
-    Settings {
-        window_bits: 21,
-        method: Method::Lazy { entries: 32 },
-        recent: 4,
-        lazy: 2,
-        row_bits: 15,
-        ..BASE
-    },
-    Settings {
-        method: Method::Lazy { entries: 64 },
-        recent: 10,
-        row_bits: 15,
-        ..BASE
-    },
-    Settings {
-        method: Method::Lazy { entries: 64 },
-        recent: 16,
-        row_bits: 16,
-        ..BASE
-    },
-    Settings {
-        method: Method::Lazy { entries: 64 },
-        recent: 16,
-        row_bits: 17,
-        nice: 512,
-        ..BASE
-    },
+    grid(18, 6, 4, 15, 5),
+    grid(18, 6, 2, 16, 6),
+    grid(20, 5, 1, 16, 6),
+    lazy(20, 8, 14, 2, 0),
+    lazy(20, 8, 15, 2, 1),
+    lazy(21, 16, 16, 2, 1),
+    lazy(22, 32, 16, 4, 2),
+    lazy(22, 64, 15, 10, 4),
+    lazy(22, 128, 15, 10, 4),
+    lazy(22, 256, 15, 16, 4),
 ];
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+
+    use super::*;
+
+    #[test]
+    fn levels_have_bounds() {
+        for n in 0..=11 {
+            assert_eq!(Level::new(n).map(Level::get), Some(n));
+        }
+        for n in 12..=u8::MAX {
+            assert_eq!(Level::new(n), None);
+        }
+        assert_eq!(Level::FASTEST.get(), 0);
+        assert_eq!(Level::DEFAULT.get(), 6);
+        assert_eq!(Level::BEST.get(), 11);
+        assert_eq!(Level::default(), Level::DEFAULT);
+    }
+
+    #[test]
+    fn higher_levels_search_more() {
+        let settings: Vec<_> = (0..=9).map(|n| Level(n).settings()).collect();
+        let work = |s: &Settings| match s.method {
+            Method::Grid { step, .. } => (0, 4 / step as usize, s.lazy),
+            Method::Lazy { entries } => (1, entries, s.lazy),
+        };
+        for pair in settings.windows(2) {
+            assert!(work(&pair[0]) < work(&pair[1]), "{pair:?}");
+            assert!(pair[0].window_bits <= pair[1].window_bits);
+        }
+        assert!(settings.iter().all(|s| (10..=22).contains(&s.window_bits)));
+    }
+}
