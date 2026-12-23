@@ -14,12 +14,9 @@ use super::refine::Rounds;
 use crate::brotli::context::{self, DISTANCE_CONTEXTS, LITERAL_CONTEXTS};
 use crate::brotli::encode::level::Level;
 
-/// The least symbols in the pieces that are put into blocks.
-const PIECE: usize = 512;
-/// About the most pieces of a category.
-const MAX_PIECES: usize = 512;
-/// The most groups of literal contexts that are told apart in one pass.
-const GROUPS: usize = 32;
+/// The most groups of literal contexts in one pass, below level 7 and from
+/// there on.
+const GROUPS: [usize; 2] = [16, 32];
 
 /// All literal contexts, each in a group of its own.
 const EVERY_LITERAL_CONTEXT: [u8; LITERAL_CONTEXTS] = {
@@ -34,11 +31,18 @@ const EVERY_LITERAL_CONTEXT: [u8; LITERAL_CONTEXTS] = {
 const EVERY_DISTANCE_CONTEXT: [u8; DISTANCE_CONTEXTS] = [0, 1, 2, 3];
 
 /// The division of so many symbols in one pass.
-fn one_pass(symbols: usize) -> Tuning {
+fn one_pass(level: Level, symbols: usize) -> Tuning {
+    /// The least symbols of a piece.
+    const PIECE: usize = 512;
+    let (pieces, compared) = if level.get() < 7 {
+        (512, 4)
+    } else {
+        (1024, 16)
+    };
     Tuning {
-        piece: PIECE.max(symbols / MAX_PIECES),
-        switch: 20 * BIT,
-        compared: 4,
+        piece: PIECE.max(symbols / pieces),
+        switch: 14 * BIT,
+        compared,
     }
 }
 
@@ -49,14 +53,14 @@ const fn rounds(level: Level, types: usize, switch: u64) -> Rounds {
     Rounds {
         types,
         switch: switch * BIT,
-        count: if highest { 10 } else { 4 },
+        count: if highest { 10 } else { 6 },
         with_contexts: if highest { 2 } else { 1 },
     }
 }
 
 impl Writer {
-    /// Divides the categories into blocks where that makes them smaller.
-    /// Every category must be there with one block already.
+    /// Divides the literals and the commands into blocks where that makes
+    /// them smaller. They must be there with one block already.
     pub(super) fn code_blocks(
         &mut self,
         literals: Literals<'_>,
@@ -65,53 +69,52 @@ impl Writer {
         contexts: bool,
     ) {
         if self.symbols.literals != 0 {
-            let width = self.planner.start(self.counts[0].row(0));
+            self.planner.start(self.counts[0].row(0));
             if level.get() < 10 {
-                self.literals_in_one_pass(literals, width, effort, contexts);
+                self.literals_in_one_pass(literals, level, effort, contexts);
             } else {
                 let rounds = rounds(level, 96, 16);
-                self.literals_in_rounds(literals, width, rounds, effort, contexts);
+                self.literals_in_rounds(literals, rounds, effort, contexts);
             }
         }
         self.command_blocks(level, effort);
-        if !self.symbols.distances.is_empty() {
-            self.distance_blocks(level, effort);
-        }
     }
 
     fn literals_in_one_pass(
         &mut self,
         literals: Literals<'_>,
-        width: u16,
+        level: Level,
         effort: Effort,
         contexts: bool,
     ) {
-        let count = self.symbols.literals;
         let mut groups = [0; LITERAL_CONTEXTS];
         let mut mode = None;
         if contexts {
-            let grouping = self.contexts.choose(literals, count, GROUPS);
+            let most = GROUPS[usize::from(level.get() >= 7)];
+            let grouping = self.contexts.choose(literals, most);
             groups = grouping.group_of;
             // Without a second group, the contexts would only take time.
             mode = (groups != [0; LITERAL_CONTEXTS]).then_some(grouping.mode);
         }
-        number_literals(&mut self.planner, literals, width, mode, &groups);
+        number_literals(&mut self.planner, literals, None, &groups);
+        self.planner.divide_quickly(one_pass(level, literals.count));
+        if mode.is_some() {
+            number_literals(&mut self.planner, literals, mode, &groups);
+        }
         let [other, _] = &mut self.others;
-        self.planner
-            .run(&groups, one_pass(count), effort, &mut self.tools, other);
+        self.planner.code(&groups, effort, &mut self.tools, other);
         self.take_literals(mode);
     }
 
     fn literals_in_rounds(
         &mut self,
         literals: Literals<'_>,
-        width: u16,
         rounds: Rounds,
         effort: Effort,
         contexts: bool,
     ) {
         let single = [0; LITERAL_CONTEXTS];
-        number_literals(&mut self.planner, literals, width, None, &single);
+        number_literals(&mut self.planner, literals, None, &single);
         self.planner.divide(rounds);
         if !contexts {
             let search = Search {
@@ -133,7 +136,6 @@ impl Writer {
             number_literals(
                 &mut self.planner,
                 literals,
-                width,
                 Some(mode),
                 &EVERY_LITERAL_CONTEXT,
             );
@@ -143,13 +145,7 @@ impl Writer {
             best = best.min((other.bits(), mode));
         }
         let mode = Some(best.1);
-        number_literals(
-            &mut self.planner,
-            literals,
-            width,
-            mode,
-            &EVERY_LITERAL_CONTEXT,
-        );
+        number_literals(&mut self.planner, literals, mode, &EVERY_LITERAL_CONTEXT);
         search.run(&mut self.planner, &mut self.tools, &mut self.others);
         self.take_literals(mode);
     }
@@ -174,8 +170,8 @@ impl Writer {
             .symbols
             .extend(commands.map(|&symbol| numbers[usize::from(symbol)]));
         if level.get() < 10 {
-            let tuning = one_pass(self.symbols.commands.len());
-            planner.run(&[], tuning, effort, &mut self.tools, &mut self.others[0]);
+            planner.divide_quickly(one_pass(level, self.symbols.commands.len()));
+            planner.code(&[], effort, &mut self.tools, &mut self.others[0]);
         } else {
             let search = Search {
                 groups: &[],
@@ -190,38 +186,39 @@ impl Writer {
         }
     }
 
-    fn distance_blocks(&mut self, level: Level, effort: Effort) {
+    /// Divides the distances into blocks where that makes them smaller than
+    /// they are with one block.
+    pub(super) fn distance_blocks(&mut self, level: Level, effort: Effort) {
         let planner = &mut self.planner;
-        let width = planner.start(self.counts[2].row(0));
+        planner.start(self.counts[2].row(0));
+        let width = planner.width() as u16;
         let symbols = &self.symbols;
         let distances = symbols.distance_symbols.iter();
         let numbered = distances
             .zip(&symbols.distance_contexts)
             .map(|(&symbol, &context)| (symbol, u16::from(context) * width));
+        let numbers = &planner.numbers;
+        let plain = numbered
+            .clone()
+            .map(|(symbol, _)| numbers[usize::from(symbol)]);
+        planner.symbols.extend(plain);
         let groups = &EVERY_DISTANCE_CONTEXT;
+        let search = Search {
+            groups,
+            rounds: rounds(level, 48, 11),
+            effort,
+        };
         if level.get() < 10 {
-            let numbers = &planner.numbers;
-            planner
-                .symbols
-                .extend(numbered.map(|(symbol, first)| first + numbers[usize::from(symbol)]));
-            let tuning = one_pass(symbols.distances.len());
-            planner.run(groups, tuning, effort, &mut self.tools, &mut self.others[0]);
+            planner.divide_quickly(one_pass(level, symbols.distances.len()));
         } else {
-            let search = Search {
-                groups,
-                rounds: rounds(level, 48, 11),
-                effort,
-            };
-            let numbers = &planner.numbers;
-            planner.symbols.extend(
-                numbered
-                    .clone()
-                    .map(|(symbol, _)| numbers[usize::from(symbol)]),
-            );
             planner.divide(search.rounds);
-            for (symbol, (_, first)) in planner.symbols.iter_mut().zip(numbered) {
-                *symbol += first;
-            }
+        }
+        for (symbol, (_, first)) in planner.symbols.iter_mut().zip(numbered) {
+            *symbol += first;
+        }
+        if level.get() < 10 {
+            planner.code(groups, effort, &mut self.tools, &mut self.others[0]);
+        } else {
             search.run(planner, &mut self.tools, &mut self.others);
         }
         if self.others[0].bits() < self.distance.bits() {
@@ -256,31 +253,40 @@ impl Search<'_> {
 }
 
 /// Gives the planner the literals by their numbers, with their contexts
-/// if there is a mode. `width` is the number of literals that occur.
+/// if there is a mode.
 fn number_literals(
     planner: &mut Planner,
     literals: Literals<'_>,
-    width: u16,
     mode: Option<u8>,
     groups: &[u8; LITERAL_CONTEXTS],
 ) {
+    let width = planner.width();
     let Planner {
         numbers, symbols, ..
     } = planner;
-    symbols.clear();
+    let numbers = numbers.as_slice();
+    symbols.resize(literals.count, 0);
+    let mut rest = symbols.as_mut_slice();
+    let mut take = |len: usize| {
+        let (part, behind) = core::mem::take(&mut rest).split_at_mut(len);
+        rest = behind;
+        part.iter_mut()
+    };
     let Some(mode) = mode else {
         literals.runs(|run, _| {
-            symbols.extend(run.iter().map(|&byte| numbers[usize::from(byte)]));
+            for (symbol, &byte) in take(run.len()).zip(run) {
+                *symbol = numbers[usize::from(byte)];
+            }
         });
         return;
     };
-    let first = groups.map(|group| u16::from(group) * width);
+    let first = groups.map(|group| u16::from(group) * width as u16);
     let [last_table, second_table] = &context::LITERAL[usize::from(mode)];
     literals.runs(|run, [mut last, mut second]| {
-        symbols.extend(run.iter().map(|&byte| {
+        for (symbol, &byte) in take(run.len()).zip(run) {
             let id = last_table[usize::from(last)] | second_table[usize::from(second)];
             (last, second) = (byte, last);
-            first[usize::from(id)] + numbers[usize::from(byte)]
-        }));
+            *symbol = first[usize::from(id)] + numbers[usize::from(byte)];
+        }
     });
 }

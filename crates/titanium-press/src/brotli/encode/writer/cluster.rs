@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use super::cost::{Stats, weigh};
+use super::cost::Stats;
 use super::greedy::Input;
 use super::split::Split;
 
@@ -103,46 +103,12 @@ impl Table {
         self.width = used.len();
     }
 
-    /// The bits of an item.
-    fn cost(&self, item: usize) -> u64 {
-        self.stats_of(item).iter().map(Stats::cost).sum()
-    }
-
-    /// The bits of two items that share their prefix codes.
-    fn joined_cost(&self, a: usize, b: usize) -> u64 {
-        let rows = |item| self.counts_of(item).chunks_exact(self.width);
-        let mut cost = 0;
-        for (row, (counts_a, counts_b)) in rows(a).zip(rows(b)).enumerate() {
-            let (stats_a, stats_b) = (self.stats_of(a)[row], self.stats_of(b)[row]);
-            if stats_a.total == 0 || stats_b.total == 0 {
-                cost += stats_a.cost() + stats_b.cost();
-                continue;
-            }
-            let mut joined = Stats {
-                total: stats_a.total + stats_b.total,
-                ..Stats::default()
-            };
-            for (&a, &b) in counts_a.iter().zip(counts_b) {
-                let count = a + b;
-                joined.most = joined.most.max(count);
-                joined.used += u32::from(count != 0);
-                joined.weights += weigh(count);
-            }
-            cost += joined.cost();
-        }
-        cost
-    }
-
     /// Adds the counts of item `from` to those of item `to`.
     fn join(&mut self, to: usize, from: usize) {
-        let size = self.size();
-        for i in 0..size {
-            self.counts[to * size + i] += self.counts[from * size + i];
+        for i in 0..self.width {
+            self.counts[to * self.width + i] += self.counts[from * self.width + i];
         }
-        for row in 0..self.rows {
-            let counts = &self.counts[to * size + row * self.width..][..self.width];
-            self.stats[to * self.rows + row] = Stats::of(counts.iter().copied());
-        }
+        self.stats[to] = Stats::of(self.counts_of(to).iter().copied());
     }
 }
 
@@ -161,6 +127,8 @@ pub(super) struct Clusters {
     pub(super) left: Vec<u16>,
     /// The bits that joining two clusters saves, by their places.
     gains: Vec<i64>,
+    /// The symbols that occur in each cluster, at `place * width`.
+    used: Vec<u16>,
 }
 
 impl Clusters {
@@ -171,14 +139,16 @@ impl Clusters {
         self.left.clone_from(&self.names);
     }
 
-    /// Joins the items of `table` as long as that saves bits, or longer if
+    /// Joins the items of `table`, which have one row each, as long as that
+    /// saves bits, or longer if
     /// there are more than `most` clusters, at most 256. Each join saves
     /// `bonus` bits on top of what the prefix codes save.
     ///
     /// Items without any counts have no cluster in `left`.
     pub(super) fn run(&mut self, table: &mut Table, bonus: u64, most: usize) {
         self.set_apart(table.len());
-        self.left.retain(|&item| table.cost(item.into()) != 0);
+        self.left
+            .retain(|&item| table.stats[usize::from(item)].total != 0);
         while self.left.len() > MOST_COMPARED {
             // Each batch may keep its share of what can be compared.
             let share = (BATCH * MOST_COMPARED / self.left.len()).max(1);
@@ -203,11 +173,16 @@ impl Clusters {
     /// others.
     fn join(&mut self, table: &mut Table, left: &mut Vec<u16>, bonus: u64, most: usize) {
         let size = left.len();
+        self.used.clear();
+        self.used.resize(size * table.width, 0);
+        for (place, &item) in left.iter().enumerate() {
+            self.list_used(table, place, item.into());
+        }
         self.gains.clear();
         self.gains.resize(size * size, i64::MIN);
         for a in 0..size {
             for b in a + 1..size {
-                self.gains[a * size + b] = gain(table, left[a].into(), left[b].into(), bonus);
+                self.gains[a * size + b] = self.gain(table, left, [a, b], bonus);
             }
         }
         // The places of the clusters that are left.
@@ -217,13 +192,13 @@ impl Clusters {
                 break;
             }
             table.join(left[a].into(), left[b].into());
+            self.list_used(table, a, left[a].into());
             self.names[usize::from(left[b])] = left[a];
             places.retain(|&place| place != b);
             for &other in &places {
                 let (low, high) = (a.min(other), a.max(other));
                 if low != high {
-                    let gain = gain(table, left[low].into(), left[high].into(), bonus);
-                    self.gains[low * size + high] = gain;
+                    self.gains[low * size + high] = self.gain(table, left, [low, high], bonus);
                 }
             }
         }
@@ -232,6 +207,43 @@ impl Clusters {
             place += 1;
             places.contains(&(place - 1))
         });
+    }
+
+    /// Lists the symbols that occur in an item.
+    fn list_used(&mut self, table: &Table, place: usize, item: usize) {
+        let used = &mut self.used[place * table.width..][..table.width];
+        let mut len = 0;
+        for (symbol, &count) in table.counts_of(item).iter().enumerate() {
+            // Overwritten by the next symbol if this one does not occur.
+            used[len] = symbol as u16;
+            len += usize::from(count != 0);
+            if len == used.len() {
+                break;
+            }
+        }
+    }
+
+    /// The bits that joining the clusters at two places saves.
+    fn gain(&self, table: &Table, left: &[u16], places: [usize; 2], bonus: u64) -> i64 {
+        let [mut a, mut b] = places.map(|place| (usize::from(left[place]), place));
+        // Only the symbols of the smaller one change the counts of the other.
+        if table.stats[a.0].used < table.stats[b.0].used {
+            (a, b) = (b, a);
+        }
+        let [stats_a, stats_b] = [a, b].map(|(item, _)| &table.stats[item]);
+        let (counts_a, counts_b) = (table.counts_of(a.0), table.counts_of(b.0));
+        let mut joined = *stats_a;
+        if stats_b.used as usize > table.width / 2 {
+            let counts = counts_a.iter().zip(counts_b).map(|(&a, &b)| a + b);
+            joined = Stats::of(counts);
+        } else {
+            for &symbol in &self.used[b.1 * table.width..][..stats_b.used as usize] {
+                let symbol = usize::from(symbol);
+                joined.add(counts_a[symbol], counts_b[symbol]);
+            }
+        }
+        let apart = stats_a.cost() + stats_b.cost() + bonus;
+        apart as i64 - joined.cost() as i64
     }
 
     /// The two clusters that save most, the lower one first.
@@ -260,12 +272,6 @@ impl Clusters {
     }
 }
 
-/// The bits that joining two items saves.
-fn gain(table: &Table, a: usize, b: usize, bonus: u64) -> i64 {
-    let apart = table.cost(a) + table.cost(b) + bonus;
-    apart as i64 - table.joined_cost(a, b) as i64
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,7 +280,7 @@ mod tests {
     #[test]
     fn similar_items_get_the_same_name() {
         let mut table = Table::default();
-        table.reset(4, 2);
+        table.reset(4, 1);
         table.push_empty(5);
         let rows = [
             [900, 90, 9, 1],
@@ -285,8 +291,7 @@ mod tests {
         ];
         for (item, row) in rows.iter().enumerate() {
             for (symbol, &count) in row.iter().enumerate() {
-                table.counts[item * 8 + symbol] = count;
-                table.counts[item * 8 + 4 + symbol] = count / 2;
+                table.counts[item * 4 + symbol] = count;
             }
         }
         table.update_stats();
@@ -297,7 +302,7 @@ mod tests {
             [clusters.names[0], 1, clusters.names[0], 1]
         );
         assert_eq!(clusters.left.len(), 2);
-        assert_eq!(table.counts_of(1), [18, 180, 1790, 2, 8, 90, 895, 0]);
+        assert_eq!(table.counts_of(1), [18, 180, 1790, 2]);
         clusters.run(&mut table, BIT, 1);
         assert_eq!(clusters.left.len(), 1);
     }

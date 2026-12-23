@@ -137,29 +137,25 @@ impl Writer {
                 .sum::<usize>()
         );
         self.symbols.set(commands);
-        let stride = match options.level.get() {
-            0..4 => self.symbols.distances.len() / DISTANCE_SAMPLE + 1,
-            _ => 1,
-        };
-        let distance_code = self.chooser.choose(&self.symbols.distances, stride);
-        let effort = if options.level.get() < 2 {
+        let level = options.level;
+        let effort = if level.get() < 2 {
             Effort::Plain
         } else {
             Effort::Smooth
         };
         self.modes.clear();
-        self.code_plain(data, range.start, commands, distance_code, effort);
-        if options.level.get() >= 4 {
-            let contexts = options.contexts && options.level.get() >= 5;
+        self.code_plain(data, range.start, commands, effort);
+        if level.get() >= 4 {
+            let contexts = options.contexts && level.get() >= 5;
             let literals = Literals {
                 data,
                 start: range.start,
                 commands,
+                count: self.symbols.literals,
             };
-            self.code_blocks(literals, options.level, effort, contexts);
+            self.code_blocks(literals, level, effort, contexts);
         }
-
-        let mut extra_bits = distance_code.total_extra_bits(self.counts[2].row(0));
+        let (distance_code, mut extra_bits) = self.code_distances(level, effort);
         for (lengths, &count) in LENGTHS.iter().zip(self.counts[1].row(0)) {
             extra_bits += u64::from(count) * u64::from(lengths.insert_bits + lengths.copy_bits);
         }
@@ -222,16 +218,9 @@ impl Writer {
         self.bits.align(out);
     }
 
-    /// Codes every category with one block.
-    fn code_plain(
-        &mut self,
-        data: &[u8],
-        start: usize,
-        commands: &[Command],
-        distance_code: DistanceCode,
-        effort: Effort,
-    ) {
-        let [counts, command_counts, distance_counts] = &mut self.counts;
+    /// Codes the literals and the commands with one block each.
+    fn code_plain(&mut self, data: &[u8], start: usize, commands: &[Command], effort: Effort) {
+        let [counts, command_counts, _] = &mut self.counts;
         counts.reset(256, 1);
         count_literals(data, start, commands, counts.row_mut(0));
         self.literal.split.set_single(self.symbols.literals);
@@ -248,18 +237,52 @@ impl Writer {
         self.command.split.set_single(self.symbols.commands.len());
         self.command.map.clear();
         self.command.code(counts, effort, &mut self.tools);
+    }
 
-        let counts = distance_counts;
-        counts.reset(distance_code.symbols(), 1);
+    /// Chooses the parameters of the distances and codes them. Returns the
+    /// parameters and the extra bits of all distances.
+    fn code_distances(&mut self, level: Level, effort: Effort) -> (DistanceCode, u64) {
+        let stride = match level.get() {
+            0..4 => self.symbols.distances.len() / DISTANCE_SAMPLE + 1,
+            _ => 1,
+        };
+        let chosen = self.chooser.choose(&self.symbols.distances, stride);
+        let extra_bits = self.code_distances_with(chosen, level, effort);
+        // The choice does not know the blocks. Those may do better with the
+        // fewest symbols.
+        let simple = DistanceCode::default();
+        if level.get() < 7 || chosen == simple {
+            return (chosen, extra_bits);
+        }
+        let mut other = core::mem::take(&mut self.distance);
+        let simple_extra_bits = self.code_distances_with(simple, level, effort);
+        if self.distance.bits() + simple_extra_bits < other.bits() + extra_bits {
+            return (simple, simple_extra_bits);
+        }
+        core::mem::swap(&mut self.distance, &mut other);
+        self.symbols.set_distance_symbols(chosen);
+        (chosen, extra_bits)
+    }
+
+    /// Codes the distances with some parameters, and returns their extra
+    /// bits.
+    fn code_distances_with(&mut self, code: DistanceCode, level: Level, effort: Effort) -> u64 {
+        self.symbols.set_distance_symbols(code);
+        let counts = &mut self.counts[2];
+        counts.reset(code.symbols(), 1);
         let row = counts.row_mut(0);
-        self.symbols.set_distance_symbols(distance_code);
         for &symbol in &self.symbols.distance_symbols {
             row[usize::from(symbol)] += 1;
         }
+        let extra_bits = code.total_extra_bits(row);
         self.distance.split.set_single(self.symbols.distances.len());
         self.distance.map.clear();
         self.distance.map.resize(DISTANCE_CONTEXTS, 0);
         self.distance.code(counts, effort, &mut self.tools);
+        if level.get() >= 4 && !self.symbols.distances.is_empty() {
+            self.distance_blocks(level, effort);
+        }
+        extra_bits
     }
 
     /// Puts everything in front of the first command into the header.

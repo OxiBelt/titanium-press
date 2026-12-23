@@ -11,9 +11,6 @@ use super::cluster::{Clusters, Table};
 use super::cost::{BIT, Stats, log2};
 use super::split::{MAX_TYPES, Split};
 
-/// The most rows of a type.
-pub(super) const MAX_ROWS: usize = 64;
-
 /// The symbols of a category: `row * width + symbol`, where the row stands
 /// for a group of contexts.
 #[derive(Clone, Copy, Debug)]
@@ -37,59 +34,45 @@ pub(super) struct Tuning {
 /// Divides symbols into blocks.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Greedy {
-    /// The types with their counts.
-    pub(super) types: Table,
+    types: Table,
     piece: Piece,
     /// The types of the last blocks, the latest first.
     recent: Vec<usize>,
     clusters: Clusters,
-    /// The binary logarithms of the numbers of symbols of each row.
-    logs: Vec<i64>,
 }
 
 /// The counts of some symbols that follow each other.
 #[derive(Clone, Debug, Default)]
 struct Piece {
     counts: Vec<u32>,
-    /// The symbols that occur, with the row of each.
-    distinct: Vec<(u16, u16)>,
-    /// What the counts of each row say.
-    stats: Vec<Stats>,
+    /// The symbols that occur.
+    distinct: Vec<u16>,
+    stats: Stats,
 }
 
 impl Piece {
-    /// Gets ready for symbols of so many rows of `width` symbols.
-    fn reset(&mut self, width: usize, rows: usize) {
+    /// Gets ready for `width` symbols.
+    fn reset(&mut self, width: usize) {
         self.counts.clear();
-        self.counts.resize(width * rows, 0);
+        self.counts.resize(width, 0);
         self.distinct.clear();
-        self.stats.clear();
-        self.stats.resize(rows, Stats::default());
     }
 
     /// Counts `symbols` instead of the ones before.
-    fn count(&mut self, symbols: &[u16], width: usize) {
-        for &(symbol, row) in &self.distinct {
+    fn count(&mut self, symbols: &[u16]) {
+        for &symbol in &self.distinct {
             self.counts[usize::from(symbol)] = 0;
-            self.stats[usize::from(row)] = Stats::default();
         }
         self.distinct.clear();
         for &symbol in symbols {
             let count = &mut self.counts[usize::from(symbol)];
             if *count == 0 {
-                self.distinct.push((symbol, 0));
+                self.distinct.push(symbol);
             }
             *count += 1;
         }
-        for (symbol, row) in &mut self.distinct {
-            *row = *symbol / width as u16;
-            self.stats[usize::from(*row)].add(0, self.counts[usize::from(*symbol)]);
-        }
-    }
-
-    /// The bits of the piece with prefix codes of its own.
-    fn cost(&self) -> u64 {
-        self.stats.iter().map(Stats::cost).sum()
+        let counts = self.distinct.iter().map(|&s| self.counts[usize::from(s)]);
+        self.stats = Stats::of(counts);
     }
 
     /// The least that the piece is expected to cost with codes that were
@@ -98,77 +81,64 @@ impl Piece {
     fn least_cost(&self) -> u64 {
         // Each free parameter of the distribution costs log2(e) / 2 bits.
         const ACCIDENT: u64 = BIT * 72 / 100;
-        let symbols: u64 = self.stats.iter().map(Stats::symbols).sum();
-        symbols + ACCIDENT * self.distinct.len() as u64
+        self.stats.symbols() + ACCIDENT * self.distinct.len() as u64
     }
 
     /// The bits that the piece adds to a type with these counts.
-    fn added_cost(&self, counts: &[u32], stats: &[Stats]) -> i64 {
-        let mut joined = [Stats::default(); MAX_ROWS];
-        let joined = &mut joined[..stats.len()];
-        joined.copy_from_slice(stats);
-        for &(symbol, row) in &self.distinct {
+    fn added_cost(&self, counts: &[u32], stats: &Stats) -> i64 {
+        let mut joined = *stats;
+        for &symbol in &self.distinct {
             let symbol = usize::from(symbol);
-            joined[usize::from(row)].add(counts[symbol], self.counts[symbol]);
+            joined.add(counts[symbol], self.counts[symbol]);
         }
-        let mut cost = 0;
-        for ((old, new), own) in stats.iter().zip(joined).zip(&self.stats) {
-            if own.total != 0 {
-                cost += new.cost() as i64 - old.cost() as i64;
-            }
-        }
-        cost
+        joined.cost() as i64 - stats.cost() as i64
     }
 
     /// Adds the piece to a type.
-    fn add_to(&self, counts: &mut [u32], stats: &mut [Stats]) {
-        for &(symbol, row) in &self.distinct {
+    fn add_to(&self, counts: &mut [u32], stats: &mut Stats) {
+        for &symbol in &self.distinct {
             let symbol = usize::from(symbol);
-            stats[usize::from(row)].add(counts[symbol], self.counts[symbol]);
+            stats.add(counts[symbol], self.counts[symbol]);
             counts[symbol] += self.counts[symbol];
         }
     }
 }
 
 impl Greedy {
-    /// Divides the symbols of `input` into the blocks of `split`, and leaves
-    /// the counts of its types in `types`.
-    pub(super) fn run(&mut self, input: Input<'_>, tuning: Tuning, split: &mut Split) {
-        self.divide(input, tuning, split);
+    /// Divides `symbols`, all below `width`, into the blocks of `split`.
+    pub(super) fn run(&mut self, symbols: &[u16], width: usize, tuning: Tuning, split: &mut Split) {
+        self.divide(symbols, width, tuning, split);
         if split.type_count == 1 {
             return;
         }
         self.clusters.run(&mut self.types, 8 * BIT, MAX_TYPES);
         split.rename(&self.clusters.names);
-        self.types.count(input, split);
         if split.type_count > 1 {
-            self.move_ends(input, tuning, split);
+            let input = Input {
+                symbols,
+                width,
+                rows: 1,
+            };
             self.types.count(input, split);
+            self.move_ends(symbols, tuning, split);
         }
     }
 
     /// Puts each piece into the type of blocks where it is cheapest.
-    fn divide(&mut self, input: Input<'_>, tuning: Tuning, split: &mut Split) {
-        let Input {
-            symbols,
-            width,
-            rows,
-        } = input;
-        self.types.reset(width, rows);
-        self.piece.reset(width, rows);
+    fn divide(&mut self, symbols: &[u16], width: usize, tuning: Tuning, split: &mut Split) {
+        self.types.reset(width, 1);
+        self.piece.reset(width);
         self.recent.clear();
         split.types.clear();
         split.lengths.clear();
         for symbols in symbols.chunks(tuning.piece) {
-            self.piece.count(symbols, width);
+            self.piece.count(symbols);
             let kind = self.choose_type(tuning);
             if kind == self.types.len() {
                 self.types.push_empty(1);
             }
-            let size = self.types.size();
-            let counts = &mut self.types.counts[kind * size..][..size];
-            self.piece
-                .add_to(counts, &mut self.types.stats[kind * rows..][..rows]);
+            let counts = &mut self.types.counts[kind * width..][..width];
+            self.piece.add_to(counts, &mut self.types.stats[kind]);
             if self.recent.first() == Some(&kind) {
                 if let Some(length) = split.lengths.last_mut() {
                     *length += symbols.len() as u32;
@@ -190,7 +160,7 @@ impl Greedy {
             return 0;
         };
         let added = |kind| {
-            let (counts, stats) = (self.types.counts_of(kind), self.types.stats_of(kind));
+            let (counts, stats) = (self.types.counts_of(kind), &self.types.stats[kind]);
             self.piece.added_cost(counts, stats)
         };
         let switch = tuning.switch as i64;
@@ -201,7 +171,7 @@ impl Greedy {
         for &kind in others {
             best = best.min((added(kind) + switch, kind));
         }
-        let new = self.piece.cost() as i64 + switch;
+        let new = self.piece.stats.cost() as i64 + switch;
         if new < best.0 && self.types.len() < MAX_TYPES {
             return self.types.len();
         }
@@ -210,22 +180,14 @@ impl Greedy {
 
     /// Moves the end of each block to where the symbols around it cost least
     /// with the prefix codes of the two types.
-    fn move_ends(&mut self, input: Input<'_>, tuning: Tuning, split: &mut Split) {
-        self.logs.clear();
-        self.logs.extend(
-            self.types
-                .stats
-                .iter()
-                .map(|stats| log2(stats.total) as i64),
-        );
+    fn move_ends(&mut self, symbols: &[u16], tuning: Tuning, split: &mut Split) {
         let mut end = 0;
         for block in 1..split.types.len() {
             end += split.lengths[block - 1] as usize;
             let left = (split.lengths[block - 1] as usize - 1).min(tuning.piece);
             let right = (split.lengths[block] as usize - 1).min(tuning.piece);
             let kinds = [split.types[block - 1], split.types[block]].map(usize::from);
-            let around = &input.symbols[end - left..end + right];
-            let moved = end - left + self.best_end(around, kinds, input.width);
+            let moved = end - left + self.best_end(&symbols[end - left..end + right], kinds);
             split.lengths[block - 1] = (split.lengths[block - 1] as usize + moved - end) as u32;
             split.lengths[block] = (split.lengths[block] as usize + end - moved) as u32;
             end = moved;
@@ -234,17 +196,14 @@ impl Greedy {
 
     /// How many of `symbols` should belong to the first of two types, the
     /// others being in the second one.
-    fn best_end(&self, symbols: &[u16], kinds: [usize; 2], width: usize) -> usize {
-        let [a, b] = kinds;
-        let (counts_a, counts_b) = (self.types.counts_of(a), self.types.counts_of(b));
-        let logs = |kind: usize| &self.logs[kind * self.types.rows..][..self.types.rows];
-        let (logs_a, logs_b) = (logs(a), logs(b));
+    fn best_end(&self, symbols: &[u16], kinds: [usize; 2]) -> usize {
+        let [counts_a, counts_b] = kinds.map(|kind| self.types.counts_of(kind));
+        let [log_a, log_b] = kinds.map(|kind| log2(self.types.stats[kind].total) as i64);
         let (mut sum, mut best) = (0, (0, 0));
         for (place, &symbol) in symbols.iter().enumerate() {
             let symbol = usize::from(symbol);
-            let row = symbol / width;
-            sum += logs_a[row] - log_of(counts_a[symbol]);
-            sum -= logs_b[row] - log_of(counts_b[symbol]);
+            sum += log_a - log_of(counts_a[symbol]);
+            sum -= log_b - log_of(counts_b[symbol]);
             if sum < best.0 {
                 best = (sum, place + 1);
             }

@@ -34,9 +34,8 @@ pub(super) struct Planner {
 
 impl Planner {
     /// Starts with a category whose symbols occur `counts` times. The next
-    /// step is to fill in `symbols`. Returns the number of symbols that
-    /// occur.
-    pub(super) fn start(&mut self, counts: &[u32]) -> u16 {
+    /// step is to fill in `symbols`.
+    pub(super) fn start(&mut self, counts: &[u32]) {
         self.used.clear();
         self.numbers.clear();
         self.symbols.clear();
@@ -46,28 +45,18 @@ impl Planner {
                 self.used.push(symbol as u16);
             }
         }
-        self.used.len() as u16
     }
 
-    /// Codes the category in blocks, with prefix codes by context, in one
-    /// pass. `groups` are the groups of the contexts, none for a category
-    /// without them.
-    pub(super) fn run(
-        &mut self,
-        groups: &[u8],
-        tuning: Tuning,
-        effort: Effort,
-        tools: &mut Tools,
-        category: &mut Category,
-    ) {
-        let input = Input {
-            symbols: &self.symbols,
-            width: self.used.len(),
-            rows: rows_of(groups),
-        };
-        self.greedy.run(input, tuning, &mut self.split);
-        swap(&mut self.types, &mut self.greedy.types);
-        self.code_types(groups, effort, tools, category);
+    /// The number of symbols that occur.
+    pub(super) const fn width(&self) -> usize {
+        self.used.len()
+    }
+
+    /// Divides the symbols, which have no contexts yet, into blocks in one
+    /// pass.
+    pub(super) fn divide_quickly(&mut self, tuning: Tuning) {
+        self.greedy
+            .run(&self.symbols, self.used.len(), tuning, &mut self.split);
     }
 
     /// Divides the symbols, which have no contexts yet, into blocks in many
@@ -75,7 +64,7 @@ impl Planner {
     pub(super) fn divide(&mut self, rounds: Rounds) {
         let input = Input {
             symbols: &self.symbols,
-            width: self.used.len(),
+            width: self.width(),
             rows: 1,
         };
         self.refiner.run(input, rounds, &mut self.split);
@@ -91,7 +80,7 @@ impl Planner {
     ) {
         let input = Input {
             symbols: &self.symbols,
-            width: self.used.len(),
+            width: self.width(),
             rows: rows_of(groups),
         };
         self.types.count(input, &self.split);
@@ -103,7 +92,7 @@ impl Planner {
     pub(super) fn divide_again(&mut self, groups: &[u8], switch: u64) {
         let input = Input {
             symbols: &self.symbols,
-            width: self.used.len(),
+            width: self.width(),
             rows: rows_of(groups),
         };
         self.refiner
