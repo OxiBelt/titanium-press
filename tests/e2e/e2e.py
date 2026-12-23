@@ -306,7 +306,6 @@ def matrix() -> dict[str, list[dict[str, str]]]:
                         "arch": arch_name,
                         "runner": arch.runner,
                         "rust_target": arch.rust_target,
-                        "emulator": arch.emulator,
                         "suite": suite_name,
                         "group": group,
                         "description": suite.description + description,

@@ -35,8 +35,7 @@ class MatrixTest(unittest.TestCase):
         self.assertEqual(len({(job["arch"], job["description"]) for job in include}), len(jobs))
         for job in include:
             self.assertEqual(
-                set(job), {"arch", "runner", "rust_target", "emulator", "suite", "group",
-                           "description"}
+                set(job), {"arch", "runner", "rust_target", "suite", "group", "description"}
             )
 
     def test_workflow_uses_the_keys_of_the_matrix(self) -> None:
