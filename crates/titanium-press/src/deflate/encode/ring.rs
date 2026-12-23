@@ -55,6 +55,14 @@ impl Ring {
         self.bytes.copy_within(..SPAN, RING_SIZE);
     }
 
+    /// Clears a ring in which only the first `len` bytes were written, at
+    /// most [`RING_SIZE`].
+    #[cfg(feature = "std")]
+    pub(super) fn clear_first(&mut self, len: usize) {
+        self.bytes[..len].fill(0);
+        self.bytes.copy_within(..SPAN, RING_SIZE);
+    }
+
     /// The bytes of the ring, for reading.
     #[inline(always)]
     pub(super) fn view(&self) -> View<'_> {

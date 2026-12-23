@@ -44,6 +44,13 @@ pub(super) const BLOCK_BYTES: usize = 48 << 10;
 /// ones would leave fewer to compress at the same time.
 pub(super) const SEGMENT_LEN: usize = 1 << 20;
 
+/// After at most this much input, a stream is made as new by clearing only
+/// what the input has left in the ring and the tables.
+#[cfg(feature = "std")]
+const SHORT_RESET: usize = 8 << 10;
+#[cfg(feature = "std")]
+const _: () = assert!(SHORT_RESET <= WSIZE);
+
 // A whole window comes before every segment but the first.
 const _: () = assert!(SEGMENT_LEN >= WSIZE);
 
@@ -91,6 +98,13 @@ pub(super) trait Parser {
 
     /// Makes the parser as new.
     fn reset(&mut self);
+
+    /// The same for a parser that has seen only the first `len` bytes of
+    /// `ring`, at most [`WSIZE`]: clears what they entered into the tables
+    /// instead of all of the tables. With more input, a parser may also have
+    /// moved entries that no byte in the ring leads to.
+    #[cfg(feature = "std")]
+    fn reset_short(&mut self, ring: &Ring, len: usize);
 
     /// Enters the first `len` bytes of `ring`, a preset dictionary,
     /// into the tables of a new parser.
@@ -204,16 +218,22 @@ impl<P: Parser> Stream<P> {
         self.start_segment();
     }
 
-    /// Starts over between two blocks. Only the allocations stay: the state
-    /// is that of [`Stream::set_segment`] on a new stream.
+    /// Starts over at any point. Only the allocations stay: the state is
+    /// that of a new stream.
     #[cfg(feature = "std")]
-    pub(super) fn reset(&mut self, before: &[u8]) {
-        debug_assert!(self.window.block_start == self.window.end);
-        self.window.ring.keep_last(0, 0);
-        self.window.end = 0;
+    pub(super) fn reset(&mut self) {
+        let window = &mut self.window;
+        if window.end <= SHORT_RESET {
+            self.parser.reset_short(&window.ring, window.end);
+            window.ring.clear_first(window.end);
+        } else {
+            self.parser.reset();
+            window.ring.keep_last(0, 0);
+        }
+        window.block.clear();
+        (window.end, window.pos) = (0, 0);
+        window.start_block(BLOCK_BYTES);
         self.segment_left = SEGMENT_LEN;
-        self.parser.reset();
-        self.set_segment(before);
     }
 
     /// Flushes and starts the next segment. This leaves the very state
@@ -404,6 +424,14 @@ mod tests {
             }
         }
 
+        #[cfg(feature = "std")]
+        fn end(&self) -> usize {
+            match self {
+                Self::Fast(stream) => stream.window.end,
+                Self::Chain(stream) => stream.window.end,
+            }
+        }
+
         fn set_dictionary(&mut self, dictionary: &[u8]) {
             match self {
                 Self::Fast(stream) => stream.set_dictionary(dictionary),
@@ -419,10 +447,10 @@ mod tests {
         }
 
         #[cfg(feature = "std")]
-        fn reset(&mut self, before: &[u8]) {
+        fn reset(&mut self) {
             match self {
-                Self::Fast(stream) => stream.reset(before),
-                Self::Chain(stream) => stream.reset(before),
+                Self::Fast(stream) => stream.reset(),
+                Self::Chain(stream) => stream.reset(),
             }
         }
 
@@ -594,10 +622,68 @@ mod tests {
             ] {
                 stream.write(input, &mut w, &mut out);
                 stream.flush(&mut w, &mut out);
-                stream.reset(before);
+                stream.reset();
+                stream.set_segment(before);
                 let mut new = Any::new(level);
                 new.set_segment(before);
                 assert!(stream == new, "{level} {}", before.len());
+            }
+        }
+    }
+
+    /// Lengths around the ones up to which a reset clears single entries.
+    #[cfg(feature = "std")]
+    #[test]
+    fn a_stream_can_be_reset_at_any_point() {
+        let text = sample(1 << 16, 18);
+        let digits: Vec<u8> = text.iter().map(|b| b & 3).collect();
+        let mixed: Vec<u8> = (0..text.len())
+            .map(|i| if i / 700 % 2 == 0 { text[i] } else { digits[i] })
+            .collect();
+        for level in 1..=9 {
+            let new = Any::new(level);
+            let mut stream = new.clone();
+            for input in [&text, &digits, &mixed] {
+                for len in [
+                    0,
+                    1,
+                    3,
+                    4,
+                    9,
+                    300,
+                    2000,
+                    SHORT_RESET - 1,
+                    SHORT_RESET,
+                    SHORT_RESET + 1,
+                    20_000,
+                    40_000,
+                    50_000,
+                    1 << 16,
+                ] {
+                    for (before, flush, finish) in [
+                        (0, 0, true),
+                        (0, len / 2, true),
+                        (0, 0, false),
+                        (0, len / 3, false),
+                        (len / 2, 0, false),
+                        (len / 2, len / 4, true),
+                    ] {
+                        let (mut w, mut out) = (BitWriter::new(), Vec::new());
+                        let (before, rest) = input[..len].split_at(before);
+                        stream.set_dictionary(before);
+                        for piece in rest.chunks(777) {
+                            stream.write(piece, &mut w, &mut out);
+                            if flush > 0 && stream.end() >= flush {
+                                stream.flush(&mut w, &mut out);
+                            }
+                        }
+                        if finish {
+                            stream.finish(&mut w, &mut out);
+                        }
+                        stream.reset();
+                        assert!(stream == new, "{level} {len} {flush} {finish}");
+                    }
+                }
             }
         }
     }

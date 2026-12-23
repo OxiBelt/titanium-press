@@ -181,8 +181,14 @@ impl Deflater {
     #[cfg(feature = "std")]
     pub(super) fn restart(&mut self, before: &[u8]) {
         match &mut self.engine {
-            Engine::Fast(fast) => fast.reset(before),
-            Engine::Chain(chain) => chain.reset(before),
+            Engine::Fast(fast) => {
+                fast.reset();
+                fast.set_segment(before);
+            }
+            Engine::Chain(chain) => {
+                chain.reset();
+                chain.set_segment(before);
+            }
             Engine::Stored(_) => {}
         }
         self.total_in = 0;

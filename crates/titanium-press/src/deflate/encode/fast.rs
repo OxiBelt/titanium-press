@@ -76,6 +76,13 @@ impl Parser for Fast {
         self.table.fill(0);
     }
 
+    #[cfg(feature = "std")]
+    fn reset_short(&mut self, ring: &Ring, len: usize) {
+        for p in 0..len {
+            self.table[hash(ring.u32_at(p as u16)) % HASH_SIZE] = 0;
+        }
+    }
+
     fn prime(&mut self, ring: &Ring, len: usize) {
         for p in 0..len.saturating_sub(MIN_MATCH - 1) {
             let slot = &mut self.table[hash(ring.u32_at(p as u16)) % HASH_SIZE];
