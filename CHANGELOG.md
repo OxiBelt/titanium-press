@@ -17,6 +17,7 @@ published crate of the workspace (docs/Maintenance.md#releases).
 - End-to-end tests: `titanium-press-e2e pool` runs batches of operations
   with priorities through the pools, and the Docker matrix checks their
   results against the reference tools and BusyBox, and their order.
+- End-to-end tests: the Docker matrix also runs on riscv64.
 - Fuzzing: the `pool_contexts` target checks that encoders and decoders of
   a `ContextPool` do what new ones do.
 - `titanium-press`: `deflate::deflate_parallel`, `zlib::compress_parallel`

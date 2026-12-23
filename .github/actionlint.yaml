@@ -9,3 +9,5 @@ self-hosted-runner:
     # GitHub-hosted macOS 27 arm64 image, newer than the pinned actionlint;
     # GitHub labels it `xcode-27` rather than `macos-27`.
     - xcode-27
+    # RISE RISC-V Runners, a third-party service (tests/e2e/README.md).
+    - ubuntu-24.04-riscv
