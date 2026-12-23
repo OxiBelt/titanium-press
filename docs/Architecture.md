@@ -101,6 +101,15 @@ sinks that split and fail.
 
 ## Pools
 
+`titanium_press::pool::QueryPool` (feature `tokio`) decides which operations
+go first when there are more than may run at the same time. It hands out
+permits. A query is any work that holds one. Waiting queries are in one
+ordered map by priority, an `i64`, with the largest or the smallest number
+first (`PriorityOrder`), and then by the order in which they came. A permit
+that is given back goes to the first of them in the same step, so queries
+wait only while all permits are in use. The order is strict: nothing is
+interrupted, and nothing gets ahead because it has waited for long.
+
 `titanium_press::pool::ContextPool` (feature `tokio`) lends streaming
 encoders and decoders with the allocations of earlier ones. It limits only
 the contexts that it keeps unused. An encoder from it writes the bytes of a

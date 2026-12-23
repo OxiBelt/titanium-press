@@ -56,6 +56,8 @@ the peer.
 
 - Reusable encoders and decoders (`titanium_press::pool::ContextPool`),
   with the `pool_contexts` fuzz target. Landed.
+- An order by priority for any work (`QueryPool`), behind the `tokio`
+  feature. Landed.
 
 ## Later milestones
 

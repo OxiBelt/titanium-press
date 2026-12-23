@@ -89,10 +89,10 @@ titanium-press = { version = "...", features = ["tokio"] }
   only `alloc`; every format works the same, with the instructions that
   the build target has.
 - `tokio` (off by default): implements tokio's I/O traits for the adapters
-  and adds the `pool` module, whose `ContextPool` lends encoders and
-  decoders that use the memory of earlier ones. It uses only the traits of
-  the `tokio` crate and enables none of its features; the application
-  chooses its runtime. Implies `std`.
+  and adds the `pool` module: `QueryPool` gives any work its turn by a
+  priority number, and `ContextPool` lends encoders and decoders that use
+  the memory of earlier ones. It enables the feature `sync` of the `tokio`
+  crate; the application chooses its runtime. Implies `std`.
 
 ## Requirements
 
