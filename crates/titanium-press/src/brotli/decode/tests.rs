@@ -2,6 +2,7 @@
 
 mod commands;
 mod headers;
+mod random;
 mod writer;
 
 use self::writer::{Bits, Block};
