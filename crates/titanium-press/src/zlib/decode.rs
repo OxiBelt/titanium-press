@@ -1,8 +1,12 @@
 //! The zlib decoders.
 
 use alloc::vec::Vec;
+#[cfg(feature = "std")]
+use core::num::NonZeroUsize;
 
 use crate::checksum::Adler32;
+#[cfg(feature = "std")]
+use crate::deflate::parallel;
 use crate::deflate::{
     DecodeError, Expect, InflateOptions, Inflater, Progress, Status, WINDOW_SIZE, inflate_append,
 };
@@ -270,7 +274,45 @@ impl Decoder {
 /// ends early and [`DecodeError::TrailingData`] if bytes follow the
 /// trailer.
 pub fn decompress(input: &[u8], options: &InflateOptions) -> Result<Vec<u8>, DecodeError> {
-    decode(input, None, options)
+    decode(input, None, |body, window, dict| {
+        inflate(body, window, dict, options)
+    })
+}
+
+/// Decodes a whole zlib stream on up to `threads` threads, one of which is
+/// the calling one.
+///
+/// The result, or the error, is the same as that of [`decompress`]. See
+/// [`inflate_parallel`](crate::deflate::inflate_parallel) for which streams
+/// can use more than one thread.
+///
+/// ```
+/// use std::num::NonZeroUsize;
+/// use titanium_press::deflate::{InflateOptions, Level};
+/// use titanium_press::zlib::{compress, decompress_parallel};
+///
+/// let input = b"hello, hello ".repeat(200_000);
+/// let stream = compress(&input, Level::DEFAULT);
+/// let threads = NonZeroUsize::new(3).unwrap();
+/// let output = decompress_parallel(&stream, &InflateOptions::default(), threads);
+/// assert!(output == Ok(input));
+/// ```
+///
+/// # Errors
+///
+/// As [`decompress`].
+#[cfg(feature = "std")]
+pub fn decompress_parallel(
+    input: &[u8],
+    options: &InflateOptions,
+    threads: NonZeroUsize,
+) -> Result<Vec<u8>, DecodeError> {
+    decode(input, None, |body, window, dict| {
+        let limit = options.max_output;
+        let (out, used, adler) =
+            parallel::inflate::<Adler32>(body, limit, window, dict, Expect::Input, threads)?;
+        Ok((out, used, adler.value()))
+    })
 }
 
 /// Decodes a whole zlib stream with a preset dictionary, which is ignored
@@ -285,13 +327,36 @@ pub fn decompress_with_dictionary(
     dict: &[u8],
     options: &InflateOptions,
 ) -> Result<Vec<u8>, DecodeError> {
-    decode(input, Some(dict), options)
+    decode(input, Some(dict), |body, window, dict| {
+        inflate(body, window, dict, options)
+    })
 }
 
+/// A decoded DEFLATE stream: the output, the input consumed and the
+/// Adler-32 of the output.
+type Inflated = (Vec<u8>, usize, u32);
+
+/// Decodes the DEFLATE stream at the start of `body`, whose matches reach
+/// at most `window` bytes back, on one thread.
+fn inflate(
+    body: &[u8],
+    window: usize,
+    dict: Option<&[u8]>,
+    options: &InflateOptions,
+) -> Result<Inflated, DecodeError> {
+    let mut out = Vec::new();
+    let limit = options.max_output;
+    let used = inflate_append(body, &mut out, limit, window, dict, Expect::Input)?;
+    let adler = Adler32::checksum(&out);
+    Ok((out, used, adler))
+}
+
+/// Decodes a stream, the DEFLATE stream in it with `inflate`: it takes the
+/// input from there on, the window size and the preset dictionary.
 fn decode(
     input: &[u8],
     dict: Option<&[u8]>,
-    options: &InflateOptions,
+    inflate: impl FnOnce(&[u8], usize, Option<&[u8]>) -> Result<Inflated, DecodeError>,
 ) -> Result<Vec<u8>, DecodeError> {
     let [cmf, flg, ..] = *input else {
         return Err(DecodeError::Truncated);
@@ -306,17 +371,9 @@ fn decode(
     } else {
         None
     };
-    let mut out = Vec::new();
-    pos += inflate_append(
-        &input[pos..],
-        &mut out,
-        options.max_output,
-        window,
-        preset,
-        Expect::Input,
-    )?;
+    let (out, used, actual) = inflate(&input[pos..], window, preset)?;
+    pos += used;
     let expected = read_be(input, pos)?;
-    let actual = Adler32::checksum(&out);
     if expected != actual {
         return Err(DecodeError::ChecksumMismatch { expected, actual });
     }
