@@ -338,7 +338,13 @@ impl Core {
 /// of the window part is copied exactly, and where the source wraps
 /// around the end of the ring, the whole copy is exact.
 #[inline(always)]
-fn copy_from_window(out: &mut [u8], op: usize, dist: usize, len: usize, window: &Window) {
+pub(crate) fn copy_from_window(
+    out: &mut [u8],
+    op: usize,
+    dist: usize,
+    len: usize,
+    window: &Window,
+) {
     let back = dist - op;
     let from_window = back.min(len);
     let src = window.cells_back(back);

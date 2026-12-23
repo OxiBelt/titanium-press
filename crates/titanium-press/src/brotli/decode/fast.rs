@@ -11,7 +11,7 @@ use super::core::{Core, Output, State, read_word, shorten};
 use super::huffman::{POINTER, SHORT, code_bits, total_bits, value};
 use crate::brotli::context::{LITERAL, LITERAL_CONTEXTS};
 use crate::brotli::dictionary::MAX_TRANSFORMED;
-use crate::deflate::{copy_any, copy_chunked};
+use crate::deflate::{copy_any, copy_chunked, copy_from_window};
 
 /// The input bytes that must be there for the part of a command in front of
 /// its literals, and for the part behind them: up to four refills of at most
@@ -233,8 +233,13 @@ impl Core {
                     Ok(left) => left,
                     Err(error) => break (State::Copy, Err(error.into())),
                 };
-                if command.distance <= at && command.copy + OVERRUN <= room {
-                    copy_chunked(output.bytes, at, command.distance, command.copy);
+                if command.copy + OVERRUN <= room {
+                    if command.distance <= at {
+                        copy_chunked(output.bytes, at, command.distance, command.copy);
+                    } else {
+                        let (distance, copy) = (command.distance, command.copy);
+                        copy_from_window(output.bytes, at, distance, copy, output.window);
+                    }
                     at += command.copy;
                     continue;
                 }
