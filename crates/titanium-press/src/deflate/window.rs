@@ -30,6 +30,10 @@ pub(crate) struct Window {
 }
 
 impl Window {
+    /// The window of a decoder that has all its history in its output.
+    #[cfg(feature = "std")]
+    pub(super) const EMPTY: Self = Self::new(0, HistoryPolicy::Eager, WindowTransfer::Compact);
+
     /// An empty window without cells.
     pub(crate) const fn new(
         ceiling: usize,

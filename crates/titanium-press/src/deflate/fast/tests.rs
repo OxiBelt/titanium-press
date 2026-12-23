@@ -225,11 +225,45 @@ const SPLITS: [(&[usize], &[usize]); 6] = [
     (&[16, 15, 14, 100_000], &[50_000, 999]),
 ];
 
+/// Decodes `stream` with `kernel` into two planes of at most `room` bytes,
+/// without knowing the window: the planes with the window before them, the
+/// input consumed (`None` after an error) and the result of the last call.
+#[cfg(feature = "std")]
+fn two_planes(
+    stream: &[u8],
+    room: usize,
+    kernel: Option<Kernel>,
+) -> (Vec<u8>, Vec<u8>, Option<usize>, Result<bool, DecodeError>) {
+    use crate::deflate::planes::Planes;
+    with(kernel, || {
+        let mut planes = Planes::new(room);
+        let mut core = Core::new(WINDOW_SIZE);
+        let mut ip = 0;
+        loop {
+            let result = planes.decode_block(&mut core, stream, &mut ip);
+            if result != Ok(true) || core.is_done() {
+                let consumed = result.is_ok().then_some(ip);
+                let (low, high) = planes.into_parts();
+                return (low, high, consumed, result);
+            }
+        }
+    })
+}
+
 /// Compares every kernel with the portable loop on `stream`: at once
 /// with misaligned buffers, and streaming with every split, also
-/// switching between a kernel and the portable loop on every call.
+/// switching between a kernel and the portable loop on every call, and
+/// into two planes.
 fn compare(stream: &[u8], room: usize) {
     let portable = whole(stream, room, 0, None);
+    #[cfg(feature = "std")]
+    for room in [room, room / 2] {
+        let portable = two_planes(stream, room, None);
+        for (name, kernel) in kernels() {
+            let got = two_planes(stream, room, Some(kernel));
+            assert!(got == portable, "{name}, two planes, {room}");
+        }
+    }
     // Under Miri, only the splits that need few calls.
     let splits: Vec<_> = SPLITS[..if cfg!(miri) { 2 } else { SPLITS.len() }]
         .iter()
