@@ -40,7 +40,6 @@ pub(super) struct Rows<const N: usize, const K: usize> {
 #[derive(Clone, Copy)]
 pub(super) struct Place {
     row: usize,
-    tag: u32,
     entry: u32,
 }
 
@@ -106,7 +105,6 @@ impl<const N: usize, const K: usize> View<'_, N, K> {
         let tag = hash as u32 & TAG;
         Place {
             row: (hash >> TAG_BITS) as usize,
-            tag,
             entry: position << TAG_BITS | tag,
         }
     }
@@ -136,36 +134,46 @@ impl<const N: usize, const K: usize> View<'_, N, K> {
         let row = self.rows.get(place.row).unwrap_or(&[0; N]);
         Distances {
             row,
+            entry: place.entry,
             block: 0,
-            found: with_tag(row, 0, place.tag),
-            place,
+            found: block_with_tag(row, 0, place.entry),
         }
     }
 }
 
-/// The entries whose tags are compared at once.
-const BLOCK: usize = 32;
+/// The entries whose tags are compared at once, if a row has so many.
+const BLOCK: usize = 16;
 
-/// A bit for each entry of `row` from `block` on that has the tag `tag`, the
-/// first entry lowest.
+/// A bit for each entry of the row's block `block` that has the tag of
+/// `entry`, the first entry lowest.
 #[inline(always)]
-fn with_tag<const N: usize>(row: &[u32; N], block: usize, tag: u32) -> u32 {
-    let mut found = 0;
-    // 32 bits, and not 64, because the compiler makes vector code of it.
-    for i in 0..if N < BLOCK { N } else { BLOCK } {
-        let entry = row[(block + i) % N];
-        found |= if entry & TAG == tag { 1 << i } else { 0 };
+fn block_with_tag<const N: usize>(row: &[u32; N], block: usize, entry: u32) -> u32 {
+    if let Some(block) = row.as_chunks::<BLOCK>().0.get(block) {
+        with_tag(block, entry)
+    } else {
+        row.first_chunk::<8>().map_or(0, |row| with_tag(row, entry))
     }
-    found
+}
+
+/// The same for the entries `block`. The compiler makes a comparison of
+/// vectors of this.
+#[inline(always)]
+fn with_tag<const B: usize>(block: &[u32; B], entry: u32) -> u32 {
+    let equal: [bool; B] = core::array::from_fn(|i| block[i] as u8 == entry as u8);
+    let mut found = 0u16;
+    for (i, &equal) in equal.iter().enumerate() {
+        found |= u16::from(equal) << i;
+    }
+    u32::from(found)
 }
 
 /// How far back the next bytes may repeat, the nearest first.
 pub(super) struct Distances<'a, const N: usize> {
     row: &'a [u32; N],
-    place: Place,
-    /// Where the entries start that `found` is about.
+    entry: u32,
+    /// The block that `found` is about.
     block: usize,
-    /// A bit for each entry that is left.
+    /// A bit for each entry that is left of it.
     found: u32,
 }
 
@@ -175,15 +183,15 @@ impl<const N: usize> Iterator for Distances<'_, N> {
     #[inline(always)]
     fn next(&mut self) -> Option<u32> {
         while self.found == 0 {
-            self.block += BLOCK;
-            if self.block >= N {
+            self.block += 1;
+            if self.block >= N / BLOCK {
                 return None;
             }
-            self.found = with_tag(self.row, self.block, self.place.tag);
+            self.found = block_with_tag(self.row, self.block, self.entry);
         }
-        let slot = self.block + self.found.trailing_zeros() as usize;
+        let slot = self.block * BLOCK + self.found.trailing_zeros() as usize;
         self.found &= self.found - 1;
         // The tags are equal and cancel out.
-        Some(self.place.entry.wrapping_sub(self.row[slot % N]) >> TAG_BITS)
+        Some(self.entry.wrapping_sub(self.row[slot % N]) >> TAG_BITS)
     }
 }

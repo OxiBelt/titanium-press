@@ -7,5 +7,6 @@ mod command;
 mod finder;
 mod level;
 mod parse;
+mod words;
 
 pub use level::Level;

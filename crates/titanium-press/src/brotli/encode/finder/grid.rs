@@ -12,7 +12,7 @@ use super::bytes::{common, common_before, u32_at, u64_at};
 use super::rows::{READ, Rows, View};
 use crate::brotli::encode::command::Command;
 use crate::brotli::encode::level::Settings;
-use crate::brotli::encode::parse::Recent;
+use crate::brotli::encode::parse::{Copy, Recent};
 
 #[derive(Clone, Debug)]
 pub(super) struct Grid<const K: usize> {
@@ -58,7 +58,7 @@ impl<const K: usize> Grid<K> {
         let stop = (end + 1).saturating_sub(READ);
         let table = &mut self.table.view();
         let mut recent = Recent::new(input.offset + u64::from(input.start));
-        let mut last = recent.distance(0);
+        let mut last = recent.last();
         // The next position of the grid.
         let ahead = (input.offset + u64::from(entered)) % u64::from(G);
         let mut next = entered + (G - ahead as u32) % G;
@@ -90,13 +90,12 @@ impl<const K: usize> Grid<K> {
             let back = common_before(data, from, at, at - literals);
             let len = back + 4 + common(data, from + 4, at + 4);
             at -= back;
-            commands.push(Command {
-                insert: at - literals,
-                copy: len,
-                output: len,
-                distance: recent.code(distance),
-            });
-            recent.push(distance);
+            let copy = Copy {
+                len,
+                distance,
+                ..Copy::default()
+            };
+            commands.push(recent.command(at - literals, copy));
             last = distance;
             at += len;
             literals = at;

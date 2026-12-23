@@ -64,12 +64,21 @@ pub(super) struct Settings {
     pub(super) lazy: u32,
     pub(super) nice: u32,
     pub(super) calm: u32,
+    pub(super) words: u32,
     pub(super) byte: i32,
     pub(super) inverse: u32,
     pub(super) bit: i32,
     pub(super) margin: i32,
     pub(super) floor: i32,
     pub(super) short: [i32; 16],
+}
+
+impl Settings {
+    /// What a copy of `len` bytes is worth.
+    #[inline(always)]
+    pub(super) fn score(&self, len: u32, distance: u32) -> i32 {
+        self.byte * len as i32 - self.bit * (distance | 1).ilog2() as i32
+    }
 }
 
 const SHORT: [i32; 16] = [
@@ -84,6 +93,7 @@ const BASE: Settings = Settings {
     lazy: 4,
     nice: 128,
     calm: 64,
+    words: 1 << 18,
     byte: 135,
     inverse: (1 << 20) / 135,
     bit: 30,
