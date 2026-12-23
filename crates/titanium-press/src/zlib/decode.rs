@@ -119,8 +119,13 @@ impl Decoder {
     /// A decoder with `options`.
     #[must_use]
     pub fn with_options(options: InflateOptions) -> Self {
+        Self::with_inflater(Inflater::with_options(options), options)
+    }
+
+    /// The same with a new or reset `inflater` that has these `options`.
+    pub(crate) fn with_inflater(inflater: Inflater, options: InflateOptions) -> Self {
         Self {
-            inflater: Inflater::with_options(options),
+            inflater,
             options,
             dictionary: None,
             stage: Stage::Header,
@@ -129,6 +134,12 @@ impl Decoder {
             adler: Adler32::new(),
             error: None,
         }
+    }
+
+    /// The DEFLATE decoder, for another stream.
+    #[cfg(feature = "tokio")]
+    pub(crate) fn into_inflater(self) -> Inflater {
+        self.inflater
     }
 
     /// A decoder with the default options and a preset dictionary.

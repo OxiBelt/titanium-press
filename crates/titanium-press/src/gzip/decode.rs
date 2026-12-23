@@ -112,8 +112,17 @@ impl Decoder {
     /// A decoder with `options` and `gzip` options.
     #[must_use]
     pub fn with_gzip_options(options: InflateOptions, gzip: GzipOptions) -> Self {
+        Self::with_inflater(Inflater::with_options(options), options, gzip)
+    }
+
+    /// The same with a new or reset `inflater` that has these `options`.
+    pub(crate) fn with_inflater(
+        inflater: Inflater,
+        options: InflateOptions,
+        gzip: GzipOptions,
+    ) -> Self {
         Self {
-            inflater: Inflater::with_options(options),
+            inflater,
             options,
             gzip,
             stage: Stage::Header,
@@ -126,6 +135,12 @@ impl Decoder {
             total_out: 0,
             error: None,
         }
+    }
+
+    /// The DEFLATE decoder, for another stream.
+    #[cfg(feature = "tokio")]
+    pub(crate) fn into_inflater(self) -> Inflater {
+        self.inflater
     }
 
     /// The header of the first member, once it has been read.

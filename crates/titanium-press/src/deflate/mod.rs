@@ -248,6 +248,12 @@ impl Inflater {
         self.window.preset(dict);
     }
 
+    /// Starts over for a new stream with other options.
+    #[cfg(feature = "tokio")]
+    pub(crate) fn reset_to(&mut self, options: InflateOptions) {
+        self.reset_with(options, WINDOW_SIZE);
+    }
+
     /// Starts over with other options and window ceiling.
     pub(crate) fn reset_with(&mut self, options: InflateOptions, ceiling: usize) {
         self.core.reset(ceiling);

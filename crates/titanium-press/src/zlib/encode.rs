@@ -73,11 +73,22 @@ impl Encoder {
     /// An encoder at `level`.
     #[must_use]
     pub fn new(level: Level) -> Self {
+        Self::with_deflater(Deflater::new(level), level)
+    }
+
+    /// The same with a new or reset `deflater` at `level`.
+    pub(crate) fn with_deflater(deflater: Deflater, level: Level) -> Self {
         Self {
-            deflater: Deflater::new(level),
+            deflater,
             adler: Adler32::new(),
             header: Some(Header::new(level, None)),
         }
+    }
+
+    /// The DEFLATE encoder, for another stream.
+    #[cfg(feature = "tokio")]
+    pub(crate) fn into_deflater(self) -> Deflater {
+        self.deflater
     }
 
     /// An encoder at `level` with the preset dictionary `dictionary`: the
@@ -117,8 +128,14 @@ impl Encoder {
 
     /// Ends the stream: the final DEFLATE block and the Adler-32 checksum.
     pub fn finish(mut self, output: &mut Vec<u8>) {
+        self.end(output);
+    }
+
+    /// [`Encoder::finish`] for an encoder whose DEFLATE encoder is used
+    /// again.
+    pub(crate) fn end(&mut self, output: &mut Vec<u8>) {
         self.write_header(output);
-        self.deflater.finish(output);
+        self.deflater.end(output);
         output.extend_from_slice(&self.adler.value().to_be_bytes());
     }
 

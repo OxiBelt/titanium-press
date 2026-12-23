@@ -28,6 +28,7 @@ mod inflate_accel;
 mod inflate_parallel;
 mod io_adapters;
 mod policies;
+mod pool_contexts;
 mod stream;
 mod zlib_decode;
 
@@ -40,6 +41,7 @@ pub use inflate::inflate;
 pub use inflate_accel::inflate_accel;
 pub use inflate_parallel::inflate_parallel;
 pub use io_adapters::io_adapters;
+pub use pool_contexts::pool_contexts;
 pub use zlib_decode::zlib_decode;
 
 /// The pieces `data` is split into: the next byte of `sizes` gives the

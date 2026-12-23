@@ -164,8 +164,13 @@ impl EncoderBuilder {
     /// The encoder at `level` with these header fields.
     #[must_use]
     pub fn build(&self, level: Level) -> Encoder {
+        self.build_with(Deflater::new(level), level)
+    }
+
+    /// The same with a new or reset `deflater` at `level`.
+    fn build_with(&self, deflater: Deflater, level: Level) -> Encoder {
         Encoder {
-            deflater: Deflater::new(level),
+            deflater,
             crc: Crc32::new(),
             header: Some(self.header(level)),
         }
@@ -214,6 +219,18 @@ impl Encoder {
         EncoderBuilder::new().build(level)
     }
 
+    /// The same with a new or reset `deflater` at `level`.
+    #[cfg(feature = "tokio")]
+    pub(crate) fn with_deflater(deflater: Deflater, level: Level) -> Self {
+        EncoderBuilder::new().build_with(deflater, level)
+    }
+
+    /// The DEFLATE encoder, for another stream.
+    #[cfg(feature = "tokio")]
+    pub(crate) fn into_deflater(self) -> Deflater {
+        self.deflater
+    }
+
     /// A builder for the header fields.
     #[must_use]
     pub fn builder() -> EncoderBuilder {
@@ -244,10 +261,16 @@ impl Encoder {
     /// Ends the member: the final DEFLATE block, the CRC-32 and the input
     /// size modulo 2^32.
     pub fn finish(mut self, output: &mut Vec<u8>) {
+        self.end(output);
+    }
+
+    /// [`Encoder::finish`] for an encoder whose DEFLATE encoder is used
+    /// again.
+    pub(crate) fn end(&mut self, output: &mut Vec<u8>) {
         self.write_header(output);
         let size = self.deflater.total_in() as u32;
-        self.deflater.finish(output);
-        write_trailer(self.crc, size, output);
+        self.deflater.end(output);
+        write_trailer(&self.crc, size, output);
     }
 
     /// The number of input bytes written so far.
@@ -258,7 +281,7 @@ impl Encoder {
 }
 
 /// Appends the CRC-32 of the data and its size modulo 2^32.
-fn write_trailer(crc: Crc32, size: u32, output: &mut Vec<u8>) {
+fn write_trailer(crc: &Crc32, size: u32, output: &mut Vec<u8>) {
     output.extend_from_slice(&crc.value().to_le_bytes());
     output.extend_from_slice(&size.to_le_bytes());
 }
@@ -299,7 +322,7 @@ pub fn compress_parallel(input: &[u8], level: Level, threads: NonZeroUsize) -> V
     }
     let header = EncoderBuilder::new().header(level);
     let (mut output, crc) = parallel::compress(&header, input, level, threads, 8);
-    write_trailer(crc, input.len() as u32, &mut output);
+    write_trailer(&crc, input.len() as u32, &mut output);
     output.shrink_to_fit();
     output
 }

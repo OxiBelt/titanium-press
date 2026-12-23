@@ -188,7 +188,7 @@ impl<P: Parser> Stream<P> {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "tokio"))]
     pub(super) fn parser_mut(&mut self) -> &mut P {
         &mut self.parser
     }

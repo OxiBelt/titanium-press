@@ -90,14 +90,30 @@ source or sink. The decisions about the stream are in `Decoding` and
 - Decoding errors become `io::Error` with the `DecodeError` inside.
 - The `tokio` feature, off by default, implements tokio's `AsyncRead` and
   `AsyncWrite` for the same types, over the same `Decoding` and `Encoding`.
-  It needs only tokio's traits, so it enables no feature of tokio. The
-  source or sink has to be `Unpin`: that avoids pin projection, which
-  needs `unsafe` code or a macro dependency. The adapters start no task
-  and do not depend on a tokio runtime.
+  The adapters need only tokio's traits. The source or sink has to be
+  `Unpin`: that avoids pin projection, which needs `unsafe` code or a macro
+  dependency. The adapters start no task and do not depend on a tokio
+  runtime.
 
 The end-to-end peer streams through these adapters, and the `io_adapters`
 fuzz target compares them with the one-shot functions over sources and
 sinks that split and fail.
+
+## Pools
+
+`titanium_press::pool::ContextPool` (feature `tokio`) lends streaming
+encoders and decoders with the allocations of earlier ones. It limits only
+the contexts that it keeps unused. An encoder from it writes the bytes of a
+new one: a reset leaves exactly the state of a new encoder, down to the
+unused parts of the ring and the tables. After at most 8 KiB of input it
+clears only the entries that the input can have made, found by its hashes,
+because to clear all 500 KiB would take longer than to compress a short
+input. A decoder keeps its window, but matches cannot reach what is there
+from an earlier stream. Dropping a context half-way gives it back as well,
+except in a panic.
+
+The `pool_contexts` fuzz target compares contexts, used for one stream after
+another, with new encoders and decoders.
 
 ## DEFLATE decoder
 
