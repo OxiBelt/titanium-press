@@ -70,9 +70,14 @@ impl Writer {
     ) {
         if self.symbols.literals != 0 {
             self.planner.start(self.counts[0].row(0));
-            if level.get() < 10 {
+            // Many rounds take long, and find nothing in random literals. So
+            // these need to have something that one pass finds.
+            let plain_bits = self.literal.bits();
+            let random = 200 * plain_bits > 1599 * literals.count as u64;
+            if level.get() < 10 || random {
                 self.literals_in_one_pass(literals, level, effort, contexts);
-            } else {
+            }
+            if level.get() >= 10 && (!random || self.literal.bits() < plain_bits) {
                 let rounds = rounds(level, 96, 16);
                 self.literals_in_rounds(literals, rounds, effort, contexts);
             }
@@ -113,41 +118,36 @@ impl Writer {
         effort: Effort,
         contexts: bool,
     ) {
-        let single = [0; LITERAL_CONTEXTS];
-        number_literals(&mut self.planner, literals, None, &single);
+        number_literals(&mut self.planner, literals, None, &[0; LITERAL_CONTEXTS]);
         self.planner.divide(rounds);
-        if !contexts {
-            let search = Search {
-                groups: &single,
-                rounds,
-                effort,
-            };
-            search.run(&mut self.planner, &mut self.tools, &mut self.others);
-            self.take_literals(None);
-            return;
-        }
+        let mode = contexts.then(|| self.best_mode(literals, effort));
+        let groups = if contexts {
+            number_literals(&mut self.planner, literals, mode, &EVERY_LITERAL_CONTEXT);
+            &EVERY_LITERAL_CONTEXT
+        } else {
+            &[0; LITERAL_CONTEXTS]
+        };
         let search = Search {
-            groups: &EVERY_LITERAL_CONTEXT,
+            groups,
             rounds,
             effort,
         };
-        let mut best = (u64::MAX, 0);
-        for mode in 0..context::LITERAL.len() as u8 {
-            number_literals(
-                &mut self.planner,
-                literals,
-                Some(mode),
-                &EVERY_LITERAL_CONTEXT,
-            );
-            let [other, _] = &mut self.others;
-            self.planner
-                .code(search.groups, effort, &mut self.tools, other);
-            best = best.min((other.bits(), mode));
-        }
-        let mode = Some(best.1);
-        number_literals(&mut self.planner, literals, mode, &EVERY_LITERAL_CONTEXT);
         search.run(&mut self.planner, &mut self.tools, &mut self.others);
         self.take_literals(mode);
+    }
+
+    /// The context mode that makes the literals the smallest with the blocks
+    /// that the planner has.
+    fn best_mode(&mut self, literals: Literals<'_>, effort: Effort) -> u8 {
+        let groups = &EVERY_LITERAL_CONTEXT;
+        let mut best = (u64::MAX, 0);
+        for mode in 0..context::LITERAL.len() as u8 {
+            number_literals(&mut self.planner, literals, Some(mode), groups);
+            let [other, _] = &mut self.others;
+            self.planner.code(groups, effort, &mut self.tools, other);
+            best = best.min((other.bits(), mode));
+        }
+        best.1
     }
 
     /// Takes the literals in their other form if it is smaller.
@@ -155,6 +155,7 @@ impl Writer {
         let [other, _] = &mut self.others;
         if other.bits() < self.literal.bits() {
             swap(&mut self.literal, other);
+            self.modes.clear();
             if let Some(mode) = mode {
                 self.modes.resize(self.literal.split.type_count, mode);
             }

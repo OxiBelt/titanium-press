@@ -268,3 +268,108 @@ fn every_command_symbol_and_long_distances_come_back() {
         check(&zeros, &commands, &options(level, true));
     }
 }
+
+#[test]
+fn meta_blocks_follow_each_other() {
+    let data = mixed(60_000);
+    let mut out = Vec::new();
+    let mut writer = Writer::new();
+    writer.stream_header(WINDOW_BITS, &mut out);
+    let mut random = Random(5);
+    let mut at = 0;
+    let mut kinds = Vec::new();
+    while at < data.len() {
+        let end = data.len().min(at + 1 + random.below(9000));
+        let options = options(random.below(12) as u8, random.below(2) == 0);
+        // The distances of the last meta-block are not known here.
+        let commands = parse(&data[..end], at);
+        writer.meta_block(&data, at..end, &commands, &options, false, &mut out);
+        if random.below(4) == 0 {
+            writer.metadata(&data[..random.below(3)], &mut out);
+        }
+        kinds.push(commands);
+        at = end;
+    }
+    writer.finish(&mut out);
+    let decoded = decode(&out);
+    assert!(decoded.data == data);
+    let written = decoded.blocks.iter().filter(|b| !b.range.is_empty());
+    for (block, commands) in written.zip(&kinds) {
+        assert!(block.kind == Kind::Raw || block.commands == *commands);
+    }
+}
+
+#[test]
+fn blocks_and_contexts_are_used_where_they_help() {
+    let data = mixed(60_000);
+    let commands = parse(&data, 0);
+    let mut sizes = Vec::new();
+    for (level, contexts) in [(3, true), (4, true), (5, true), (9, true), (11, true)] {
+        let out = check(&data, &commands, &options(level, contexts));
+        let block = &decode(&out).blocks[0];
+        assert_eq!(block.types[0] > 1, level >= 4, "level {level}");
+        assert_eq!(block.trees[0] > block.types[0], level >= 5, "level {level}");
+        sizes.push(out.len());
+        let plain = check(&data, &commands, &options(level, false));
+        assert!(out.len() <= plain.len());
+    }
+    assert!(sizes.is_sorted_by(|a, b| a >= b), "{sizes:?}");
+}
+
+#[test]
+fn as_many_types_as_possible_come_back() {
+    // Each part has two literals that no other part has together.
+    const PART: usize = 1024;
+    let mut random = Random(3);
+    let mut data = Vec::new();
+    for part in 0..300usize {
+        let pair = [part as u8, (part * 7 + part / 256 + 1) as u8];
+        data.extend((0..PART).map(|_| pair[random.below(2)]));
+    }
+    let command = Command {
+        insert: data.len() as u32,
+        ..Command::default()
+    };
+    let out = check(&data, &[command], &options(5, true));
+    assert_eq!(decode(&out).blocks[0].types[0], 256);
+}
+
+#[test]
+fn words_of_the_dictionary_come_back() {
+    // The first word with four letters, alone and with a space behind it.
+    // The distance goes on behind the bytes written so far.
+    let word = |output, before: u32, transform: u32| Command {
+        insert: 0,
+        copy: 4,
+        output,
+        distance: before + (transform << 10) + SHORT_CODES,
+    };
+    let commands = [word(4, 0, 0), word(5, 4, 1), word(4, 9, 0)];
+    check_levels(b"timetime time", &commands);
+}
+
+#[test]
+fn the_longest_distances_come_back() {
+    let window = window_size(WINDOW_BITS);
+    let mut data = vec![0; window + 300];
+    data[..100].copy_from_slice(&mixed(100));
+    data.copy_within(..100, window);
+    let copy = |insert, copy, distance: usize| Command {
+        insert,
+        copy,
+        output: copy,
+        distance: distance as u32 + SHORT_CODES - 1,
+    };
+    let start = window - 1;
+    let first = [copy(101, start as u32 - 101, 1)];
+    let second = [copy(1, 100, window), copy(0, 200, window - 1)];
+    let mut out = Vec::new();
+    let mut writer = Writer::new();
+    writer.stream_header(WINDOW_BITS, &mut out);
+    let options = options(5, true);
+    writer.meta_block(&data, 0..start, &first, &options, false, &mut out);
+    writer.meta_block(&data, start..data.len(), &second, &options, true, &mut out);
+    let decoded = decode(&out);
+    assert!(decoded.data == data);
+    assert_eq!(decoded.blocks[1].commands, second);
+}
