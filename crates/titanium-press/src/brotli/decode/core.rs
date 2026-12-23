@@ -65,11 +65,11 @@ pub(super) struct Command {
 
 /// A transformed word that did not fit into the output.
 #[derive(Clone, Copy, Debug)]
-struct Word {
-    bytes: [u8; MAX_TRANSFORMED],
+pub(super) struct Word {
+    pub(super) bytes: [u8; MAX_TRANSFORMED],
     /// The bytes written and the length of the word.
-    at: usize,
-    len: usize,
+    pub(super) at: usize,
+    pub(super) len: usize,
 }
 
 /// The output of one call, and the history in front of it.
@@ -130,7 +130,7 @@ pub(super) struct Core {
     pub(super) block: MetaBlock,
     pub(super) command: Command,
     pub(super) distances: LastDistances,
-    word: Word,
+    pub(super) word: Word,
 }
 
 impl core::fmt::Debug for Core {
@@ -217,6 +217,12 @@ impl Core {
     /// One step: a part of a header or of a command, or as much data as
     /// possible.
     fn step(&mut self, reader: &mut Reader<'_>, output: &mut Output<'_>) -> Result<(), Stop> {
+        if matches!(self.state, State::Command | State::Literals) && !self.block.mixed {
+            self.run_fast(reader, output)?;
+            if self.state == State::Command && self.block.left == 0 {
+                return Ok(self.end_block(reader)?);
+            }
+        }
         match self.state {
             State::Start => {
                 self.window = window_size(reader.attempt(read_window_bits)?);

@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 
 use super::bits::{Reader, Stop};
-use super::huffman::{Lengths, MAX_LEN, Table, template, value};
+use super::huffman::{Lengths, MAX_LEN, Table, template, value, with_length};
 use crate::brotli::FormatError;
 
 /// The number of code length symbols.
@@ -22,7 +22,7 @@ const LENGTH_ROOT: u32 = 5;
 /// The table of the fixed code for the lengths in [`ORDER`]: 0, 4, 3, 2, 1
 /// and 5 are `00`, `01`, `10`, `011`, `0111` and `1111`, the first bit last.
 static FIXED: [u32; 16] = {
-    const CODES: [(usize, u32, u32); 6] = [
+    const CODES: [(usize, usize, u32); 6] = [
         (0b00, 2, 0),
         (0b01, 2, 4),
         (0b10, 2, 3),
@@ -36,7 +36,7 @@ static FIXED: [u32; 16] = {
         let (code, len, length) = CODES[i];
         let mut at = code;
         while at < 16 {
-            table[at] = template(length, len) | (len << 8);
+            table[at] = with_length(template(length, 0), len);
             at += 1 << len;
         }
         i += 1;

@@ -111,6 +111,18 @@ impl<'a> Reader<'a> {
         self.count |= Self::MAX_BITS;
     }
 
+    /// Refills if there are eight bytes. Returns whether there are.
+    #[inline(always)]
+    pub(super) fn try_refill(&mut self) -> bool {
+        let Some(word) = self.input[self.at..].first_chunk() else {
+            return false;
+        };
+        self.bits |= u64::from_le_bytes(*word) << self.count;
+        self.at += ((63 - self.count) >> 3) as usize;
+        self.count |= Self::MAX_BITS;
+        true
+    }
+
     /// Takes input until there are `n` bits, at most
     /// [`Reader::MAX_BITS`].
     #[inline(always)]

@@ -4,7 +4,8 @@ use alloc::vec::Vec;
 
 use super::bits::{Reader, Stop};
 use super::block::{
-    BLOCK_ROOT, Blocks, COMMANDS, DISTANCES, LITERALS, MetaBlock, ROOTS, distance_template,
+    BLOCK_ROOT, Blocks, COMMANDS, DISTANCES, LITERALS, MetaBlock, distance_template,
+    literal_template,
 };
 use super::huffman::{Table, template, value};
 use super::prefix::PrefixReader;
@@ -77,6 +78,8 @@ pub(super) struct HeaderReader {
     maps: [Vec<u8>; 3],
     /// Where the tables of the current category start.
     starts: Vec<u32>,
+    /// The context mode of each literal code.
+    modes: [u8; 256],
 }
 
 impl HeaderReader {
@@ -91,6 +94,7 @@ impl HeaderReader {
             map_table: Vec::new(),
             maps: [const { Vec::new() }; 3],
             starts: Vec::new(),
+            modes: [0; 256],
         }
     }
 
@@ -131,7 +135,13 @@ impl HeaderReader {
                 | Step::Runs(category)
                 | Step::MapCode(category)
                 | Step::Map(category)
-                | Step::MapForm(category) => self.read_map(category, reader, block)?,
+                | Step::MapForm(category) => {
+                    let next = self.read_map(category, reader, block)?;
+                    if next == Step::Prefix(LITERALS) {
+                        self.prepare_codes(block);
+                    }
+                    next
+                }
                 _ => self.read_blocks(reader, block)?,
             };
         }
@@ -276,6 +286,32 @@ impl HeaderReader {
         })
     }
 
+    /// Chooses the form of the tables, once the context maps are known.
+    fn prepare_codes(&mut self, block: &mut MetaBlock) {
+        let codes = [
+            self.codes[LITERALS],
+            block.blocks[COMMANDS].types,
+            self.codes[DISTANCES],
+        ];
+        block.roots = codes.map(root);
+        block.mixed = false;
+        block.uniform.clear();
+        let mut used = [false; 256];
+        let types = self.maps[LITERALS].as_chunks::<LITERAL_CONTEXTS>().0;
+        for (map, &mode) in types.iter().zip(&block.modes) {
+            let uniform = map.iter().all(|code| *code == map[0]);
+            block.uniform.push(uniform);
+            if uniform {
+                continue;
+            }
+            for code in map.map(usize::from) {
+                block.mixed |= used[code] && self.modes[code] != mode;
+                used[code] = true;
+                self.modes[code] = mode;
+            }
+        }
+    }
+
     /// Reads the prefix codes of `category`, and makes the tables that the
     /// context map refers to.
     fn read_prefix_codes(
@@ -294,12 +330,14 @@ impl HeaderReader {
             ),
         };
         while self.starts.len() < count {
+            let mode = self.modes[self.starts.len() & 0xff];
             let entry = |symbol| match category {
-                DISTANCES => distance_template(symbol, postfix, direct),
-                _ => template(symbol, 0),
+                LITERALS => literal_template(symbol, mode),
+                COMMANDS => template(symbol, 0),
+                _ => distance_template(symbol, postfix, direct),
             };
             let tables = &mut block.tables;
-            let root = ROOTS[category];
+            let root = block.roots[category];
             let start = self.prefix.read(reader, alphabet, tables, root, entry)?;
             self.starts.push(start as u32);
         }
@@ -309,9 +347,6 @@ impl HeaderReader {
         match category {
             LITERALS => {
                 let types = map.as_chunks::<LITERAL_CONTEXTS>().0;
-                let uniform = types.iter().map(|map| map.iter().all(|c| *c == map[0]));
-                block.uniform.clear();
-                block.uniform.extend(uniform);
                 block.literals.clear();
                 block
                     .literals
@@ -331,6 +366,17 @@ impl HeaderReader {
         }
         self.starts.clear();
         Ok(())
+    }
+}
+
+/// The bits that index the first part of a table, if there are `codes` of
+/// them in the category: a larger table finds more codes at once, but few of
+/// them fit into the cache.
+const fn root(codes: usize) -> u32 {
+    match codes {
+        0..=4 => 10,
+        5..=16 => 9,
+        _ => 8,
     }
 }
 

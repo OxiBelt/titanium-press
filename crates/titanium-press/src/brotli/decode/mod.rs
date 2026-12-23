@@ -7,6 +7,7 @@
 mod bits;
 mod block;
 mod core;
+mod fast;
 mod header;
 mod huffman;
 mod prefix;

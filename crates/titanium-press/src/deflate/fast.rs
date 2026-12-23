@@ -385,7 +385,7 @@ pub(super) fn copy_match(out: &mut [u8], op: usize, dist: usize, len: usize) {
 /// Copies a match within `out` (`dist <= op`) in chunks that may write up
 /// to 16 bytes past its end, which later output overwrites.
 #[inline(always)]
-fn copy_chunked(out: &mut [u8], op: usize, dist: usize, len: usize) {
+pub(crate) fn copy_chunked(out: &mut [u8], op: usize, dist: usize, len: usize) {
     let end = op + len;
     let mut s = op - dist;
     let mut d = op;

@@ -57,6 +57,7 @@ pub use inflate::Status;
 use inflate::Core;
 
 pub(crate) use fast::backend as inflate_backend;
+pub(crate) use fast::copy_chunked;
 pub(crate) use inflate::copy_any;
 pub(crate) use window::Window;
 

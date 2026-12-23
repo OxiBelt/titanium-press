@@ -18,9 +18,8 @@ pub(super) const LITERALS: usize = 0;
 pub(super) const COMMANDS: usize = 1;
 pub(super) const DISTANCES: usize = 2;
 
-/// The bits that index the first part of a table: for literals, commands
-/// and distances, and for the codes of block types and counts.
-pub(super) const ROOTS: [u32; 3] = [8, 8, 8];
+/// The bits that index the first part of the tables for block types and
+/// counts.
 pub(super) const BLOCK_ROOT: u32 = 8;
 
 /// The number of symbols in a block without a count: as many as the largest
@@ -95,6 +94,8 @@ pub(super) struct MetaBlock {
     /// The tables of all prefix codes. A position in it stands for the table
     /// that starts there.
     pub(super) tables: Vec<u32>,
+    /// The bits that index the first part of the tables of each category.
+    pub(super) roots: [u32; 3],
     /// The blocks of each category.
     pub(super) blocks: [Blocks; 3],
     /// The context mode of each literal block type.
@@ -103,6 +104,9 @@ pub(super) struct MetaBlock {
     pub(super) literals: Vec<[u32; LITERAL_CONTEXTS]>,
     /// Which literal block types have the same table for every context.
     pub(super) uniform: Vec<bool>,
+    /// Literal block types with different context modes share a table, so
+    /// that the contexts in its entries ([`literal_template`]) are wrong.
+    pub(super) mixed: bool,
     /// The table for commands of each block type.
     pub(super) commands: Vec<u32>,
     /// The tables for distances: one for each context of each block type.
@@ -115,7 +119,7 @@ impl MetaBlock {
     /// The table that starts at `start`, for symbols of `category`.
     #[inline(always)]
     pub(super) fn table(&self, category: usize, start: u32) -> Table<'_> {
-        Table::new(&self.tables[start as usize..], ROOTS[category])
+        Table::new(&self.tables[start as usize..], self.roots[category])
     }
 
     /// The table for the next literal, behind the bytes `second` and `last`.
@@ -183,12 +187,31 @@ pub(super) static COMMAND_CODES: [CommandCode; COMMAND_SYMBOLS] = {
     codes
 };
 
+/// The table entry of a literal, without its length. The value holds the
+/// literal in its lowest eight bits, then what the literal adds to the
+/// context of the next one in mode `mode` (six bits), and to the one behind
+/// that (three bits).
+pub(super) const fn literal_template(literal: u32, mode: u8) -> u32 {
+    let [last, second] = &context::LITERAL[(mode & 3) as usize];
+    let last = last[literal as usize] as u32;
+    let second = second[literal as usize] as u32;
+    template((second << 14) | (last << 8) | literal, 0)
+}
+
+/// The context that the literal of `entry` gives the next one, and the one
+/// behind that.
+#[inline(always)]
+pub(super) const fn literal_contexts(entry: u32) -> (u32, u32) {
+    let value = value(entry);
+    ((value >> 8) & 0x3f, value >> 14)
+}
+
 /// The table entry of a distance symbol, without its length: for a short
 /// code [`SHORT`] and the code, else what [`distance`] needs.
 ///
 /// The lowest eight bits of the value are the distance with all other bits
-/// zero, plus `4 << postfix`. The highest two are those that stand in front
-/// of the extra bits.
+/// zero, plus `4 << postfix`. The two behind them stand in front of the extra
+/// bits.
 pub(super) const fn distance_template(symbol: u32, postfix: u32, direct: u32) -> u32 {
     if symbol < 16 {
         return SHORT | template(symbol, 0);
@@ -202,7 +225,7 @@ pub(super) const fn distance_template(symbol: u32, postfix: u32, direct: u32) ->
     let extra = 1 + (code >> (postfix + 1));
     let high = 2 | ((code >> postfix) & 1);
     let low = (code & ((1 << postfix) - 1)) + direct + 1;
-    template((high << 14) | low, extra)
+    template((high << 8) | low, extra)
 }
 
 /// The distance of an entry that is not [`SHORT`], with the value `extra` of
@@ -210,7 +233,7 @@ pub(super) const fn distance_template(symbol: u32, postfix: u32, direct: u32) ->
 #[inline(always)]
 pub(super) const fn distance(entry: u32, extra: u32, postfix: u32) -> u32 {
     let bits = total_bits(entry) - code_bits(entry);
-    let number = ((entry >> 30) << bits) + extra;
+    let number = ((value(entry) >> 8) << bits) + extra;
     (number << postfix) + (value(entry) & 0xff) - (4 << postfix)
 }
 

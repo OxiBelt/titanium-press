@@ -7,11 +7,11 @@
 //!
 //! | Bits | Meaning |
 //! |---|---|
-//! | 0..=7 | bits to consume: code length plus extra bits |
-//! | 8..=11 | code length (for a pointer the index width of the subtable) |
-//! | 14 | pointer to a subtable |
-//! | 15 | a distance code that refers to the last distances |
-//! | 16..=31 | the value (for a pointer where the subtable starts) |
+//! | 0..=5 | bits to consume: code length plus extra bits |
+//! | 6..=9 | code length (for a pointer the index width of the subtable) |
+//! | 10 | pointer to a subtable |
+//! | 11 | a distance code that refers to the last distances |
+//! | 12..=31 | the value (for a pointer where the subtable starts) |
 //!
 //! The lengths in an entry of a subtable count the bits behind those that
 //! index the first part. The codes of Brotli are complete, so every entry of
@@ -22,9 +22,12 @@ use alloc::vec::Vec;
 use super::bits::mask;
 
 /// The entry points to a subtable.
-pub(super) const POINTER: u32 = 1 << 14;
+pub(super) const POINTER: u32 = 1 << 10;
 /// The entry is a distance code that refers to the last distances.
-pub(super) const SHORT: u32 = 1 << 15;
+pub(super) const SHORT: u32 = 1 << 11;
+/// Where the code length of an entry starts, and where its value does.
+const LENGTH_SHIFT: u32 = 6;
+const VALUE_SHIFT: u32 = 12;
 
 /// The longest code.
 pub(super) const MAX_LEN: usize = 15;
@@ -34,25 +37,30 @@ pub(super) const MAX_SYMBOLS: usize = 704;
 /// The bits to consume for an entry.
 #[inline(always)]
 pub(super) const fn total_bits(entry: u32) -> u32 {
-    entry & 0xff
+    entry & 0x3f
 }
 
 /// The code length of an entry.
 #[inline(always)]
 pub(super) const fn code_bits(entry: u32) -> u32 {
-    (entry >> 8) & 0xf
+    (entry >> LENGTH_SHIFT) & 0xf
 }
 
 /// The value of an entry.
 #[inline(always)]
 pub(super) const fn value(entry: u32) -> u32 {
-    entry >> 16
+    entry >> VALUE_SHIFT
 }
 
-/// An entry without its code length: a value and the number of extra bits
-/// behind the code.
+/// An entry without its code length: a value of up to 20 bits and the number
+/// of extra bits behind the code, up to 24.
 pub(super) const fn template(value: u32, extra: u32) -> u32 {
-    (value << 16) | extra
+    (value << VALUE_SHIFT) | extra
+}
+
+/// The entry of a code with `len` bits.
+pub(super) const fn with_length(template: u32, len: usize) -> u32 {
+    template + len as u32 + ((len as u32) << LENGTH_SHIFT)
 }
 
 /// A table among those of a meta-block.
@@ -169,8 +177,7 @@ impl Lengths {
             let first = prefix(code);
             let bits = index_bits(&counts, root as usize, max);
             let subtable = tables.len();
-            tables[start + first] =
-                POINTER | (((subtable - start) as u32) << 16) | ((bits as u32) << 8);
+            tables[start + first] = pointer(subtable - start, bits);
             tables.resize(subtable + (1 << bits), 0);
             let entries = &mut tables[subtable..];
             while done < self.used && prefix(code) == first {
@@ -229,6 +236,11 @@ impl Lengths {
     }
 }
 
+/// The entry that points to the subtable at `start`, which `bits` bits index.
+const fn pointer(start: usize, bits: usize) -> u32 {
+    POINTER | template(start as u32, 0) | ((bits as u32) << LENGTH_SHIFT)
+}
+
 /// The index width of the next subtable: what the longest code with its
 /// prefix needs. `counts` are the codes that no table holds yet, of which
 /// the longest have `max` bits.
@@ -241,11 +253,6 @@ fn index_bits(counts: &[u16; MAX_LEN + 1], root: usize, max: usize) -> usize {
         left = 2 * left - i32::from(counts[root + bits]);
     }
     bits
-}
-
-/// Adds the code length to an entry.
-const fn with_length(template: u32, len: usize) -> u32 {
-    template + len as u32 + ((len as u32) << 8)
 }
 
 /// The code behind `code` among those of `len` bits. Both are bit-reversed;
