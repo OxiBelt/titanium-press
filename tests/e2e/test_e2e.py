@@ -5,6 +5,8 @@ Run with `python3 -B -m unittest discover -s tests/e2e -p 'test_*.py'`.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import re
 import subprocess
@@ -119,7 +121,7 @@ class CapabilitiesTest(unittest.TestCase):
         known = e2e.known_capabilities()
         self.assertEqual(
             known,
-            {f"{op}:{f}" for op in ("compress", "decompress") for f in e2e.FORMATS},
+            {f"{op}:{f}" for op in ("compress", "decompress", "pool") for f in e2e.FORMATS},
         )
         self.assertEqual(e2e.unknown_capabilities({"decompress:gzip", "lzip"}), {"lzip"})
 
@@ -176,6 +178,153 @@ class RunScenarioTest(unittest.TestCase):
             with self.subTest(format=name):
                 data = e2e.corpus()["text"]
                 self.assertEqual(codec.decompress(codec.compress(data)), data)
+
+
+class FakePools(e2e.Run):
+    """Runs Python in place of every container, the pools included."""
+
+    def __init__(self) -> None:
+        super().__init__("amd64", "busybox")
+        self.commands: list[tuple[str, ...]] = []
+        # Changes the replies of the pools.
+        self.change = lambda replies: replies
+        self.status = 0
+
+    def tool(self, image: str, command: tuple[str, ...], data: bytes) -> e2e.Result:
+        self.commands.append(command)
+        if command[0] != "pool":
+            operation = "decompress" if "-d" in command else "compress"
+            return self.operate("python", operation, command[0], data)
+        queries = []
+        while data:
+            header, _, data = data.partition(b"\n")
+            operation, format, priority, length = header.decode().split(" ")
+            queries.append(e2e.Query(
+                "", operation, format, int(priority), data[:int(length)], None
+            ))
+            data = data[int(length):]
+        replies = []
+        for number in e2e.expected_order(queries, command[2]):
+            query = queries[number]
+            result = self.operate("python", query.operation, query.format, query.data)
+            if result.status == 0:
+                replies.append(e2e.Reply(number, "ok", result.output))
+            else:
+                replies.append(e2e.Reply(number, "error", b"truncated"))
+        output = b"".join(
+            f"{reply.number} {reply.status} {len(reply.data)}\n".encode() + reply.data
+            for reply in self.change(replies)
+        )
+        return e2e.Result(self.status, output, "")
+
+
+class PoolTest(unittest.TestCase):
+    ONE = e2e.PoolScenario("high", "descending", 1)
+    FOUR = e2e.PoolScenario("low", "ascending", 4)
+
+    def setUp(self) -> None:
+        self.fake = FakePools()
+        self.queries, broken = e2e.pool_queries(self.fake, ["gzip"], e2e.corpus())
+        self.assertEqual(broken, [])
+
+    def failures(self, scenario: e2e.PoolScenario, change=None) -> list[str]:
+        if change is not None:
+            self.fake.change = change
+        return e2e.run_pool_scenario(self.fake, scenario, self.queries, {})
+
+    def test_scenarios_cover_every_combination(self) -> None:
+        commands = {scenario.command for scenario in e2e.POOL_SCENARIOS}
+        self.assertEqual(len(commands), 8)
+        self.assertEqual(len({scenario.name for scenario in e2e.POOL_SCENARIOS}), 8)
+
+    def test_the_batch_covers_the_corpus_and_the_priorities(self) -> None:
+        inputs = e2e.corpus()
+        for operation in ("compress", "decompress"):
+            plain = [
+                query.plain for query in self.queries
+                if query.operation == operation and query.plain is not None
+            ]
+            self.assertEqual(plain, list(inputs.values()))
+        self.assertEqual(sum(query.plain is None for query in self.queries), 1)
+        self.assertEqual({query.priority for query in self.queries}, set(e2e.PRIORITIES))
+        orders = [e2e.expected_order(self.queries, o) for o in ("descending", "ascending")]
+        arrival = list(range(len(self.queries)))
+        # Neither the order of arrival nor each other's reverse, which would
+        # hide what equal priorities do.
+        for order in orders:
+            self.assertNotIn(order, (arrival, arrival[::-1]))
+        self.assertNotEqual(orders[0], orders[1][::-1])
+
+    def test_order(self) -> None:
+        queries = [
+            e2e.Query("", "compress", "gzip", priority, b"", b"") for priority in (1, 2, -1, 2, 1)
+        ]
+        self.assertEqual(e2e.expected_order(queries, "descending"), [1, 3, 0, 4, 2])
+        self.assertEqual(e2e.expected_order(queries, "ascending"), [2, 0, 4, 1, 3])
+
+    def test_right_replies_pass(self) -> None:
+        for scenario in e2e.POOL_SCENARIOS:
+            with self.subTest(scenario=scenario.name):
+                self.assertEqual(self.failures(scenario), [])
+
+    def test_a_wrong_order_fails_with_one_at_a_time(self) -> None:
+        self.assertIn("started in the order", self.failures(self.ONE, lambda r: r[::-1])[0])
+        self.assertEqual(self.failures(self.FOUR), [])
+
+    def test_wrong_replies_fail(self) -> None:
+        def replace(name: str, status: str, data: bytes):
+            number = [query.name for query in self.queries].index(name)
+            return lambda replies: [
+                e2e.Reply(number, status, data) if reply.number == number else reply
+                for reply in replies
+            ]
+
+        truncated = "decompress gzip truncated"
+        for change, expected in [
+            (replace("compress gzip text", "ok", b"x"), "peer decompress exited with 1"),
+            (replace("compress gzip text", "ok", e2e.PYTHON["gzip"].compress(b"x")), "different"),
+            (replace("decompress gzip text", "ok", b"x"), "different bytes"),
+            (replace("decompress gzip text", "error", b"message"), "gzip text: message"),
+            (replace(truncated, "ok", b""), "a truncated stream gave ok"),
+            (replace(truncated, "error", b"other"), "a truncated stream gave error"),
+            (lambda replies: replies[1:], "gave the replies"),
+            (lambda replies: [replies[0], *replies], "gave the replies"),
+        ]:
+            with self.subTest(expected=expected):
+                failures = self.failures(self.FOUR, change)
+                self.assertEqual(len(failures), 1)
+                self.assertIn(expected, failures[0])
+
+    def test_a_failed_command_fails(self) -> None:
+        self.fake.status = 1
+        self.assertEqual(self.failures(self.FOUR), ["exited with 1: "])
+
+    def test_malformed_replies(self) -> None:
+        self.assertEqual(e2e.parse_replies(b"1 ok 2\n\n\n0 error 0\n"), [
+            e2e.Reply(1, "ok", b"\n\n"), e2e.Reply(0, "error", b""),
+        ])
+        for bad in (b"0 ok 2\nx", b"0 ok 0", b"0 ok\n", b"0 no 0\n", b"x ok 0\n", b"0 ok -1\n",
+                    b"\xff ok 0\n", b"\n"):
+            with self.subTest(bad=bad):
+                self.assertRaises(ValueError, e2e.parse_replies, bad)
+
+    def test_each_stream_is_decompressed_once(self) -> None:
+        self.fake.commands.clear()
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(e2e.run_pools(self.fake, {"pool:gzip"}, e2e.corpus()), 0)
+        kinds = [command[0] if command[0] == "pool" else "-d" in command
+                 for command in self.fake.commands]
+        self.assertEqual((kinds.count("pool"), kinds.count(True), kinds.count(False)),
+                         (len(e2e.POOL_SCENARIOS), len(e2e.corpus()), len(e2e.corpus())))
+        lines = output.getvalue().splitlines()
+        self.assertEqual(sum(line.startswith("PASS") for line in lines), 8)
+        self.assertEqual(sum(line.startswith("PENDING") for line in lines), 2)
+
+    def test_failed_scenarios_are_counted(self) -> None:
+        self.fake.change = lambda replies: replies[::-1]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(e2e.run_pools(self.fake, {"pool:gzip"}, e2e.corpus()), 4)
+            self.assertEqual(e2e.run_pools(self.fake, set(), e2e.corpus()), 0)
 
 
 if __name__ == "__main__":

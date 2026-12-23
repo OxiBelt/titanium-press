@@ -5,7 +5,8 @@
 //! each format:
 //!
 //! - `capabilities`: what the peer can do, one `compress:<format>` or
-//!   `decompress:<format>` line per operation, with the format names of
+//!   `decompress:<format>` line per operation and one `pool:<format>` line
+//!   per format of the `pool` command, with the format names of
 //!   [`Format::name`]. The harness runs the titanium-press scenarios of these
 //!   operations and keeps the others pending (`tests/e2e/README.md`);
 //! - `version`: the peer's version;
@@ -37,6 +38,8 @@ const CAPABILITIES: &[&str] = &[
     "decompress:gzip",
     "compress:zlib",
     "decompress:zlib",
+    "pool:gzip",
+    "pool:zlib",
 ];
 
 const USAGE: &str = "usage: titanium-press-e2e <capabilities | version | \
@@ -189,7 +192,10 @@ mod tests {
     #[test]
     fn every_capability_round_trips() {
         for capability in CAPABILITIES {
-            let (_, name) = capability.split_once(':').unwrap();
+            let (operation, name) = capability.split_once(':').unwrap();
+            if operation == "pool" {
+                continue; // See `pool::tests`.
+            }
             let format: Format = name.parse().unwrap();
             for data in [Vec::new(), b"x".to_vec(), sample()] {
                 let compressed = apply(true, format, &data).unwrap();

@@ -49,9 +49,25 @@ zeros and every byte value. Every scenario runs over every input.
   `titanium-press-e2e capabilities` reports and are pending for the others;
   the run fails if the binary reports a capability no scenario needs.
 
-The capability names are `compress:<format>` and `decompress:<format>`.
-The peer reports `compress:gzip`, `decompress:gzip`, `compress:zlib` and
-`decompress:zlib`; the scenarios of the other formats are pending.
+- **titanium-press pools**: `titanium_press::pool` runs one batch of
+  compressions and decompressions. The matrix is the high-level or the
+  low-level API, the largest or the smallest priority first, and one or
+  four operations at a time (`POOL_SCENARIOS`).
+
+The batch has every input in every format of the suite that the pools
+implement, compressed by the pools and decompressed from what the suite's
+tool compressed, and a truncated stream of each format. The priorities
+repeat and include the smallest and the largest number. Every compressed
+result has to come back unchanged from the suite's tool, every
+decompressed one has to be the input, and only the truncated streams may
+give an error. With one operation at a time, they have to start by
+priority, and in the order of their arrival where it is equal; with four,
+the order in which they note their start is not exact and not checked.
+
+The capability names are `compress:<format>`, `decompress:<format>` and,
+for both operations of the pools, `pool:<format>`. The peer reports all
+three for `gzip` and `zlib`; the scenarios of the other formats are
+pending.
 The peer's commands are `compress <format>` and `decompress <format>`, from
 standard input to standard output. They stream through the crate's
 encoders and decoders with fixed-size buffers and compress at the default
