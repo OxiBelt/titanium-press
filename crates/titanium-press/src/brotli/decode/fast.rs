@@ -7,7 +7,7 @@
 
 use super::bits::{Reader, Stop, mask};
 use super::block::{self, COMMAND_CODES, literal_contexts};
-use super::core::{Core, Output, State, read_word, shorten};
+use super::core::{Command, Core, Output, State, read_word, shorten};
 use super::huffman::{POINTER, SHORT, code_bits, total_bits, value};
 use crate::brotli::context::{LITERAL, LITERAL_CONTEXTS};
 use crate::brotli::dictionary::MAX_TRANSFORMED;
@@ -120,6 +120,9 @@ impl Core {
         let mut command = self.command;
         let mut last_distances = self.distances;
         let mut in_literals = self.state == State::Literals;
+        // The tables of the current blocks.
+        let mut command_table = block.commands[commands.current];
+        let mut distance_tables = block.distances[distances.current];
 
         let (state, result) = 'commands: loop {
             if in_literals {
@@ -133,25 +136,27 @@ impl Core {
                     if let Err(stop) = commands.switch(&mut r, tables) {
                         break (State::Command, Err(stop));
                     }
+                    command_table = block.commands[commands.current];
                     r.refill();
                 }
                 commands.left -= 1;
-                let start = block.commands[commands.current];
-                let (entry, _) = read_code(&mut r, tables, start, command_root);
+                let (entry, _) = read_code(&mut r, tables, command_table, command_root);
                 let code = &COMMAND_CODES[value(entry) as usize];
                 let insert_extra = u32::from(code.insert_extra);
                 let copy_extra = u32::from(code.copy_extra);
                 if insert_extra + copy_extra > 56 - 15 {
                     r.refill();
                 }
-                let insert = (r.bits & mask(insert_extra)) as usize;
-                r.consume(insert_extra);
-                let copy = (r.bits & mask(copy_extra)) as usize;
-                r.consume(copy_extra);
-                command.insert = usize::from(code.insert) + insert;
-                command.copy = usize::from(code.copy) + copy;
-                command.context = usize::from(code.context);
-                command.repeat = code.repeat;
+                let extra = r.bits;
+                r.consume(insert_extra + copy_extra);
+                let copy = (extra >> insert_extra) & mask(copy_extra);
+                command = Command {
+                    insert: usize::from(code.insert) + (extra & mask(insert_extra)) as usize,
+                    copy: usize::from(code.copy) + copy as usize,
+                    distance: 0,
+                    context: usize::from(code.context),
+                    repeat: code.repeat,
+                };
                 left = match shorten(left, command.insert) {
                     Ok(left) => left,
                     Err(error) => break (State::Literals, Err(error.into())),
@@ -206,11 +211,12 @@ impl Core {
                     if let Err(stop) = distances.switch(&mut r, tables) {
                         break (State::Distance, Err(stop));
                     }
+                    distance_tables = block.distances[distances.current];
                     r.refill();
                 }
                 distances.left -= 1;
-                let start = block.distances[distances.current][command.context & 3];
-                let (entry, extra) = read_code(&mut r, tables, start, distance_root);
+                let table = distance_tables[command.context & 3];
+                let (entry, extra) = read_code(&mut r, tables, table, distance_root);
                 if entry & SHORT != 0 {
                     is_new = value(entry) != 0;
                     distance = match last_distances.short(value(entry)) {
