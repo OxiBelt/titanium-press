@@ -5,8 +5,8 @@ Every scenario compresses a corpus input with one implementation and
 decompresses the result with another, each tool running in its own
 container without a network, and checks that the input comes back
 unchanged. The matrix is the product of the target architectures
-(`ARCHES`) and the peer suites (`SUITES`); one CI job runs one suite on one
-architecture.
+(`ARCHES`), the peer suites (`SUITES`) and the groups of scenarios
+(`GROUPS`); one CI job runs one group of one suite on one architecture.
 
 The implementations are the suite's tools (`peer`), the Python standard
 library of the host (`python`, for the formats it has: gzip, zlib, bzip2
@@ -32,7 +32,8 @@ Commands (tests/e2e/README.md describes them):
     e2e.py matrix
     e2e.py build --arch amd64
     e2e.py build-peer --suite reference
-    e2e.py run --arch amd64 --suite reference [--skip-build] [--artifact-dir DIR]
+    e2e.py run --arch amd64 --suite reference [--group pools] [--skip-build]
+               [--artifact-dir DIR]
 """
 
 from __future__ import annotations
@@ -143,6 +144,12 @@ SUITES: dict[str, Suite] = {
         },
     ),
 }
+
+
+# The groups of scenarios, with what their CI jobs add to the description of
+# the suite: one compression and one decompression at a time (`scenarios`),
+# and batches through the pools (`POOL_SCENARIOS`).
+GROUPS: dict[str, str] = {"streams": "", "pools": ", pools"}
 
 
 def corpus() -> dict[str, bytes]:
@@ -286,15 +293,17 @@ def matrix() -> dict[str, list[dict[str, str]]]:
     include = []
     for arch_name, arch in ARCHES.items():
         for suite_name, suite in SUITES.items():
-            include.append(
-                {
-                    "arch": arch_name,
-                    "runner": arch.runner,
-                    "rust_target": arch.rust_target,
-                    "suite": suite_name,
-                    "description": suite.description,
-                }
-            )
+            for group, description in GROUPS.items():
+                include.append(
+                    {
+                        "arch": arch_name,
+                        "runner": arch.runner,
+                        "rust_target": arch.rust_target,
+                        "suite": suite_name,
+                        "group": group,
+                        "description": suite.description + description,
+                    }
+                )
     return {"include": include}
 
 
@@ -613,7 +622,13 @@ def titanium_press_capabilities(arch: str) -> set[str]:
     return {line.strip() for line in result.stdout.splitlines() if line.strip()}
 
 
-def run(arch: str, suite_name: str, skip_build: bool, artifact_dir: Path | None) -> int:
+def run(
+    arch: str,
+    suite_name: str,
+    groups: tuple[str, ...],
+    skip_build: bool,
+    artifact_dir: Path | None,
+) -> int:
     check_host(arch)
     if not skip_build:
         build(arch)
@@ -634,7 +649,7 @@ def run(arch: str, suite_name: str, skip_build: bool, artifact_dir: Path | None)
                     "of the harness needs; add its format to tests/e2e/e2e.py")
                 failures += 1
 
-            for scenario in scenarios(suite_name):
+            for scenario in scenarios(suite_name) if "streams" in groups else []:
                 missing = scenario.capabilities - capabilities
                 if missing:
                     log(f"PENDING {scenario.name}: titanium-press does not implement "
@@ -651,7 +666,8 @@ def run(arch: str, suite_name: str, skip_build: bool, artifact_dir: Path | None)
                 else:
                     log(f"PASS {scenario.name}: {len(inputs)} inputs")
 
-            failures += run_pools(current, capabilities, inputs)
+            if "pools" in groups:
+                failures += run_pools(current, capabilities, inputs)
         except subprocess.CalledProcessError as error:
             log(f"ERROR {error}")
             failures += 1
@@ -672,6 +688,8 @@ def main(argv: list[str] | None = None) -> int:
     run_parser = commands.add_parser("run", help="run a suite on one architecture")
     run_parser.add_argument("--arch", choices=ARCHES, required=True)
     run_parser.add_argument("--suite", choices=SUITES, required=True)
+    run_parser.add_argument("--group", choices=GROUPS,
+                            help="run only these scenarios of the suite (default: all)")
     run_parser.add_argument("--skip-build", action="store_true",
                             help="use the images built by `build` and `build-peer`")
     run_parser.add_argument("--artifact-dir", type=Path,
@@ -688,7 +706,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "build-peer":
         build_peer(args.suite)
         return 0
-    return run(args.arch, args.suite, args.skip_build, args.artifact_dir)
+    groups = tuple(GROUPS) if args.group is None else (args.group,)
+    return run(args.arch, args.suite, groups, args.skip_build, args.artifact_dir)
 
 
 if __name__ == "__main__":

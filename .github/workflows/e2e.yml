@@ -51,7 +51,7 @@ jobs:
         run: echo "e2e=$(python3 -B tests/e2e/e2e.py matrix)" >> "${GITHUB_OUTPUT}"
 
   # Each job builds the static titanium-press-e2e image natively on a runner of
-  # its architecture and runs one peer suite.
+  # its architecture and runs one group of the scenarios of one peer suite.
   e2e:
     name: E2E ${{ matrix.arch }} vs ${{ matrix.description }}
     needs: matrix
@@ -87,6 +87,7 @@ jobs:
           python3 -B tests/e2e/e2e.py run \
             --arch "${{ matrix.arch }}" \
             --suite "${{ matrix.suite }}" \
+            --group "${{ matrix.group }}" \
             --skip-build \
             --artifact-dir "${RUNNER_TEMP}/titanium-press-e2e-logs"
 
@@ -94,7 +95,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: titanium-press-e2e-logs-${{ matrix.arch }}-${{ matrix.suite }}
+          name: titanium-press-e2e-logs-${{ matrix.arch }}-${{ matrix.suite }}-${{ matrix.group }}
           path: ${{ runner.temp }}/titanium-press-e2e-logs
           if-no-files-found: ignore
           retention-days: 7
