@@ -71,6 +71,12 @@ fn hashes(bytes: u32) -> (usize, u16) {
     (h3 as usize % HASH3_SIZE, h4 as u16)
 }
 
+/// The hash of the [`LONG_KEY`] bytes of `bytes`, little-endian.
+#[inline(always)]
+fn long_hash(bytes: u64) -> u16 {
+    (bytes.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 48) as u16
+}
+
 /// The length of the common prefix of `x` and `y`, whose first `len`
 /// bytes are equal: at most [`MAX_MATCH`].
 #[inline(always)]
@@ -184,8 +190,7 @@ impl<const N: usize> Refs<'_, N> {
     #[inline(always)]
     fn enter<const LONG: bool>(&mut self, at: u16, ring: View<'_>) -> Heads {
         if LONG {
-            let hash = ring.u64_at(at).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 48;
-            self.push(at, hash as u16, 0)
+            self.push(at, long_hash(ring.u64_at(at)), 0)
         } else {
             self.insert(at, ring.u32_at(at))
         }
@@ -317,6 +322,32 @@ impl<const N: usize> Chains<N> {
             swept: 0,
         }
     }
+
+    /// Makes everything but the tables as new.
+    fn forget(&mut self) {
+        // Names every field, so that none can be forgotten.
+        let Self {
+            tables: _,
+            ahead,
+            held_len,
+            held_dist,
+            depth,
+            level_depth,
+            nice: _,
+            lazy: _,
+            dry,
+            min_len,
+            literal_bits,
+            next_sample,
+            long,
+            swept,
+        } = self;
+        *ahead = Ahead::default();
+        (*held_len, *held_dist) = (0, 0);
+        *depth = *level_depth;
+        (*dry, *min_len, *literal_bits) = (false, MIN_MATCH, 0);
+        (*next_sample, *long, *swept) = (0, false, 0);
+    }
 }
 
 impl<const N: usize> Parser for Chains<N> {
@@ -329,30 +360,24 @@ impl<const N: usize> Parser for Chains<N> {
     const FIRST_BLOCK: usize = predict::FIRST_BLOCK;
 
     fn reset(&mut self) {
-        // Names every field, so that none can be forgotten.
-        let Self {
-            tables,
-            ahead,
-            held_len,
-            held_dist,
-            depth: _,
-            level_depth: _,
-            nice: _,
-            lazy: _,
-            dry,
-            min_len,
-            literal_bits,
-            next_sample,
-            long,
-            swept,
-        } = self;
-        tables.head3.fill(0);
-        tables.head4.fill(0);
-        tables.links.fill(0);
-        *ahead = Ahead::default();
-        (*held_len, *held_dist) = (0, 0);
-        (*dry, *min_len, *literal_bits) = (false, MIN_MATCH, 0);
-        (*next_sample, *long, *swept) = (0, false, 0);
+        self.tables.head3.fill(0);
+        self.tables.head4.fill(0);
+        self.tables.links.fill(0);
+        self.forget();
+    }
+
+    #[cfg(feature = "std")]
+    fn reset_short(&mut self, ring: &Ring, len: usize) {
+        let ring = ring.view();
+        for p in 0..len as u16 {
+            // A position was entered with one of the two keys.
+            let (h3, h4) = hashes(ring.u32_at(p));
+            self.tables.head3[h3] = 0;
+            self.tables.head4[usize::from(h4)] = 0;
+            self.tables.head4[usize::from(long_hash(ring.u64_at(p)))] = 0;
+        }
+        self.tables.links[..len.min(N)].fill(0);
+        self.forget();
     }
 
     fn prime(&mut self, ring: &Ring, len: usize) {
