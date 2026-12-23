@@ -606,7 +606,7 @@ fn the_copy_length_is_the_context_of_the_distance() {
 fn a_single_block_type_ends_after_16_mib() {
     let mut blocks = Blocks::new(1);
     assert_eq!(blocks.left, 1 << 24);
-    let mut reader = Reader::new(&[0; 8], 0, Held::default());
+    let mut reader = Reader::new(&[0; 8], Held::default());
     let error = Err(Stop::Invalid(FormatError::MissingBlockType));
     assert_eq!(blocks.switch(&mut reader, &[]), error);
 }

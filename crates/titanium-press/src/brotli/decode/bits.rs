@@ -35,11 +35,10 @@ pub(super) struct Held {
 /// them, so that the bytes behind the end of the stream are not consumed.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Reader<'a> {
-    pub(super) input: &'a [u8],
-    /// The bytes of `input` taken so far.
-    pub(super) at: usize,
-    /// `at` when the call started.
-    start: usize,
+    /// The input of the call.
+    input: &'a [u8],
+    /// The end of `input` that is not taken yet.
+    rest: &'a [u8],
     /// Bits taken but not used yet, least significant first. Those above
     /// `count` are zero, or those of the next input bytes.
     pub(super) bits: u64,
@@ -56,27 +55,31 @@ impl<'a> Reader<'a> {
     /// The most bits that one step can ask for.
     pub(super) const MAX_BITS: u32 = 56;
 
-    /// A reader of `input` from the byte `at` on.
-    pub(super) const fn new(input: &'a [u8], at: usize, held: Held) -> Self {
+    /// A reader of `input` behind the bits `held`.
+    pub(super) const fn new(input: &'a [u8], held: Held) -> Self {
         Self {
             input,
-            at,
-            start: at,
+            rest: input,
             bits: held.bits,
             count: held.count,
         }
     }
 
+    /// The input bytes taken so far.
+    pub(super) const fn taken(&self) -> usize {
+        self.input.len() - self.rest.len()
+    }
+
     /// The input bytes not taken yet.
     #[inline(always)]
     pub(super) const fn remaining(&self) -> usize {
-        self.input.len() - self.at
+        self.rest.len()
     }
 
     /// Returns the whole bytes taken in this call that no step has used.
     pub(super) fn give_back(&mut self) {
-        let bytes = ((self.count / 8) as usize).min(self.at - self.start);
-        self.at -= bytes;
+        let bytes = ((self.count / 8) as usize).min(self.taken());
+        self.rest = &self.input[self.taken() - bytes..];
         self.count -= 8 * bytes as u32;
     }
 
@@ -87,9 +90,9 @@ impl<'a> Reader<'a> {
         debug_assert_eq!(self.count, 0, "the step used the bits of earlier calls");
         // Those of the bytes that are taken here.
         self.bits = 0;
-        let start = self.at;
-        self.at += n.min(self.remaining());
-        &self.input[start..self.at]
+        let (bytes, rest) = self.rest.split_at(n.min(self.remaining()));
+        self.rest = rest;
+        bytes
     }
 
     /// The bits for the next call.
@@ -101,24 +104,16 @@ impl<'a> Reader<'a> {
     }
 
     /// Takes eight bytes at once, of which it counts as many as fit. Then
-    /// there are at least [`Reader::MAX_BITS`] bits.
+    /// there are at least [`Reader::MAX_BITS`] bits. Returns whether there
+    /// were eight bytes.
     #[inline(always)]
-    pub(super) fn refill(&mut self) {
-        let mut word = [0; 8];
-        word.copy_from_slice(&self.input[self.at..self.at + 8]);
-        self.bits |= u64::from_le_bytes(word) << self.count;
-        self.at += ((63 - self.count) >> 3) as usize;
-        self.count |= Self::MAX_BITS;
-    }
-
-    /// Refills if there are eight bytes. Returns whether there are.
-    #[inline(always)]
-    pub(super) fn try_refill(&mut self) -> bool {
-        let Some(word) = self.input[self.at..].first_chunk() else {
+    pub(super) fn refill(&mut self) -> bool {
+        let Some(word) = self.rest.first_chunk() else {
             return false;
         };
         self.bits |= u64::from_le_bytes(*word) << self.count;
-        self.at += ((63 - self.count) >> 3) as usize;
+        // The mask changes nothing, but it shows that the index is in range.
+        self.rest = &self.rest[((63 - self.count) >> 3 & 7) as usize..];
         self.count |= Self::MAX_BITS;
         true
     }
@@ -135,15 +130,14 @@ impl<'a> Reader<'a> {
     }
 
     fn take_bytes(&mut self, n: u32) -> Result<(), Stop> {
-        if self.remaining() >= 8 {
-            self.refill();
+        if self.refill() {
             return Ok(());
         }
         while self.count < n {
-            let byte = self.input.get(self.at).ok_or(Stop::Input)?;
+            let (byte, rest) = self.rest.split_first().ok_or(Stop::Input)?;
             self.bits |= u64::from(*byte) << self.count;
             self.count += 8;
-            self.at += 1;
+            self.rest = rest;
         }
         Ok(())
     }

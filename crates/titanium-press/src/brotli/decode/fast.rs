@@ -53,7 +53,7 @@ fn read_uniform(
     let mut left = len;
     // Three codes have at most 45 bits.
     for slots in out.chunks_mut(3) {
-        if !reader.try_refill() {
+        if !reader.refill() {
             break;
         }
         left -= slots.len();
@@ -84,7 +84,7 @@ fn read_by_context(
     let mut context = u32::from(lasts[usize::from(last)] | seconds[usize::from(second)]);
     let mut pending = u32::from(seconds[usize::from(last)]);
     for slots in out.chunks_mut(3) {
-        if !reader.try_refill() {
+        if !reader.refill() {
             break;
         }
         left -= slots.len();

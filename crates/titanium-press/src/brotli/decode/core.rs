@@ -194,7 +194,7 @@ impl Core {
         at: &mut usize,
         output: &mut Output<'_>,
     ) -> Result<Status, DecodeError> {
-        let mut reader = Reader::new(input, *at, self.held);
+        let mut reader = Reader::new(&input[*at..], self.held);
         let status = loop {
             if self.state == State::Done {
                 break Status::Done;
@@ -210,7 +210,7 @@ impl Core {
             reader.give_back();
         }
         self.held = reader.held();
-        *at = reader.at;
+        *at += reader.taken();
         Ok(status)
     }
 
