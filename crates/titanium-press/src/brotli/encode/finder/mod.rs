@@ -9,6 +9,7 @@ mod bytes;
 mod grid;
 mod lazy;
 mod rows;
+mod worth;
 
 use alloc::vec::Vec;
 use core::ops::Range;

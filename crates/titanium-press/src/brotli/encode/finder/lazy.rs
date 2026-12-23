@@ -1,8 +1,4 @@
 //! Lazy parsing: a copy waits while the next position has a better one.
-//!
-//! What a copy is worth is counted in thirtieths of a bit, roughly: a byte
-//! that it makes saves the price of a literal, and a distance costs its
-//! bits.
 
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -10,32 +6,13 @@ use core::ops::Range;
 use super::Input;
 use super::bytes::{common, u64_at};
 use super::rows::{Distances, READ, Rows, View};
+use super::worth::{BYTE, FLOOR, MARGIN, SHORT, Words, score};
 use crate::brotli::encode::command::Command;
 use crate::brotli::encode::level::Settings;
 use crate::brotli::encode::parse::{Copy, Recent};
-use crate::brotli::encode::words::{self, Word};
 
 /// The shortest copy found with the rows is about this long.
 const KEY: usize = 5;
-
-/// What a byte of a copy is worth.
-const BYTE: i32 = 135;
-/// What each bit of a distance costs.
-const BIT: i32 = 30;
-/// A copy has to be worth more than this.
-const FLOOR: i32 = 100;
-/// What a copy has to be worth more than one that starts a byte earlier.
-const MARGIN: i32 = 175;
-/// What a copy with a short distance code is worth on top of its bytes.
-const SHORT: [i32; 16] = [
-    15, -24, -28, -28, -24, -24, -32, -32, -34, -34, -26, -26, -36, -36, -30, -30,
-];
-
-/// What a copy of `len` bytes with any other distance is worth.
-#[inline(always)]
-fn score(len: u32, distance: u32) -> i32 {
-    BYTE * len as i32 - BIT * (distance | 1).ilog2() as i32
-}
 
 #[derive(Clone, Debug)]
 pub(super) struct Lazy<const N: usize> {
@@ -264,47 +241,6 @@ fn search<const N: usize>(
             skip = least.saturating_sub(7);
             wanted = u64::MAX >> (56 - 8 * least.min(7));
             next = u64_at(data, at + skip);
-        }
-    }
-}
-
-/// The search in the static dictionary, which stops when it finds too
-/// little.
-struct Words {
-    /// No search from here on.
-    end: u32,
-    lookups: u32,
-    found: u32,
-}
-
-impl Words {
-    fn new(settings: &Settings, input: Input<'_>) -> Self {
-        let end = u64::from(settings.words).saturating_sub(input.offset);
-        Self {
-            end: end.min(input.data.len() as u64) as u32,
-            lookups: 0,
-            found: 0,
-        }
-    }
-
-    /// Replaces `best` with a better word that makes the bytes of `next`,
-    /// if there is one. The first 8 of them are in `here`.
-    #[inline(always)]
-    fn search(&mut self, next: &[u8], here: u64, reach: u32, best: &mut Copy) {
-        let forms = words::forms(here);
-        if forms == 0 || self.lookups / 128 > self.found {
-            return;
-        }
-        self.lookups += 1;
-        let worth = |word: Word| score(word.output, reach + word.beyond);
-        if let Some(word) = words::find(next, forms, best.score, worth) {
-            self.found += 1;
-            *best = Copy {
-                len: word.output,
-                word: word.copy,
-                distance: reach + word.beyond,
-                score: worth(word),
-            };
         }
     }
 }

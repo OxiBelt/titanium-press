@@ -23,8 +23,8 @@
 /// hash, and at some of the last distances. Levels 0 and 1 have only each
 /// fourth or second position as a candidate. Greedy levels take the first
 /// match or the best one at a position. Lazy levels take the match at the
-/// next position instead if it is clearly better. From level 3 on the
-/// static dictionary counts for the first 256 KiB.
+/// next position instead if it is clearly better. Words of the static
+/// dictionary count from level 2 on, near the start of a stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Level(u8);
 
@@ -72,7 +72,7 @@ pub(super) enum Method {
     Lazy { entries: usize },
 }
 
-/// How a level looks for copies. What follows `calm` is for
+/// How a level looks for copies. What follows `words` is for
 /// [`Method::Lazy`] only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Settings {
@@ -84,27 +84,34 @@ pub(super) struct Settings {
     pub(super) row_bits: u32,
     /// Behind `1 << calm` literals in a row the search gets sparse.
     pub(super) calm: u32,
+    /// How many bytes at the start of a stream may come from the static
+    /// dictionary. Behind them the window mostly has better copies.
+    pub(super) words: u32,
     /// How many short distance codes a search tries: 2, 4, 10 or 16.
     pub(super) recent: usize,
     /// How often a copy may wait for a better one at the next position.
     pub(super) lazy: u32,
     /// A copy of so many bytes ends the search and does not wait.
     pub(super) nice: u32,
-    /// How many bytes of a stream may come from the static dictionary: the
-    /// window has better copies behind them.
-    pub(super) words: u32,
 }
 
-const fn grid(window_bits: u32, key: usize, step: u32, row_bits: u32, calm: u32) -> Settings {
+const fn grid(
+    window_bits: u32,
+    key: usize,
+    step: u32,
+    row_bits: u32,
+    calm: u32,
+    words: u32,
+) -> Settings {
     Settings {
         window_bits,
         method: Method::Grid { key, step },
         row_bits,
         calm,
+        words,
         recent: 1,
         lazy: 0,
         nice: 0,
-        words: 0,
     }
 }
 
@@ -120,18 +127,18 @@ const fn lazy(
         method: Method::Lazy { entries },
         row_bits,
         calm: 6,
+        words: 1 << 18,
         recent,
         lazy,
         nice: 128,
-        words: 1 << 18,
     }
 }
 
 /// The settings of levels 0 to 9.
 const SETTINGS: [Settings; 10] = [
-    grid(18, 6, 4, 15, 5),
-    grid(18, 6, 2, 16, 6),
-    grid(20, 5, 1, 16, 6),
+    grid(18, 6, 4, 15, 5, 0),
+    grid(18, 6, 2, 16, 6, 0),
+    grid(20, 5, 1, 17, 6, 1 << 16),
     lazy(20, 8, 14, 2, 0),
     lazy(20, 8, 15, 2, 1),
     lazy(21, 16, 16, 2, 1),

@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use super::Input;
 use super::bytes::{common, common_before, u32_at, u64_at};
 use super::rows::{READ, Rows, View};
+use super::worth::{FLOOR, Words};
 use crate::brotli::encode::command::Command;
 use crate::brotli::encode::level::Settings;
 use crate::brotli::encode::parse::{Copy, Recent};
@@ -59,6 +60,7 @@ impl<const K: usize> Grid<K> {
         let table = &mut self.table.view();
         let mut recent = Recent::new(input.offset + u64::from(input.start));
         let mut last = recent.last();
+        let mut words = Words::new(&settings, input);
         // The next position of the grid.
         let ahead = (input.offset + u64::from(entered)) % u64::from(G);
         let mut next = entered + (G - ahead as u32) % G;
@@ -83,6 +85,19 @@ impl<const K: usize> Grid<K> {
                 next += G;
             }
             if !found {
+                if at < words.end {
+                    let mut word = Copy {
+                        score: FLOOR,
+                        ..Copy::default()
+                    };
+                    words.search(&data[at as usize..], here, reach, &mut word);
+                    if word.len != 0 {
+                        commands.push(recent.command(at - literals, word));
+                        at += word.len;
+                        literals = at;
+                        continue;
+                    }
+                }
                 at += 1 + ((at - literals) >> settings.calm);
                 continue;
             }
