@@ -5,8 +5,8 @@ each compressed format. Every scenario compresses a corpus input with one
 implementation and decompresses the result with another, each tool in a
 container of its own, and checks that the input comes back unchanged.
 `e2e.py` defines the matrix, the suites, the scenarios and the checks; the
-[Docker E2E workflow](../../.github/workflows/e2e.yml) runs one suite on one
-architecture per job.
+[Docker E2E workflow](../../.github/workflows/e2e.yml) runs one group of the
+scenarios of one suite on one architecture per job.
 
 ## Matrix
 
@@ -23,6 +23,11 @@ jobs; their CI coverage is the unit test matrix of the
 |---|---|---|
 | `reference` | GNU gzip, pigz, Zstandard, XZ Utils, bzip2, Brotli, LZ4 (Alpine 3.25) | `gzip`, `zlib`, `zstd`, `xz`, `bzip2`, `brotli`, `lz4` |
 | `busybox` | BusyBox 1.38 | `gzip`, `bzip2`, `xz` (decompression only) |
+
+| Group | Scenarios |
+|---|---|
+| `streams` | One compression and one decompression: the baseline and titanium-press |
+| `pools` | Batches through `titanium_press::pool`: titanium-press pools |
 
 The format names are those of `titanium_press::Format`. Raw DEFLATE has no
 command-line reference tool; zlib and gzip cover it, since both wrap it.
@@ -104,9 +109,10 @@ rustup target add x86_64-unknown-linux-musl
 python3 -B tests/e2e/e2e.py run --arch amd64 --suite reference
 ```
 
-`run` builds the images first unless `--skip-build` is given (then build them
-with `build --arch` and `build-peer --suite`). `--arch` must match the host;
-cross-architecture runs are not supported yet. Every container of a run
+`run` runs both groups unless `--group` names one. It builds the images
+first unless `--skip-build` is given (then build them with `build --arch`
+and `build-peer --suite`). `--arch` must match the host; cross-architecture
+runs are not supported yet. Every container of a run
 carries the label `titanium-press-e2e.run` with the run's name and is removed at
 the end of the run, also when it fails; `--artifact-dir` keeps the error
 output of the tools that failed.

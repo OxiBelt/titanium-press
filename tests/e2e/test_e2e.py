@@ -20,15 +20,28 @@ import e2e  # noqa: E402
 
 
 class MatrixTest(unittest.TestCase):
-    def test_matrix_covers_every_arch_and_suite(self) -> None:
+    def test_matrix_covers_every_arch_suite_and_group(self) -> None:
         include = e2e.matrix()["include"]
-        pairs = {(job["arch"], job["suite"]) for job in include}
-        self.assertEqual(len(pairs), len(include))
-        self.assertEqual(pairs, {(a, s) for a in e2e.ARCHES for s in e2e.SUITES})
+        jobs = {(job["arch"], job["suite"], job["group"]) for job in include}
+        self.assertEqual(len(jobs), len(include))
+        self.assertEqual(jobs, {
+            (arch, suite, group)
+            for arch in e2e.ARCHES for suite in e2e.SUITES for group in e2e.GROUPS
+        })
+        # The names of the jobs.
+        self.assertEqual(len({(job["arch"], job["description"]) for job in include}), len(jobs))
         for job in include:
             self.assertEqual(
-                set(job), {"arch", "runner", "rust_target", "suite", "description"}
+                set(job), {"arch", "runner", "rust_target", "suite", "group", "description"}
             )
+
+    def test_workflow_uses_the_keys_of_the_matrix(self) -> None:
+        workflow = (e2e.ROOT / ".github" / "workflows" / "e2e.yml").read_text()
+        used = set(re.findall(r"\$\{\{ matrix\.(\w+) \}\}", workflow))
+        self.assertEqual(used, set(e2e.matrix()["include"][0]))
+        # Jobs of one run must not upload under the same name.
+        self.assertIn("name: titanium-press-e2e-logs-${{ matrix.arch }}-${{ matrix.suite }}"
+                      "-${{ matrix.group }}\n", workflow)
 
     def test_matrix_command_prints_json(self) -> None:
         output = subprocess.run(
