@@ -80,6 +80,40 @@ an `AsyncBufRead`, such as tokio's `BufReader`) and `AsyncWrite`; there,
 titanium-press = { version = "...", features = ["tokio"] }
 ```
 
+## Priorities
+
+With the `tokio` feature, `pool::Pool` encodes and decodes whole inputs on
+the runtime's threads for blocking work. Each query has a priority. When
+more queries wait than may run at the same time, the one with the largest
+number goes first, or with `PriorityOrder::Ascending` the one with the
+smallest:
+
+```rust,ignore
+use titanium_press::deflate::{InflateOptions, Level};
+use titanium_press::pool::{Decoding, Encoding, Pool, PoolError, QueryOptions};
+
+async fn example() -> Result<(), PoolError> {
+    let pool = Pool::new(QueryOptions::default());
+    let backup = pool.encode(Encoding::Gzip(Level::BEST), vec![0; 100_000], 1);
+    let answer = pool.encode(Encoding::Zlib(Level::FASTEST), "hello, world", 10);
+    let (answer, backup) = (answer.await?, backup.await?);
+
+    let options = InflateOptions {
+        max_output: Some(1 << 20), // bytes
+        ..InflateOptions::default()
+    };
+    let data = pool.decode(Decoding::Zlib(options), answer, 10).await?;
+    assert_eq!(data, b"hello, world");
+    let data = pool.decode(Decoding::Gzip(options), backup, 1).await?;
+    assert_eq!(data.len(), 100_000);
+    Ok(())
+}
+```
+
+Below it are `pool::QueryPool`, which gives any work its turn, for instance
+each piece of a long stream, and `pool::ContextPool`, which lends streaming
+encoders and decoders that use the memory of earlier ones.
+
 ## Features
 
 - `std` (default): adds the `std::io` adapters and the functions that use
@@ -89,10 +123,8 @@ titanium-press = { version = "...", features = ["tokio"] }
   only `alloc`; every format works the same, with the instructions that
   the build target has.
 - `tokio` (off by default): implements tokio's I/O traits for the adapters
-  and adds the `pool` module: `QueryPool` gives any work its turn by a
-  priority number, and `ContextPool` lends encoders and decoders that use
-  the memory of earlier ones. It enables the feature `sync` of the `tokio`
-  crate; the application chooses its runtime. Implies `std`.
+  and adds the `pool` module. It enables the features `rt` and `sync` of
+  the `tokio` crate; the application chooses its runtime. Implies `std`.
 
 ## Requirements
 

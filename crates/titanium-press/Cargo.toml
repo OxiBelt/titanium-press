@@ -24,15 +24,16 @@ default = ["std"]
 # `no_std` (with `alloc`) and uses the instructions of the build target.
 std = []
 # The I/O adapters also implement tokio's `AsyncRead` and `AsyncWrite`, and
-# the `pool` module makes tasks wait for their turn. `sync` adds no dependency
-# to tokio.
+# the `pool` module runs operations by priority on tokio's blocking threads.
+# `rt` and `sync` add no dependency to tokio, and 1.49 made
+# `runtime::Handle::id` stable.
 tokio = ["std", "dep:tokio"]
 
 [dependencies]
-tokio = { version = "1", default-features = false, features = ["sync"], optional = true }
+tokio = { version = "1.49", default-features = false, features = ["rt", "sync"], optional = true }
 
 [dev-dependencies]
-tokio = { version = "1", default-features = false, features = ["io-util", "rt"] }
+tokio = { version = "1.49", default-features = false, features = ["io-util", "rt"] }
 
 [lints]
 workspace = true

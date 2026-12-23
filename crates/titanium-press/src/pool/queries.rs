@@ -1,5 +1,6 @@
 //! The pool of queries: which one goes next.
 
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::sync::Arc;
 use core::cell::RefCell;
@@ -9,7 +10,9 @@ use core::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread_local;
+use std::time::{Duration, Instant};
 
+use ::tokio::runtime::{Handle, Id};
 use ::tokio::sync::oneshot;
 
 use super::{PoolError, processors};
@@ -115,12 +118,27 @@ struct Shared {
 /// The rank of a query and the number of queries that came before it.
 type Key = (i64, u64);
 
-/// What gives a query its permit.
-type Grant = oneshot::Sender<QueryPermit>;
+/// The work of a query that the pool runs itself. After a panic, its thread
+/// hands the permit on instead of taking the next query.
+pub(super) type Job = Box<dyn FnOnce() + Send>;
+
+/// A query, and what to do when its turn comes.
+pub(super) enum Entry {
+    /// Send it the permit.
+    Acquire(oneshot::Sender<QueryPermit>),
+    /// Run it on a thread of the runtime for blocking work.
+    Run(Handle, Job),
+}
+
+/// A thread takes no other query from the queue after this time, but hands
+/// its permit on. Until then, it saves the hand-over, which can take longer
+/// than a short query. After that, it gives the runtime a chance to use the
+/// thread for something else, or to shut down.
+const STINT: Duration = Duration::from_millis(10);
 
 /// Queries wait only while all permits are in use.
 struct State {
-    waiting: BTreeMap<Key, Grant>,
+    waiting: BTreeMap<Key, Entry>,
     /// The permits in use.
     running: usize,
     /// The number of queries that have come.
@@ -128,7 +146,7 @@ struct State {
 }
 
 /// Queries to start, each with its permit.
-type Later = VecDeque<(Grant, QueryPermit)>;
+type Later = VecDeque<(Entry, QueryPermit)>;
 
 thread_local! {
     /// While this thread starts a query: the queries that it has to start
@@ -141,12 +159,12 @@ thread_local! {
 
 /// Starts a query with its permit.
 ///
-/// That can give the permit back right here, if the query no longer waits,
-/// and so lead to this function again for the next query. The inner call
-/// leaves that query to the outer one, or a long queue would overflow the
-/// stack.
-fn start(grant: Grant, permit: QueryPermit) {
-    let mut next = Some((grant, permit));
+/// That can give the permit back right here, for instance if the runtime
+/// has shut down, and so lead to this function again for the next query.
+/// The inner call leaves that query to the outer one, or a long queue would
+/// overflow the stack.
+fn start(entry: Entry, permit: QueryPermit) {
+    let mut next = Some((entry, permit));
     let outer = STARTING.try_with(|later| match &mut **later.borrow_mut() {
         Some(later) => {
             later.extend(next.take());
@@ -157,11 +175,19 @@ fn start(grant: Grant, permit: QueryPermit) {
             true
         }
     });
-    while let Some((grant, permit)) = next {
-        // A panic comes from the waker of the query. It has been reported,
-        // and the others must go on. If the query has left, this drops the
-        // permit.
-        let result = catch_unwind(AssertUnwindSafe(|| drop(grant.send(permit))));
+    while let Some((entry, permit)) = next {
+        // A panic comes from tokio, if the system has no thread for it, or
+        // from the waker of a query. It has been reported, the query
+        // concerned gets no result, and the others must go on.
+        let result = catch_unwind(AssertUnwindSafe(|| match entry {
+            // If the query has left, this drops the permit.
+            Entry::Acquire(grant) => drop(grant.send(permit)),
+            // If the runtime has shut down, this drops the job and the permit.
+            Entry::Run(runtime, job) => {
+                let id = runtime.id();
+                runtime.spawn_blocking(move || permit.run(id, job));
+            }
+        }));
         if let Err(panic) = result {
             // Its drop could panic in turn.
             mem::forget(panic);
@@ -175,7 +201,8 @@ fn start(grant: Grant, permit: QueryPermit) {
 }
 
 impl Shared {
-    /// Nothing that comes from a caller runs with the lock.
+    /// Nothing that comes from a caller runs with the lock, not even the
+    /// drop of an input.
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -252,13 +279,13 @@ impl QueryPool {
     /// [`QueryOptions::max_waiting`] queries waiting.
     pub async fn acquire(&self, priority: i64) -> Result<QueryPermit, PoolError> {
         let (grant, granted) = oneshot::channel();
-        let _place = self.enter(priority, grant)?;
+        let _place = self.enter(priority, Entry::Acquire(grant))?;
         granted.await.map_err(|_| PoolError::NotRun)
     }
 
     /// Starts `query`, now or when its turn comes. It is dropped instead if
     /// the returned place is dropped before.
-    fn enter(&self, priority: i64, query: Grant) -> Result<Place, PoolError> {
+    pub(super) fn enter(&self, priority: i64, query: Entry) -> Result<Place, PoolError> {
         let options = &self.shared.options;
         let mut state = self.shared.lock();
         // Also a query that starts at once needs a key of its own: its place
@@ -287,7 +314,7 @@ impl QueryPool {
 
 /// The place of a query in the queue. Dropping it takes the query out, if
 /// it still waits.
-struct Place {
+pub(super) struct Place {
     shared: Arc<Shared>,
     key: Key,
 }
@@ -295,6 +322,7 @@ struct Place {
 impl Drop for Place {
     fn drop(&mut self) {
         let query = self.shared.lock().waiting.remove(&self.key);
+        // After the lock: it may own the input of the query.
         drop(query);
     }
 }
@@ -303,6 +331,29 @@ impl Drop for Place {
 #[must_use = "the query may run only as long as the permit is held"]
 pub struct QueryPermit {
     shared: Arc<Shared>,
+}
+
+impl QueryPermit {
+    /// Runs `job`, and then those that are next in the queue, on this
+    /// thread of the runtime `id`, which may block. Queries of other
+    /// runtimes stay on their own, which may have shut down.
+    fn run(self, id: Id, job: Job) {
+        let began = Instant::now();
+        job();
+        while began.elapsed() < STINT {
+            let mut state = self.shared.lock();
+            let job = match state.waiting.first_entry() {
+                Some(first) if matches!(first.get(), Entry::Run(runtime, _) if runtime.id() == id) => {
+                    first.remove()
+                }
+                _ => break,
+            };
+            drop(state);
+            if let Entry::Run(_, job) = job {
+                job();
+            }
+        }
+    }
 }
 
 impl fmt::Debug for QueryPermit {
@@ -327,7 +378,6 @@ impl Drop for QueryPermit {
 
 #[cfg(test)]
 mod tests {
-    use alloc::boxed::Box;
     use alloc::task::Wake;
     use alloc::vec::Vec;
     use core::future::Future;
@@ -349,7 +399,7 @@ mod tests {
 
     /// Queries that no longer wait, but are still in the queue.
     fn dead_queries(queries: &QueryPool, count: usize) -> Vec<Place> {
-        let enter = |_| queries.enter(0, oneshot::channel().0).ok();
+        let enter = |_| queries.enter(0, Entry::Acquire(oneshot::channel().0)).ok();
         let places: Vec<_> = (0..count).filter_map(enter).collect();
         assert_eq!(queries.waiting(), count);
         places

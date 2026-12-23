@@ -6,13 +6,14 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
-- `titanium-press`: with the `tokio` feature, `pool::ContextPool` lends
-  streaming encoders and decoders that use the memory of earlier ones.
-  Short inputs compress faster with them.
-- `titanium-press`: with the `tokio` feature, `pool::QueryPool` gives any
-  work its turn by a priority number. The largest or the smallest number
-  goes first (`pool::PriorityOrder`). The feature now enables tokio's
-  `sync`, which adds no dependency.
+- `titanium-press`: with the `tokio` feature, the `pool` module decides
+  which encoding and decoding operations go first, by a priority number.
+  `pool::Pool` encodes and decodes whole inputs in the background,
+  `pool::QueryPool` gives any work its turn, and `pool::ContextPool` lends
+  streaming encoders and decoders that use the memory of earlier ones. The
+  largest or the smallest number goes first (`pool::PriorityOrder`). The
+  feature now enables tokio's `rt` and `sync`, which add no dependency, and
+  needs tokio 1.49 or later.
 - Fuzzing: the `pool_contexts` target checks that encoders and decoders of
   a `ContextPool` do what new ones do.
 - `titanium-press`: `deflate::deflate_parallel`, `zlib::compress_parallel`
