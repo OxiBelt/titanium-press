@@ -64,7 +64,7 @@ the peer.
 
 The order is not fixed yet:
 
-- Zstandard (RFC 8878).
+- Zstandard (RFC 8878). The one-shot decoder has landed.
 - Brotli (RFC 7932).
 - xz and LZMA2.
 - bzip2.

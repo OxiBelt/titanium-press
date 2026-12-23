@@ -8,7 +8,7 @@ it.
 
 | Crate | Published | Status |
 |---|---|---|
-| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection and the DEFLATE, zlib and gzip decoders and encoders implemented; other codecs planned |
+| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection, the DEFLATE, zlib and gzip decoders and encoders and the Zstandard decoder implemented; other codecs planned |
 | `titanium-press-e2e` | No (test tooling) | The [Docker end-to-end](../tests/e2e/README.md) peer; compresses and decompresses gzip and zlib, also through the pools |
 
 The project starts with a single published crate. Splitting a format into
@@ -220,6 +220,42 @@ the one-shot functions decode the body into one vector.
   A forged size field can still make one call reserve, without touching,
   up to 64 MiB (at most 1032 times the input and the output limit),
   which counts against systems that commit memory on reservation.
+
+## Zstandard decoder
+
+`titanium_press::zstd` decodes Zstandard frames (RFC 8878), one after the
+other, and skips skippable ones. Its modules:
+
+- `frame`: the headers of frames and blocks, read from a slice that may
+  end anywhere.
+- `decode/fse`: the FSE tables. A cell of 8 bytes has all that a state
+  gives: the value of its symbol, the number of extra bits, and how to get
+  to the next state. The tables of the predefined distributions are
+  constants.
+- `decode/huffman`: the Huffman codes of the literals, at most 11 bits, in
+  one table of 4 KiB. The four streams of a block are decoded together,
+  five symbols of each per load. A 1 bit below the loaded bits moves up
+  with them and so tells how many are used up.
+- `decode/literals` and `decode/sequences`: the two sections of a block.
+- `decode/execute`: copies the literals and matches in chunks of 16 bytes
+  that may write past their end, over what comes next.
+- `decode/block`: decodes a block in one of two ways. The usual one copies
+  each sequence as soon as it is decoded, into room for the largest block.
+  It gives up at anything unusual, and then the other way starts over: it
+  decodes all sequences first, which tells the exact size of the block or
+  its first error, and then copies. So memory is made for what a block
+  really has, and an error is the same however the input is split.
+
+The history of a one-shot call is its output. Memory for that is reserved
+from the size in the frame header, but never more than the headers of the
+blocks allow, and no more than 64 MiB or 16 times the input at once.
+
+Blocks decode to at most 128 KiB, or the window if that is smaller; both
+decoders refuse larger ones, matches that reach farther back than the
+window, and streams of bits that do not end exactly with their last symbol.
+`DecodeOptions` limits the output and the window. A `Dictionary` with
+tables or only content is in reach until the output of a frame is longer
+than its window.
 
 ## DEFLATE encoder
 
