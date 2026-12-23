@@ -9,10 +9,15 @@ use super::command::SHORT_CODES;
 pub(super) struct Recent([u32; 4]);
 
 impl Recent {
-    /// At the start of a stream (RFC 7932 section 4).
-    pub(super) const STREAM: Self = Self([4, 11, 15, 16]);
-    /// At the start of any other segment.
-    pub(super) const UNKNOWN: Self = Self([0; 4]);
+    /// What is known at the start of the segment at `position` of a stream:
+    /// nothing, except at the start of the stream (RFC 7932 section 4).
+    pub(super) fn new(position: u64) -> Self {
+        if position == 0 {
+            Self([4, 11, 15, 16])
+        } else {
+            Self([0; 4])
+        }
+    }
 
     /// What the short codes say to add to the last distance, from code 4
     /// on, and to the one before it, from code 10 on.

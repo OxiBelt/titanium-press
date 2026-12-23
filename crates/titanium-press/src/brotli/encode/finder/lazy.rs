@@ -1,17 +1,25 @@
-//! Lazy parsing with [`Rows`].
+//! Lazy parsing: a copy waits while the next position has a better one.
+//!
+//! What a copy is worth is counted in thirtieths of a bit, roughly: a byte
+//! that it makes saves the price of a literal, and a distance costs its
+//! bits.
 
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use super::Input;
-use super::bytes::{common, u32_at, u64_at};
+use super::bytes::{common, u64_at};
 use super::rows::{READ, Rows, View};
 use crate::brotli::encode::command::Command;
 use crate::brotli::encode::level::Settings;
 use crate::brotli::encode::parse::Recent;
 
+/// The shortest copy found with the rows is about this long.
+const KEY: usize = 5;
+
 #[derive(Clone, Debug)]
 pub(super) struct Lazy<const N: usize> {
-    rows: Rows<N>,
+    rows: Rows<N, KEY>,
 }
 
 /// A copy that a command may have.
@@ -45,32 +53,25 @@ impl<const N: usize> Lazy<N> {
         self.rows.sweep(position, window);
     }
 
-    /// Enters the first `len` positions of `data` as far as they have the
-    /// bytes of a hash behind them. Returns their number.
-    pub(super) fn enter(&mut self, data: &[u8], len: u32, base: u32) -> u32 {
-        let len = len.min((data.len() as u32 + 1).saturating_sub(READ));
-        enter(&mut self.rows.view(), data, 0..len, base);
-        len
-    }
-
+    /// Appends the commands of a segment, whose copies try the first `R`
+    /// short distance codes. The positions in front of `entered` are in the
+    /// rows. Returns the first one that is not at the end.
     pub(super) fn parse<const R: usize>(
         &mut self,
         settings: &Settings,
         input: Input<'_>,
-        base: u32,
+        entered: u32,
         commands: &mut Vec<Command>,
     ) -> u32 {
         let settings = *settings;
+        let base = input.base;
         let data = input.data;
         let end = data.len() as u32;
         // Behind this a hash has too few bytes.
         let stop = (end + 1).saturating_sub(READ);
         let rows = &mut self.rows.view();
-        let mut recent = if input.first {
-            Recent::STREAM
-        } else {
-            Recent::UNKNOWN
-        };
+        enter(rows, data, entered..input.start.min(stop), base);
+        let mut recent = Recent::new(input.offset + u64::from(input.start));
         let mut short: [u32; R] = recent.distances();
         let mut at = input.start;
         // The literals since the last copy start here.
@@ -80,19 +81,11 @@ impl<const N: usize> Lazy<N> {
         let mut held = Copy::default();
         let mut waited = 0;
         while at < stop {
-            let floor = if held.len == 0 {
-                settings.floor
-            } else {
-                held.score + settings.margin
-            };
             let here = u64_at(data, at);
             let place = rows.place(here, base.wrapping_add(at));
+            let mut best = Best::new(&settings, held);
             let reach = at.min(input.window);
-            let mut best = Copy {
-                score: floor,
-                ..Copy::default()
-            };
-            let mut least = (floor / settings.byte) as u32;
+            let mut wanted = best.wanted(1);
             for (code, &distance) in short.iter().enumerate() {
                 // 0 wraps to a distance that is too far.
                 if distance.wrapping_sub(1) >= reach {
@@ -100,62 +93,48 @@ impl<const N: usize> Lazy<N> {
                 }
                 let from = at - distance;
                 let differ = u64_at(data, from) ^ here;
-                if differ as u16 != 0 {
+                if differ & wanted != 0 {
                     continue;
                 }
-                let len = if differ == 0 {
-                    8 + common(data, from + 8, at + 8)
-                } else {
-                    differ.trailing_zeros() / 8
-                };
+                let len = length(data, from, at, differ);
                 if len == 2 && code > 1 {
                     continue;
                 }
                 let score = settings.byte * len as i32 + settings.short[code];
-                if score > best.score {
-                    best = Copy {
-                        len,
-                        distance,
-                        score,
-                    };
-                    least = least.max(len);
+                if best.take(Copy {
+                    len,
+                    distance,
+                    score,
+                }) {
+                    wanted = best.wanted(1);
                 }
             }
-            if best.len < settings.nice {
-                let mut tail = least.max(3) - 3;
-                let mut want = u32_at(data, at + tail);
+            if best.copy.len < settings.nice {
+                let mut wanted = best.wanted(3);
                 for distance in rows.distances(place) {
                     if distance > reach {
                         break;
                     }
                     let from = at - distance;
-                    if u32_at(data, from + tail) != want {
-                        continue;
-                    }
                     let differ = u64_at(data, from) ^ here;
-                    let len = if differ == 0 {
-                        8 + common(data, from + 8, at + 8)
-                    } else {
-                        differ.trailing_zeros() / 8
-                    };
-                    if len < 4 {
+                    if differ & wanted != 0 {
                         continue;
                     }
+                    let len = length(data, from, at, differ);
                     let score = settings.byte * len as i32 - settings.bit * distance.ilog2() as i32;
-                    if score > best.score {
-                        best = Copy {
-                            len,
-                            distance,
-                            score,
-                        };
+                    if best.take(Copy {
+                        len,
+                        distance,
+                        score,
+                    }) {
                         if len >= settings.nice {
                             break;
                         }
-                        tail = len - 3;
-                        want = u32_at(data, at + tail);
+                        wanted = best.wanted(3);
                     }
                 }
             }
+            let best = best.copy;
             rows.enter(place);
             at += 1;
             if best.len != 0 {
@@ -202,18 +181,69 @@ impl<const N: usize> Lazy<N> {
                 ..Command::default()
             });
         }
-        at.min(stop)
+        stop.max(entered)
+    }
+}
+
+/// The best copy at a position so far.
+struct Best {
+    copy: Copy,
+    /// No copy of this many bytes is good enough.
+    least: u32,
+}
+
+impl Best {
+    /// Nothing yet. A copy counts only if it is better than `held`, the one
+    /// at the position before, by a margin.
+    #[inline(always)]
+    fn new(settings: &Settings, held: Copy) -> Self {
+        let score = if held.len == 0 {
+            settings.floor
+        } else {
+            held.score + settings.margin
+        };
+        let least = (score - settings.short[0]).max(0) as u32 * settings.inverse >> 20;
+        Self {
+            copy: Copy {
+                score,
+                ..Copy::default()
+            },
+            least,
+        }
+    }
+
+    /// The bits of the next 8 bytes that a better copy has to repeat, at
+    /// least more than `least` bytes.
+    #[inline(always)]
+    fn wanted(&self, least: u32) -> u64 {
+        u64::MAX >> (56 - 8 * self.least.clamp(least, 7))
+    }
+
+    #[inline(always)]
+    fn take(&mut self, copy: Copy) -> bool {
+        let better = copy.score > self.copy.score;
+        if better {
+            self.copy = copy;
+            self.least = self.least.max(copy.len);
+        }
+        better
+    }
+}
+
+/// The length of the copy from `from` to `at`, whose first 8 bytes differ in
+/// `differ`.
+#[inline(always)]
+fn length(data: &[u8], from: u32, at: u32, differ: u64) -> u32 {
+    if differ == 0 {
+        8 + common(data, from + 8, at + 8)
+    } else {
+        differ.trailing_zeros() / 8
     }
 }
 
 /// Enters the positions of `range`.
 #[inline(always)]
-fn enter<const N: usize>(
-    rows: &mut View<'_, N>,
-    data: &[u8],
-    range: core::ops::Range<u32>,
-    base: u32,
-) {
+fn enter<const N: usize>(rows: &mut View<'_, N, KEY>, data: &[u8], range: Range<u32>, base: u32) {
     for at in range {
         let place = rows.place(u64_at(data, at), base.wrapping_add(at));
         rows.enter(place);

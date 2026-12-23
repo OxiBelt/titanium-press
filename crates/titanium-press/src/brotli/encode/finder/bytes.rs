@@ -43,3 +43,16 @@ pub(super) fn common(data: &[u8], from: u32, at: u32) -> u32 {
     let equal = old.iter().zip(rest).take_while(|(old, new)| old == new);
     len + equal.count() as u32
 }
+
+/// How many bytes in front of `at` repeat those in front of `from`, which is
+/// in front of it: at most `most`.
+#[inline(always)]
+pub(super) fn common_before(data: &[u8], from: u32, at: u32, most: u32) -> u32 {
+    let old = data.get(..from as usize).unwrap_or(&[]).iter().rev();
+    let new = data.get(..at as usize).unwrap_or(&[]).iter().rev();
+    let equal = old
+        .zip(new)
+        .take(most as usize)
+        .take_while(|(old, new)| old == new);
+    equal.count() as u32
+}

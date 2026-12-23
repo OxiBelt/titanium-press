@@ -145,7 +145,7 @@ fn short_data_has_commands() {
 }
 
 #[test]
-fn a_primed_finder_gives_the_commands_of_one_that_saw_everything() {
+fn a_finder_needs_only_the_window() {
     const SEGMENT: usize = 5000;
     for data in samples(26_000) {
         // Windows shorter and longer than a segment.
@@ -159,10 +159,9 @@ fn a_primed_finder_gives_the_commands_of_one_that_saw_everything() {
                 let range = start..data.len().min(start + SEGMENT);
                 let mut commands = Vec::new();
                 reused.reset(None);
-                reused.prime(&data, start);
                 reused.parse(&data, range.clone(), start as u64, &mut commands);
                 assert!(commands == *expected, "{settings:?} {i}");
-                // Another one has only the window and does not prime.
+                // Another one has only the window.
                 let from = start.saturating_sub(window);
                 let mut finder = Finder::new(settings, None);
                 commands.clear();
@@ -210,7 +209,6 @@ fn segments_of_a_few_bytes_find_what_is_in_front_of_them() {
                 let mut finder = Finder::new(settings, None);
                 let mut commands = Vec::new();
                 let position = range.start as u64;
-                finder.prime(&data[..range.start], range.start);
                 finder.parse(data, range, position, &mut commands);
                 assert!(commands == *expected, "{settings:?} {segment} {i}");
             }

@@ -39,12 +39,23 @@ impl Default for Level {
     }
 }
 
+/// How a level finds copies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Method {
+    /// Takes the first copy found, with a table that has the latest
+    /// position of each hash of `key` bytes, 5 or 6, among each `step`th
+    /// position: 1, 2 or 4.
+    Grid { key: usize, step: u32 },
+    /// Compares the latest positions of a hash, at most `entries`, and may
+    /// wait for a better copy: 8, 16, 32 or 64.
+    Lazy { entries: usize },
+}
+
 /// How a level looks for copies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Settings {
     pub(super) window_bits: u32,
-    /// The entries of a row: 12, 24 or 48.
-    pub(super) entries: usize,
+    pub(super) method: Method,
     /// The binary logarithm of the most rows.
     pub(super) row_bits: u32,
     /// How many short distance codes a search tries.
@@ -54,6 +65,7 @@ pub(super) struct Settings {
     pub(super) nice: u32,
     pub(super) calm: u32,
     pub(super) byte: i32,
+    pub(super) inverse: u32,
     pub(super) bit: i32,
     pub(super) margin: i32,
     pub(super) floor: i32,
@@ -66,13 +78,14 @@ const SHORT: [i32; 16] = [
 
 const BASE: Settings = Settings {
     window_bits: 22,
-    entries: 16,
+    method: Method::Lazy { entries: 16 },
     row_bits: 15,
     recent: 4,
     lazy: 4,
     nice: 128,
     calm: 64,
     byte: 135,
+    inverse: (1 << 20) / 135,
     bit: 30,
     margin: 175,
     floor: 100,
@@ -81,31 +94,75 @@ const BASE: Settings = Settings {
 
 /// The settings of levels 0 to 9.
 const SETTINGS: [Settings; 10] = [
-    BASE,
-    BASE,
-    BASE,
-    BASE,
-    BASE,
-    BASE,
     Settings {
-        entries: 32,
+        window_bits: 18,
+        method: Method::Grid { key: 6, step: 4 },
+        row_bits: 15,
+        calm: 5,
         ..BASE
     },
     Settings {
-        entries: 64,
-        recent: 10,
-        ..BASE
-    },
-    Settings {
-        entries: 64,
+        window_bits: 18,
+        method: Method::Grid { key: 6, step: 2 },
         row_bits: 16,
-        recent: 16,
+        calm: 6,
         ..BASE
     },
     Settings {
-        entries: 64,
-        row_bits: 17,
+        window_bits: 20,
+        method: Method::Grid { key: 5, step: 1 },
+        row_bits: 16,
+        calm: 6,
+        ..BASE
+    },
+    Settings {
+        window_bits: 20,
+        method: Method::Lazy { entries: 8 },
+        recent: 2,
+        lazy: 0,
+        row_bits: 14,
+        ..BASE
+    },
+    Settings {
+        window_bits: 20,
+        method: Method::Lazy { entries: 8 },
+        recent: 2,
+        lazy: 1,
+        row_bits: 15,
+        ..BASE
+    },
+    Settings {
+        window_bits: 21,
+        method: Method::Lazy { entries: 16 },
+        recent: 2,
+        lazy: 1,
+        row_bits: 15,
+        ..BASE
+    },
+    Settings {
+        window_bits: 21,
+        method: Method::Lazy { entries: 32 },
+        recent: 4,
+        lazy: 2,
+        row_bits: 15,
+        ..BASE
+    },
+    Settings {
+        method: Method::Lazy { entries: 64 },
+        recent: 10,
+        row_bits: 15,
+        ..BASE
+    },
+    Settings {
+        method: Method::Lazy { entries: 64 },
         recent: 16,
+        row_bits: 16,
+        ..BASE
+    },
+    Settings {
+        method: Method::Lazy { entries: 64 },
+        recent: 16,
+        row_bits: 17,
         nice: 512,
         ..BASE
     },
