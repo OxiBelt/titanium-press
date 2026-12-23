@@ -14,6 +14,15 @@ scenarios of one suite on one architecture per job.
 |---|---|---|
 | `amd64` | `ubuntu-26.04` | `x86_64-unknown-linux-musl` |
 | `arm64` | `ubuntu-26.04-arm` | `aarch64-unknown-linux-musl` |
+| `riscv64` | `ubuntu-26.04` (x86-64), titanium-press under QEMU | `riscv64gc-unknown-linux-musl` |
+
+GitHub hosts no riscv64 runners. The `riscv64` jobs build titanium-press for
+riscv64 and run it with QEMU's user-mode emulation on an x86-64 runner. The
+suites' tools are those for x86-64 there, so these jobs check riscv64
+titanium-press against x86-64 tools. They show that the code is right on
+riscv64, not how fast it is, and not how a riscv64 processor or kernel
+behaves. titanium-press has no riscv64 kernels, so they run its portable
+code.
 
 The matrix runs on Linux runners only. Windows and macOS have no Docker E2E
 jobs; their CI coverage is the unit test matrix of the
@@ -115,7 +124,14 @@ and `build-peer --suite`). `--arch` must match the host, unless `ARCHES` in
 `e2e.py` names an emulator for it and Linux has that registered for foreign
 binaries ("binfmt") with the flag `F`, which containers need. Only
 titanium-press is emulated then; the suite's tools are always those of the
-host. Every container of a run
-carries the label `titanium-press-e2e.run` with the run's name and is removed at
-the end of the run, also when it fails; `--artifact-dir` keeps the error
-output of the tools that failed.
+host. For riscv64, on Debian or Ubuntu:
+
+```sh
+sudo apt-get install qemu-user-binfmt  # qemu-user-static before Ubuntu 26.04
+rustup target add riscv64gc-unknown-linux-musl
+python3 -B tests/e2e/e2e.py run --arch riscv64 --suite reference
+```
+
+Every container of a run carries the label `titanium-press-e2e.run` with
+the run's name and is removed at the end of the run, also when it fails;
+`--artifact-dir` keeps the error output of the tools that failed.
