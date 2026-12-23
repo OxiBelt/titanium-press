@@ -13,11 +13,11 @@
 /// | 3      | greedy  | 8          | 1 MiB   |
 /// | 4      | lazy    | 8          | 1 MiB   |
 /// | 5      | lazy    | 16         | 2 MiB   |
-/// | 6      | lazy    | 32         | 4 MiB   |
+/// | 6      | lazy    | 16         | 4 MiB   |
 /// | 7      | lazy    | 64         | 4 MiB   |
 /// | 8      | lazy    | 128        | 4 MiB   |
 /// | 9      | lazy    | 256        | 4 MiB   |
-/// | 10, 11 | optimal |            | 4 MiB   |
+/// | 10, 11 | optimal |            |         |
 ///
 /// A search looks at the candidates, the latest positions with the same
 /// hash, and at some of the last distances. Levels 0 and 1 have only each
@@ -68,7 +68,7 @@ pub(super) enum Method {
     /// position: 1, 2 or 4.
     Grid { key: usize, step: u32 },
     /// Compares the latest positions of a hash, at most `entries`, and may
-    /// wait for a better copy: a power of two from 8 to 256.
+    /// wait for a better copy: 8, 16, 64, 128 or 256.
     Lazy { entries: usize },
 }
 
@@ -142,7 +142,7 @@ const SETTINGS: [Settings; 10] = [
     lazy(20, 8, 14, 2, 0),
     lazy(20, 8, 15, 2, 1),
     lazy(21, 16, 16, 2, 1),
-    lazy(22, 32, 16, 4, 2),
+    lazy(22, 16, 17, 4, 2),
     lazy(22, 64, 15, 10, 4),
     lazy(22, 128, 15, 10, 4),
     lazy(22, 256, 15, 16, 4),
