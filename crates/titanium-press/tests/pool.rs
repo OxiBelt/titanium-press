@@ -464,10 +464,13 @@ fn a_query_that_ran_at_once_takes_no_other_out() {
         // The first query never waits, the second has the same priority.
         let first = pool.queries().acquire(0).await.unwrap();
         drop(first);
+        let (enter, entered) = mpsc::channel();
         let (release, wait) = mpsc::channel();
-        let gate = Gate(Mutex::new(wait));
+        let gate = Gate(enter, Mutex::new(wait));
         let first = pool.encode(Encoding::Gzip(Level::DEFAULT), gate, 0);
         let second = pool.encode(Encoding::Gzip(Level::DEFAULT), "input", 0);
+        // A query that is dropped before its thread begins does not run.
+        entered.recv().unwrap();
         drop(first);
         assert_eq!(pool.queries().waiting(), 1);
         release.send(()).unwrap();
@@ -475,12 +478,13 @@ fn a_query_that_ran_at_once_takes_no_other_out() {
     });
 }
 
-/// An input that is used only after it has been released.
-struct Gate(Mutex<mpsc::Receiver<()>>);
+/// An input that says when it is used, and then waits to be released.
+struct Gate(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>);
 
 impl AsRef<[u8]> for Gate {
     fn as_ref(&self) -> &[u8] {
-        self.0.lock().unwrap().recv().unwrap();
+        self.0.send(()).unwrap();
+        self.1.lock().unwrap().recv().unwrap();
         b"input"
     }
 }
