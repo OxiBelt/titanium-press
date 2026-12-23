@@ -8,25 +8,16 @@ use super::cost::BIT;
 use super::greedy::{Greedy, Input, Tuning};
 use super::prefix::Effort;
 
-/// The symbols of a category with their contexts.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Symbols<'a> {
-    pub(super) symbols: &'a [u16],
-    /// The number of symbols of the alphabet.
-    pub(super) alphabet: usize,
-    /// The group of contexts of each symbol. Empty if there is only one.
-    pub(super) groups: &'a [u8],
-    /// The group of each context. Empty for commands, which have none.
-    pub(super) group_of: &'a [u8],
-}
-
-/// Memory to plan categories.
+/// Memory to plan a category.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Planner {
-    /// The symbols that occur, by their numbers among them.
+    /// The symbols that occur.
     used: Vec<u16>,
-    /// The symbols as [`Input`] wants them.
-    symbols: Vec<u16>,
+    /// The number of each symbol among those that occur.
+    pub(super) numbers: Vec<u16>,
+    /// The symbols of the category, by their numbers, plus those of the
+    /// symbols that occur times the group of the context.
+    pub(super) symbols: Vec<u16>,
     greedy: Greedy,
     trees: Table,
     clusters: Clusters,
@@ -34,37 +25,52 @@ pub(super) struct Planner {
 }
 
 impl Planner {
-    /// Codes the symbols of `input` in blocks, with prefix codes by context.
+    /// Starts with a category whose symbols occur `counts` times. The next
+    /// step is to fill in `symbols`. Returns the number of symbols that
+    /// occur.
+    pub(super) fn start(&mut self, counts: &[u32]) -> u16 {
+        self.used.clear();
+        self.numbers.clear();
+        self.symbols.clear();
+        for (symbol, &count) in counts.iter().enumerate() {
+            self.numbers.push(self.used.len() as u16);
+            if count != 0 {
+                self.used.push(symbol as u16);
+            }
+        }
+        self.used.len() as u16
+    }
+
+    /// Codes the category in blocks, with prefix codes by context. `groups`
+    /// are the groups of the contexts, none for a category without them.
     pub(super) fn run(
         &mut self,
-        input: Symbols<'_>,
+        groups: &[u8],
         tuning: Tuning,
         effort: Effort,
         tools: &mut Tools,
         category: &mut Category,
     ) {
-        let rows = input
-            .group_of
+        let rows = groups
             .iter()
             .max()
             .map_or(1, |&group| usize::from(group) + 1);
-        self.number_symbols(input);
-        let blocks = Input {
+        let input = Input {
             symbols: &self.symbols,
             width: self.used.len(),
             rows,
         };
-        self.greedy.run(blocks, tuning, &mut category.split);
+        self.greedy.run(input, tuning, &mut category.split);
         category.map.clear();
-        if input.group_of.is_empty() {
+        if groups.is_empty() {
             // Each type has its own prefix code.
             core::mem::swap(&mut self.trees, &mut self.greedy.types);
             self.clusters.set_apart(self.trees.len());
         } else {
-            self.group_trees(input.group_of, rows, &mut category.map);
+            self.group_trees(groups, rows, &mut category.map);
         }
-        self.histograms
-            .reset(input.alphabet, self.clusters.left.len());
+        let alphabet = self.numbers.len();
+        self.histograms.reset(alphabet, self.clusters.left.len());
         for (row, &tree) in self.clusters.left.iter().enumerate() {
             let counts = self.trees.counts_of(tree.into());
             let row = self.histograms.row_mut(row);
@@ -75,38 +81,9 @@ impl Planner {
         category.code(&self.histograms, effort, tools);
     }
 
-    /// Numbers the symbols that occur, so that the histograms are small.
-    fn number_symbols(&mut self, input: Symbols<'_>) {
-        const UNUSED: u16 = u16::MAX;
-        let mut numbers = alloc::vec![UNUSED; input.alphabet];
-        for &symbol in input.symbols {
-            numbers[usize::from(symbol)] = 0;
-        }
-        self.used.clear();
-        for (symbol, number) in numbers.iter_mut().enumerate() {
-            if *number != UNUSED {
-                *number = self.used.len() as u16;
-                self.used.push(symbol as u16);
-            }
-        }
-        let width = self.used.len() as u16;
-        self.symbols.clear();
-        let numbered = input
-            .symbols
-            .iter()
-            .map(|&symbol| numbers[usize::from(symbol)]);
-        if input.groups.is_empty() {
-            self.symbols.extend(numbered);
-        } else {
-            let groups = input.groups.iter().map(|&group| u16::from(group) * width);
-            self.symbols
-                .extend(numbered.zip(groups).map(|(symbol, group)| symbol + group));
-        }
-    }
-
     /// Groups the rows of all types into prefix codes, and makes the context
     /// map.
-    fn group_trees(&mut self, group_of: &[u8], rows: usize, map: &mut Vec<u8>) {
+    fn group_trees(&mut self, groups: &[u8], rows: usize, map: &mut Vec<u8>) {
         let types = &self.greedy.types;
         let kinds = types.len();
         self.trees.reset(types.width, 1);
@@ -117,7 +94,7 @@ impl Planner {
         let mut order: Vec<u16> = Vec::new();
         let mut last = 0;
         for kind in 0..kinds {
-            for &group in group_of {
+            for &group in groups {
                 let item = kind * rows + usize::from(group);
                 // A context that does not occur can have any code.
                 if self.greedy.types.stats[item].total != 0 || order.is_empty() {

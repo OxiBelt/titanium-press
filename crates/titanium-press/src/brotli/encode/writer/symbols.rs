@@ -3,6 +3,7 @@
 use alloc::vec::Vec;
 
 use super::super::command::Command;
+use super::distance::DistanceCode;
 use crate::brotli::codes::{
     COMMAND_SYMBOLS, COPY, INSERT, command_symbol, copy_code, insert_and_copy, insert_code,
 };
@@ -84,6 +85,8 @@ pub(super) struct Symbols {
     pub(super) distances: Vec<u32>,
     /// The context of each of these distances.
     pub(super) distance_contexts: Vec<u8>,
+    /// The symbol of each of these distances.
+    pub(super) distance_symbols: Vec<u16>,
     /// The number of literals.
     pub(super) literals: usize,
 }
@@ -116,6 +119,16 @@ impl Symbols {
             let symbol = self.symbol_without_copy(last.insert);
             self.commands.push(symbol);
         }
+    }
+
+    /// Finds the symbols of the distances with some parameters.
+    pub(super) fn set_distance_symbols(&mut self, distance_code: DistanceCode) {
+        self.distance_symbols.clear();
+        let symbols = self
+            .distances
+            .iter()
+            .map(|&code| distance_code.symbol(code) as u16);
+        self.distance_symbols.extend(symbols);
     }
 
     /// The symbol of the last command if it has no copy. The meta-block ends

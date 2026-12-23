@@ -53,6 +53,15 @@ impl DistanceCode {
         }
     }
 
+    /// The extra bits of all symbols that occur `counts` times.
+    pub(super) fn total_extra_bits(self, counts: &[u32]) -> u64 {
+        let first = self.first_with_extra() as usize;
+        let steps = counts[first..].chunks(2 << self.postfix).zip(1..);
+        steps
+            .map(|(counts, bits)| bits * counts.iter().map(|&count| u64::from(count)).sum::<u64>())
+            .sum()
+    }
+
     /// The extra bits of a distance code whose symbol has `bits` of them.
     #[inline(always)]
     pub(super) const fn extra(self, code: u32, bits: u32) -> u64 {
@@ -62,83 +71,104 @@ impl DistanceCode {
     }
 }
 
-/// The symbols of a distance code without direct distances: what the short
-/// codes, 48 steps of the distance and 3 bits of a postfix need.
-const FAR_SYMBOLS: usize = SHORT_CODES as usize + (48 << 3);
-/// Distances from here on are counted by their symbols. The direct distances
-/// move them by so little that it hardly changes the symbols.
-const FAR: usize = 2048;
+/// Distance codes from here on are counted by their highest bits only.
+const FAR: u32 = 1024;
+/// The groups of far distances with the same two highest bits.
+const FAR_STEPS: usize = 2 * 24;
+/// The low bits of far distances that are counted: the longest postfix.
+const LOW_BITS: u32 = 3;
 
 /// Finds the parameters for some distances.
 #[derive(Clone, Debug, Default)]
 pub(super) struct DistanceChooser {
     /// How often each distance code below [`FAR`] occurs.
     near: Vec<u32>,
-    /// The other distances by their symbols with each postfix.
-    far: Vec<[u32; FAR_SYMBOLS]>,
-    /// The distance codes that occur below [`FAR`].
-    used: Vec<(u32, u32)>,
+    /// The far distances by their two highest bits and their lowest bits.
+    far: Vec<[u32; 1 << LOW_BITS]>,
+    /// The entries of both that are not 0, with their places.
+    used_near: Vec<(u32, u32)>,
+    used_far: Vec<(u32, u32, u32)>,
 }
 
 impl DistanceChooser {
     /// Chooses the parameters that make every `stride`-th of the distance
-    /// `codes`, all with one prefix code, the smallest.
+    /// `codes`, all with one prefix code, the smallest. The direct distances
+    /// are tried in some steps, and then closer to the best one.
     pub(super) fn choose(&mut self, codes: &[u32], stride: usize) -> DistanceCode {
-        self.near.clear();
-        self.near.resize(FAR, 0);
-        self.far.clear();
-        self.far.resize(4, [0; FAR_SYMBOLS]);
-        for &code in codes.iter().step_by(stride) {
-            if let Some(count) = self.near.get_mut(code as usize) {
-                *count += 1;
-                continue;
+        self.count(codes, stride);
+        let mut best = (u64::MAX, DistanceCode::default());
+        let mut try_code = |postfix: u32, steps: u32| {
+            let distance_code = DistanceCode {
+                postfix,
+                direct: steps << postfix,
+            };
+            let cost = self.cost(distance_code);
+            if cost < best.0 {
+                best = (cost, distance_code);
             }
-            for (postfix, counts) in self.far.iter_mut().enumerate() {
-                let distance_code = DistanceCode {
-                    postfix: postfix as u32,
-                    direct: 0,
-                };
-                counts[distance_code.symbol(code)] += 1;
+            best.1
+        };
+        let mut found = DistanceCode::default();
+        for postfix in 0..4 {
+            for steps in [0, 3, 7, 11, 15] {
+                found = try_code(postfix, steps);
             }
         }
-        self.used.clear();
-        let used = self
-            .near
-            .iter()
-            .enumerate()
-            .filter(|&(_, &count)| count != 0);
-        self.used
-            .extend(used.map(|(code, &count)| (code as u32, count)));
-        let mut best = (u64::MAX, DistanceCode::default());
-        for postfix in 0..4 {
-            for steps in 0..16 {
-                let distance_code = DistanceCode {
-                    postfix,
-                    direct: steps << postfix,
-                };
-                let cost = self.cost(distance_code);
-                if cost < best.0 {
-                    best = (cost, distance_code);
-                }
+        for change in [-2, -1, 1, 2] {
+            let steps = (found.direct >> found.postfix).checked_add_signed(change);
+            if let Some(steps @ 0..16) = steps {
+                try_code(found.postfix, steps);
             }
         }
         best.1
     }
 
+    fn count(&mut self, codes: &[u32], stride: usize) {
+        self.near.clear();
+        self.near.resize(FAR as usize, 0);
+        self.far.clear();
+        self.far.resize(FAR_STEPS, [0; 1 << LOW_BITS]);
+        for &code in codes.iter().step_by(stride) {
+            if let Some(count) = self.near.get_mut(code as usize) {
+                *count += 1;
+                continue;
+            }
+            // A few direct distances hardly change the highest bits.
+            let value = code - SHORT_CODES;
+            let high = value.ilog2() - 1;
+            let step = (2 * high | (value >> high) & 1) as usize % FAR_STEPS;
+            self.far[step][value as usize % (1 << LOW_BITS)] += 1;
+        }
+        self.used_near.clear();
+        let near = self.near.iter().zip(0..).filter(|&(&count, _)| count != 0);
+        self.used_near
+            .extend(near.map(|(&count, code)| (code, count)));
+        self.used_far.clear();
+        for (counts, step) in self.far.iter().zip(0..) {
+            for (&count, low) in counts.iter().zip(0..) {
+                if count != 0 {
+                    self.used_far.push((step, low, count));
+                }
+            }
+        }
+    }
+
     /// The bits of the counted distances and their extra bits.
     fn cost(&self, distance_code: DistanceCode) -> u64 {
+        let DistanceCode { postfix, .. } = distance_code;
         let mut counts = [0; DistanceCode::MAX_SYMBOLS];
-        for &(code, count) in &self.used {
+        let counts = &mut counts[..distance_code.symbols()];
+        for &(code, count) in &self.used_near {
             counts[distance_code.symbol(code)] += count;
         }
-        let direct = distance_code.direct as usize;
-        let far = &self.far[distance_code.postfix as usize];
-        for (count, &far) in counts[direct..].iter_mut().zip(far) {
-            *count += far;
+        let first = distance_code.first_with_extra();
+        for &(step, low, count) in &self.used_far {
+            let step = step - 2 * (postfix + 1);
+            let symbol = first + (step << postfix) + (low & ((1 << postfix) - 1));
+            counts[symbol as usize] += count;
         }
-        let extra = (counts.iter().enumerate())
-            .map(|(symbol, &count)| u64::from(count) * u64::from(distance_code.extra_bits(symbol)));
-        extra.sum::<u64>() * BIT + Stats::of(counts.iter().copied()).cost()
+        let bits = distance_code.total_extra_bits(counts);
+        bits * BIT + Stats::of(counts.iter().copied()).cost()
     }
 }
 

@@ -53,6 +53,11 @@ pub(super) const MAX_META_BLOCK: usize = 1 << 24;
 /// below 4.
 const DISTANCE_SAMPLE: usize = 1 << 13;
 
+/// The least symbols in the pieces that are put into blocks.
+const PIECE: usize = 512;
+/// About the most pieces of a category.
+const MAX_PIECES: usize = 512;
+
 /// How a meta-block is to be written.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Options {
@@ -77,19 +82,16 @@ pub(super) struct Writer {
     literal: Category,
     command: Category,
     distance: Category,
-    histograms: Histograms,
+    /// The counts of the literals, commands and distances.
+    counts: [Histograms; 3],
     header: Bits,
     /// The context modes of the types of literal blocks. Empty if the
     /// literals have no contexts.
     modes: Vec<u8>,
     tools: Tools,
     planner: Planner,
-    /// The literals one after the other.
-    literals: Vec<u16>,
-    distances: Vec<u16>,
     chooser: DistanceChooser,
     contexts: ContextChooser,
-    literal_groups: Vec<u8>,
     /// A category in another form, to compare with.
     other: Category,
 }
@@ -160,13 +162,9 @@ impl Writer {
             self.code_blocks(literals, distance_code, effort, contexts);
         }
 
-        let mut extra_bits = 0;
-        for &symbol in &self.symbols.commands {
-            let lengths = &LENGTHS[usize::from(symbol)];
-            extra_bits += u64::from(lengths.insert_bits) + u64::from(lengths.copy_bits);
-        }
-        for &code in &self.symbols.distances {
-            extra_bits += u64::from(distance_code.extra_bits(distance_code.symbol(code)));
+        let mut extra_bits = distance_code.total_extra_bits(self.counts[2].row(0));
+        for (lengths, &count) in LENGTHS.iter().zip(self.counts[1].row(0)) {
+            extra_bits += u64::from(count) * u64::from(lengths.insert_bits + lengths.copy_bits);
         }
         self.write_header(range.len(), distance_code, last);
         let body_bits = extra_bits
@@ -236,32 +234,30 @@ impl Writer {
         distance_code: DistanceCode,
         effort: Effort,
     ) {
-        let counts = &mut self.histograms;
+        let [counts, command_counts, distance_counts] = &mut self.counts;
         counts.reset(256, 1);
-        let mut at = start;
-        for command in commands {
-            let end = at + command.insert as usize;
-            for &byte in &data[at..end] {
-                counts.row_mut(0)[usize::from(byte)] += 1;
-            }
-            at = end + command.output as usize;
-        }
+        count_literals(data, start, commands, counts.row_mut(0));
         self.literal.split.set_single(self.symbols.literals);
         self.literal.map.clear();
         self.literal.map.resize(LITERAL_CONTEXTS, 0);
         self.literal.code(counts, effort, &mut self.tools);
 
+        let counts = command_counts;
         counts.reset(COMMAND_SYMBOLS, 1);
+        let row = counts.row_mut(0);
         for &symbol in &self.symbols.commands {
-            counts.row_mut(0)[usize::from(symbol)] += 1;
+            row[usize::from(symbol)] += 1;
         }
         self.command.split.set_single(self.symbols.commands.len());
         self.command.map.clear();
         self.command.code(counts, effort, &mut self.tools);
 
+        let counts = distance_counts;
         counts.reset(distance_code.symbols(), 1);
-        for &code in &self.symbols.distances {
-            counts.row_mut(0)[distance_code.symbol(code)] += 1;
+        let row = counts.row_mut(0);
+        self.symbols.set_distance_symbols(distance_code);
+        for &symbol in &self.symbols.distance_symbols {
+            row[usize::from(symbol)] += 1;
         }
         self.distance.split.set_single(self.symbols.distances.len());
         self.distance.map.clear();
@@ -277,90 +273,88 @@ impl Writer {
         effort: Effort,
         contexts: bool,
     ) {
-        if self.symbols.literals != 0 {
-            self.code_literals(literals, effort, contexts);
-        }
-        let input = plan::Symbols {
-            symbols: &self.symbols.commands,
-            alphabet: COMMAND_SYMBOLS,
-            groups: &[],
-            group_of: &[],
-        };
-        let tuning = Tuning {
-            piece: 512,
+        let tuning = |symbols: usize| Tuning {
+            piece: PIECE.max(symbols / MAX_PIECES),
             switch: 20 * cost::BIT,
+            compared: 4,
         };
-        self.planner
-            .run(input, tuning, effort, &mut self.tools, &mut self.other);
+        let planner = &mut self.planner;
+        if self.symbols.literals != 0 {
+            let mut groups = [0; LITERAL_CONTEXTS];
+            let mut mode = 0;
+            if contexts {
+                let grouping = self.contexts.choose(literals, self.symbols.literals, 32);
+                (mode, groups) = (grouping.mode, grouping.group_of);
+            }
+            let width = planner.start(self.counts[0].row(0));
+            planner.symbols.reserve(self.symbols.literals);
+            let numbers = &planner.numbers;
+            let single = groups == [0; LITERAL_CONTEXTS];
+            if single {
+                literals.runs(|run, _| {
+                    let numbered = run.iter().map(|&byte| numbers[usize::from(byte)]);
+                    planner.symbols.extend(numbered);
+                });
+            } else {
+                let first = groups.map(|group| u16::from(group) * width);
+                let [last_table, second_table] = &context::LITERAL[usize::from(mode)];
+                literals.runs(|run, [mut last, mut second]| {
+                    planner.symbols.extend(run.iter().map(|&byte| {
+                        let id = last_table[usize::from(last)] | second_table[usize::from(second)];
+                        (last, second) = (byte, last);
+                        first[usize::from(id)] + numbers[usize::from(byte)]
+                    }));
+                });
+            }
+            planner.run(
+                &groups,
+                tuning(self.symbols.literals),
+                effort,
+                &mut self.tools,
+                &mut self.other,
+            );
+            if self.other.bits() < self.literal.bits() {
+                core::mem::swap(&mut self.literal, &mut self.other);
+                if !single {
+                    self.modes.resize(self.literal.split.type_count, mode);
+                }
+            }
+        }
+
+        planner.start(self.counts[1].row(0));
+        let commands = self.symbols.commands.iter();
+        let numbers = &planner.numbers;
+        planner
+            .symbols
+            .extend(commands.map(|&symbol| numbers[usize::from(symbol)]));
+        planner.run(
+            &[],
+            tuning(self.symbols.commands.len()),
+            effort,
+            &mut self.tools,
+            &mut self.other,
+        );
         if self.other.bits() < self.command.bits() {
             core::mem::swap(&mut self.command, &mut self.other);
         }
-        self.distances.clear();
-        let distances = self.symbols.distances.iter();
-        self.distances
-            .extend(distances.map(|&code| distance_code.symbol(code) as u16));
-        if !self.distances.is_empty() {
-            let input = plan::Symbols {
-                symbols: &self.distances,
-                alphabet: distance_code.symbols(),
-                groups: &self.symbols.distance_contexts,
-                group_of: &[0, 1, 2, 3],
-            };
-            let tuning = Tuning {
-                piece: 512,
-                switch: 20 * cost::BIT,
-            };
-            self.planner
-                .run(input, tuning, effort, &mut self.tools, &mut self.other);
+
+        if !self.symbols.distances.is_empty() {
+            let width = planner.start(self.counts[2].row(0));
+            let contexts = &self.symbols.distance_contexts;
+            let distances = self.symbols.distance_symbols.iter().zip(contexts);
+            let numbers = &planner.numbers;
+            planner.symbols.extend(distances.map(|(&symbol, &context)| {
+                u16::from(context) * width + numbers[usize::from(symbol)]
+            }));
+            planner.run(
+                &[0, 1, 2, 3],
+                tuning(self.symbols.distances.len()),
+                effort,
+                &mut self.tools,
+                &mut self.other,
+            );
             if self.other.bits() < self.distance.bits() {
                 core::mem::swap(&mut self.distance, &mut self.other);
-            }
-        }
-    }
-
-    fn code_literals(&mut self, literals: Literals<'_>, effort: Effort, contexts: bool) {
-        self.literals.clear();
-        self.literals.reserve(self.symbols.literals);
-        self.literal_groups.clear();
-        let mut group_of = [0; LITERAL_CONTEXTS];
-        let mut mode = 0;
-        if contexts {
-            let grouping = self.contexts.choose(literals, 32);
-            (mode, group_of) = (grouping.mode, grouping.group_of);
-        }
-        if group_of == [0; LITERAL_CONTEXTS] {
-            literals.runs(|run, _| {
-                self.literals
-                    .extend(run.iter().map(|&byte| u16::from(byte)))
-            });
-        } else {
-            let [last_table, second_table] = &context::LITERAL[usize::from(mode)];
-            literals.runs(|run, [mut last, mut second]| {
-                self.literals
-                    .extend(run.iter().map(|&byte| u16::from(byte)));
-                self.literal_groups.extend(run.iter().map(|&byte| {
-                    let id = last_table[usize::from(last)] | second_table[usize::from(second)];
-                    (last, second) = (byte, last);
-                    group_of[usize::from(id)]
-                }));
-            });
-        }
-        let input = plan::Symbols {
-            symbols: &self.literals,
-            alphabet: 256,
-            groups: &self.literal_groups,
-            group_of: &group_of,
-        };
-        let tuning = Tuning {
-            piece: 512,
-            switch: 20 * cost::BIT,
-        };
-        self.planner
-            .run(input, tuning, effort, &mut self.tools, &mut self.other);
-        if self.other.bits() < self.literal.bits() {
-            core::mem::swap(&mut self.literal, &mut self.other);
-            if !self.literal_groups.is_empty() {
-                self.modes.resize(self.literal.split.type_count, mode);
             }
         }
     }
@@ -414,6 +408,21 @@ impl Writer {
         header.write(&mut self.bits, out);
         self.bits.align(out);
         out.extend_from_slice(bytes);
+    }
+}
+
+/// Counts the literals of some commands.
+fn count_literals(data: &[u8], start: usize, commands: &[Command], counts: &mut [u32]) {
+    let Some(counts) = counts.first_chunk_mut::<256>() else {
+        return;
+    };
+    let mut at = start;
+    for command in commands {
+        let end = at + command.insert as usize;
+        for &byte in &data[at..end] {
+            counts[usize::from(byte)] += 1;
+        }
+        at = end + command.output as usize;
     }
 }
 

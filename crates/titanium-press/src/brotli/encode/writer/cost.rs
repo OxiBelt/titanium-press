@@ -88,6 +88,16 @@ impl Stats {
         stats
     }
 
+    /// Adds `more` to a count that was `old`.
+    #[inline(always)]
+    pub(super) fn add(&mut self, old: u32, more: u32) {
+        let new = old + more;
+        self.total += more;
+        self.most = self.most.max(new);
+        self.used += u32::from(old == 0);
+        self.weights += weigh(new) - weigh(old);
+    }
+
     /// The bits of the symbols: their entropy, but with at least one bit
     /// for the most frequent symbol, as in a prefix code.
     #[inline]

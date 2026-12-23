@@ -92,11 +92,9 @@ impl Body<'_> {
         let mut commands = Cursor::new(self.command);
         let mut literals = Cursor::new(self.literal);
         let mut distances = Cursor::new(self.distance);
-        let mut next_distance = self
-            .symbols
-            .distances
-            .iter()
-            .zip(&self.symbols.distance_contexts);
+        let (codes, contexts) = (&self.symbols.distances, &self.symbols.distance_contexts);
+        let coded = codes.iter().zip(contexts);
+        let mut next_distance = coded.zip(&self.symbols.distance_symbols);
         let command_codes = self.command.codes.as_slice();
         let distance_symbols = self.distance_code.symbols();
         let mut at = self.start;
@@ -127,15 +125,14 @@ impl Body<'_> {
             if symbol < 128 || command.copy == 0 {
                 continue;
             }
-            let Some((&code, &context)) = next_distance.next() else {
+            let Some(((&code, &context), &symbol)) = next_distance.next() else {
                 continue;
             };
             distances.prepare(sink);
             distances.left -= 1;
             let context = distances.kind * DISTANCE_CONTEXTS + usize::from(context);
             let tree = usize::from(self.distance.map[context]);
-            let symbol = self.distance_code.symbol(code);
-            let packed = self.distance.codes[tree * distance_symbols + symbol];
+            let packed = self.distance.codes[tree * distance_symbols + usize::from(symbol)];
             let extra_bits = packed >> EXTRA_SHIFT;
             let extra = self.distance_code.extra(code, extra_bits);
             let (value, bits) = unpack(packed);
@@ -158,12 +155,13 @@ impl Body<'_> {
             blocks.prepare(sink);
             let part = (end - at).min(blocks.left as usize);
             blocks.left -= part as u32;
-            let map = &self.literal.map[blocks.kind * LITERAL_CONTEXTS..][..LITERAL_CONTEXTS];
+            let map = &self.literal.map[blocks.kind * LITERAL_CONTEXTS..];
             if self.modes.is_empty() {
-                let codes = &self.literal.codes[usize::from(map[0]) << 8..][..256];
+                let codes = &self.literal.codes[usize::from(map[0]) << 8..];
                 write_plain(sink, &self.data[at..at + part], codes);
-            } else {
-                self.write_with_contexts(sink, at, part, usize::from(self.modes[blocks.kind]), map);
+            } else if let Some(map) = map.first_chunk() {
+                let mode = usize::from(self.modes[blocks.kind]);
+                self.write_with_contexts(sink, at, part, mode, map);
             }
             at += part;
         }
@@ -176,7 +174,7 @@ impl Body<'_> {
         at: usize,
         count: usize,
         mode: usize,
-        map: &[u8],
+        map: &[u8; LITERAL_CONTEXTS],
     ) {
         let [last_table, second_table] = &context::LITERAL[mode & 3];
         let before = |distance| at.checked_sub(distance).map_or(0, |at| self.data[at]);
@@ -184,23 +182,32 @@ impl Body<'_> {
         let codes = self.literal.codes.as_slice();
         let mut code = |byte: u8| {
             let context = last_table[usize::from(last)] | second_table[usize::from(second)];
-            let tree = usize::from(map[usize::from(context)]);
+            let tree = usize::from(map[usize::from(context) % LITERAL_CONTEXTS]);
             (second, last) = (last, byte);
             unpack(codes[tree << 8 | usize::from(byte)])
         };
-        for bytes in self.data[at..at + count].chunks(3) {
-            for &byte in bytes {
+        let (chunks, rest) = self.data[at..at + count].as_chunks::<3>();
+        for &bytes in chunks {
+            for byte in bytes {
                 let (value, bits) = code(byte);
                 sink.add(value, bits);
             }
             sink.flush();
         }
+        for &byte in rest {
+            let (value, bits) = code(byte);
+            sink.add(value, bits);
+        }
+        sink.flush();
     }
 }
 
-/// Writes literals that all have the same prefix code.
+/// Writes literals that all have the prefix code at the start of `codes`.
 #[inline(always)]
 fn write_plain(sink: &mut Sink<'_>, literals: &[u8], codes: &[u32]) {
+    let Some(codes) = codes.first_chunk::<256>() else {
+        return;
+    };
     let (chunks, rest) = literals.as_chunks::<3>();
     for bytes in chunks {
         for &byte in bytes {
