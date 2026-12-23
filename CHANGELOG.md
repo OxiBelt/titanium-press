@@ -20,12 +20,12 @@ published crate of the workspace (docs/Maintenance.md#releases).
 - `titanium-press`: `checksum::Crc32::append` and `Adler32::append` join
   the checksums of parts of a stream that were computed apart.
 - `titanium-press`: DEFLATE levels 1 to 9 start over after every 1 MiB of
-  input (`Deflater::SEGMENT_LEN`), with the last 32 KiB as the dictionary.
+  input (`Deflater::SEGMENT_LEN`), with the last 32 KiB as their window.
   Encoders that each compress some of these segments, given the 32 KiB
-  before them as their dictionary and ended with a flush, now give exactly
-  the bytes of a single encoder. Inputs longer than 1 MiB give other bytes
-  than before: 0.02 to 0.03% more for the whole Silesia corpus at levels 2
-  to 9, and up to 0.34% more for one of its files.
+  before them (`Deflater::for_segment`) and ended with a flush, now give
+  exactly the bytes of a single encoder. Inputs longer than 1 MiB give
+  other bytes than before: between 0.5% fewer and 0.1% more for each of 25
+  files, and 0.01% more for all of them together.
 - Fuzzing: the `deflate_segments` target checks that the joined output of
   an encoder for each segment is the output of a single encoder.
 - `titanium-press`: DEFLATE levels 2 to 9 give the same bytes however the

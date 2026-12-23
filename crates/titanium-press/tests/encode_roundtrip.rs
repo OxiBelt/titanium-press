@@ -136,7 +136,7 @@ mod roundtrip {
         loop {
             let end = input.len().min(start + count * SEGMENT_LEN);
             let window = &input[start.saturating_sub(32_768)..start];
-            let mut deflater = Deflater::with_dictionary(level, window);
+            let mut deflater = Deflater::for_segment(level, window);
             deflater.write(&input[start..end], &mut out);
             if end == input.len() {
                 deflater.finish(&mut out);

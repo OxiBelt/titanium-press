@@ -18,20 +18,23 @@
 //! other. Clearing links too would cost more on every input than it
 //! saves on these.
 //!
-//! The preceding block predicts the useful match length. A small
-//! sample of the actual lookahead can override this prediction within
-//! the block. Probes are tied to parse positions, never write sizes.
+//! The preceding block predicts the useful match length, also at the
+//! start of a segment ([`predict`]). A small sample of the actual
+//! lookahead can override this prediction within the block. Probes are
+//! tied to parse positions, never write sizes.
 
+mod predict;
 mod search;
 
 use alloc::boxed::Box;
 use alloc::vec;
+use core::ops::Range;
 
 use super::block::MatchCosts;
 use super::huffman::build_lengths;
 use super::level::{Config, Strategy};
 use super::ring::{RING_SIZE, Ring, SPAN, View};
-use super::window::{BLOCK_BYTES, BLOCK_SEQS, MAX_MATCH, Parser, WSIZE, Window};
+use super::window::{BLOCK_SEQS, MAX_MATCH, Parser, WSIZE, Window};
 
 const MIN_MATCH: usize = 3;
 /// For four equally likely symbols, nine literals cost about as much
@@ -45,15 +48,6 @@ const HASH3_SIZE: usize = 1 << HASH3_BITS;
 /// A 3-byte match counts only this near: farther back it costs more
 /// bits than its literals.
 const NEAR: usize = 8192;
-
-/// Fewer literals than this say too little about a block.
-const LITERAL_SAMPLE: u32 = 256;
-/// About as many bytes of a block are counted beside its literals, and
-/// a block of fewer bytes says too little.
-const INPUT_SAMPLE: usize = 4096;
-/// The bits, in sixteenths, of a short match in a block that had too
-/// few matches to tell.
-const MATCH_BITS: u32 = 18 * 16;
 
 /// The chain heads are clamped again at least this many positions later.
 const SWEEP_INTERVAL: usize = 24 << 10;
@@ -277,10 +271,14 @@ pub(super) struct Chains<const N: usize> {
     held_dist: u16,
     /// The most links followed per search.
     depth: u32,
+    /// The same for a block that is written.
+    level_depth: u32,
     /// The search stops at a match this long.
     nice: usize,
     /// Whether a match waits for the search at the next position.
     lazy: bool,
+    /// Whether the block is only parsed for the prediction.
+    dry: bool,
     /// The minimum predicted from the preceding block.
     min_len: usize,
     /// The bits, in sixteenths, of a literal of the block that ends, in
@@ -308,8 +306,10 @@ impl<const N: usize> Chains<N> {
             held_len: 0,
             held_dist: 0,
             depth: config.depth.div_ceil(4),
+            level_depth: config.depth.div_ceil(4),
             nice: config.nice,
             lazy: config.strategy == Strategy::Lazy,
+            dry: false,
             min_len: MIN_MATCH,
             literal_bits: 0,
             next_sample: 0,
@@ -325,6 +325,8 @@ impl<const N: usize> Parser for Chains<N> {
     const LOOKAHEAD: usize = MAX_MATCH + LONG_KEY;
     /// A match that starts one position back reaches 32 KiB before it.
     const BACK: usize = WSIZE + 1;
+    const DRY_RUN: usize = predict::DRY_RUN;
+    const FIRST_BLOCK: usize = predict::FIRST_BLOCK;
 
     fn reset(&mut self) {
         // Names every field, so that none can be forgotten.
@@ -334,8 +336,10 @@ impl<const N: usize> Parser for Chains<N> {
             held_len,
             held_dist,
             depth: _,
+            level_depth: _,
             nice: _,
             lazy: _,
+            dry,
             min_len,
             literal_bits,
             next_sample,
@@ -347,7 +351,7 @@ impl<const N: usize> Parser for Chains<N> {
         tables.links.fill(0);
         *ahead = Ahead::default();
         (*held_len, *held_dist) = (0, 0);
-        (*min_len, *literal_bits) = (MIN_MATCH, 0);
+        (*dry, *min_len, *literal_bits) = (false, MIN_MATCH, 0);
         (*next_sample, *long, *swept) = (0, false, 0);
     }
 
@@ -358,27 +362,26 @@ impl<const N: usize> Parser for Chains<N> {
         }
     }
 
-    fn block_parsed(&mut self, literals: &[u32; 256], ring: &Ring, start: usize, len: usize) {
-        // A short block, as between two flushes, says too little.
-        if len < INPUT_SAMPLE {
-            self.literal_bits = 0;
-            return;
-        }
-        // The bytes under the short matches are not always like the
-        // literals between them, and a run of one byte is no measure of
-        // the rest: the larger of the literals' bits and of the bits of
-        // some bytes of the block counts. Where the block kept too few
-        // literals to tell, its bytes decide alone.
-        let mut sample = [0; 256];
-        for p in (start..start + len).step_by((len / INPUT_SAMPLE) | 1) {
-            sample[usize::from(ring.u32_at(p as u16) as u8)] += 1;
-        }
-        self.literal_bits = code_bits(literals).max(code_bits(&sample));
+    fn prime_segment(&mut self, ring: &Ring) {
+        self.tables.refs().enter_before_segment(ring.view());
+    }
+
+    fn set_dry(&mut self, dry: bool) {
+        self.dry = dry;
+        self.depth = if dry {
+            predict::DRY_DEPTH
+        } else {
+            self.level_depth
+        };
+    }
+
+    fn block_parsed(&mut self, literals: &[u32; 256], ring: &Ring, block: Range<usize>) {
+        self.literal_bits = predict::literal_bits(literals, ring, block, self.dry);
     }
 
     fn block_written(&mut self, costs: Option<MatchCosts>) {
         self.next_sample = 0;
-        self.min_len = shortest_match(self.literal_bits, costs);
+        self.min_len = predict::shortest_match(self.literal_bits, costs);
     }
 
     #[inline(always)]
@@ -465,7 +468,7 @@ impl<const N: usize> Chains<N> {
         } else {
             self.min_len
         };
-        let block_end = window.block_start + BLOCK_BYTES;
+        let block_end = window.block_end;
         let mut pos = window.pos;
         let mut run_start = window.run_start;
         let (mut held_len, mut held_dist) = (self.held_len, self.held_dist);
@@ -562,39 +565,6 @@ impl<const N: usize> Chains<N> {
         self.ahead = ahead;
         full
     }
-}
-
-/// The bits, in sixteenths, that one of the bytes counted in `counts`
-/// takes on average in a code of its own, or 0 if they are too few to
-/// tell.
-fn code_bits(counts: &[u32; 256]) -> u32 {
-    let total: u32 = counts.iter().sum();
-    if total < LITERAL_SAMPLE {
-        return 0;
-    }
-    let mut lens = [0; 256];
-    build_lengths(counts, 15, &mut lens);
-    let bits: u64 = (counts.iter().zip(lens))
-        .map(|(&count, len)| u64::from(count) * u64::from(len))
-        .sum();
-    (16 * bits / u64::from(total)) as u32
-}
-
-/// The shortest match worth taking in the block after one whose
-/// literals take `literal_bits` each and whose short matches cost
-/// `costs`: the shortest that costs less than its bytes as literals, up
-/// to 9. Where the literals are of few byte values, as in DNA or digits,
-/// their codes are short, and a short match costs more than the
-/// literals it replaces.
-fn shortest_match(literal_bits: u32, costs: Option<MatchCosts>) -> usize {
-    if literal_bits == 0 {
-        return MIN_MATCH;
-    }
-    let costs = costs.unwrap_or([MATCH_BITS; 6]);
-    (MIN_MATCH..)
-        .zip(costs)
-        .find(|&(len, cost)| cost < len as u32 * literal_bits)
-        .map_or(9, |(len, _)| len)
 }
 
 /// Whether a match of `len` bytes at `dist` is worth more than the match
@@ -883,6 +853,7 @@ mod tests {
         // would put off its choice 200 times, across the block's end.
         use super::super::block::Block;
         use super::super::level::Level;
+        use super::super::window::BLOCK_BYTES;
         let mut next = rng(3);
         let text: Vec<u8> = (0..600).map(|_| next() as u8).collect();
         let mut copies = Vec::new();
@@ -905,6 +876,7 @@ mod tests {
                 pos: 0,
                 block: Block::with_matches(BLOCK_SEQS),
                 block_start: 0,
+                block_end: BLOCK_BYTES,
                 run_start: 0,
             };
             window.ring.write(0, &data);
@@ -916,44 +888,6 @@ mod tests {
                 assert_eq!(window.pos, BLOCK_BYTES + lead + 2, "{level}");
             }
         }
-    }
-
-    #[test]
-    fn a_code_of_few_values_is_short() {
-        let counts = |values: usize, each: u32| {
-            let mut counts = [0; 256];
-            counts[..values].fill(each);
-            counts
-        };
-        // Too few to tell.
-        assert_eq!(code_bits(&[0; 256]), 0);
-        assert_eq!(code_bits(&counts(4, 63)), 0);
-        assert_eq!(code_bits(&counts(4, 64)), 2 * 16);
-        assert_eq!(code_bits(&counts(16, 100)), 4 * 16);
-        assert_eq!(code_bits(&[9; 256]), 8 * 16);
-        // Half of the bytes take one bit, the others three.
-        let mut skewed = counts(5, 100);
-        skewed[0] = 400;
-        assert_eq!(code_bits(&skewed), 2 * 16);
-    }
-
-    #[test]
-    fn a_match_must_cost_less_than_its_bytes() {
-        // Nothing known about the literals: every match is taken.
-        assert_eq!(shortest_match(0, None), 3);
-        assert_eq!(shortest_match(0, Some([1000; 6])), 3);
-        // Matches of 18 bits against literals of 8, 5, 4 and 2 bits.
-        assert_eq!(shortest_match(8 * 16, None), 3);
-        assert_eq!(shortest_match(5 * 16, None), 4);
-        assert_eq!(shortest_match(4 * 16, None), 5);
-        assert_eq!(shortest_match(2 * 16, None), 9);
-        // The cost of each length counts: here 3 bytes cost 14 bits,
-        // and 4 to 8 bytes 20.
-        let costs = Some([14 * 16, 20 * 16, 20 * 16, 20 * 16, 20 * 16, 20 * 16]);
-        assert_eq!(shortest_match(5 * 16, costs), 3);
-        assert_eq!(shortest_match(14 * 16 / 3, costs), 5);
-        assert_eq!(shortest_match(3 * 16, costs), 7);
-        assert_eq!(shortest_match(5 * 8, costs), 9);
     }
 
     #[test]

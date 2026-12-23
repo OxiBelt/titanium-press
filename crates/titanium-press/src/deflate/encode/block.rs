@@ -223,6 +223,15 @@ impl Block {
         }
     }
 
+    /// Clears the block without writing it, and returns the same costs.
+    pub(super) fn discard(&mut self) -> Option<MatchCosts> {
+        let freqs = self.count();
+        let dynamic = Dynamic::new(&freqs);
+        self.seqs.clear();
+        self.literal_freq = [0; 256];
+        freqs.match_costs(&dynamic.litlen_lens[..LITLEN_CODES], &dynamic.dist_lens)
+    }
+
     /// Counts the symbols of the block, with its end of block, and notes
     /// the distance symbol of each match.
     fn count(&mut self) -> Freqs {
