@@ -8,7 +8,8 @@
 //! First every match that may be of use is found ([`matches`], [`index`]).
 //! Then a shortest path over the positions of the segment ([`path`]) gives
 //! the commands that cost least, at prices that are first guessed from the
-//! data and then learned from the commands of the pass before ([`prices`]).
+//! bytes and then learned from the commands of the pass before
+//! ([`prices`]).
 
 mod index;
 mod matches;
@@ -23,66 +24,129 @@ use core::ops::Range;
 use super::super::window_size;
 use super::command::Command;
 use super::level::Level;
+use index::MAX_WORDS;
 use matches::{Finder, Match, Shape};
-use path::{Effort, Matches, Path, Ring, Segment, WORD_SHIFT};
-use prices::{Counts, Prices};
+use path::{Effort, Path, Ring};
+use prices::Prices;
 
 /// What a level does.
+#[derive(Clone, Copy, Debug)]
 struct Settings {
+    /// The tables of the match finder, by increasing key length.
     shapes: &'static [Shape],
-    effort: Effort,
-    passes: usize,
+    /// A longer match is taken as a whole, and none is searched inside it.
+    long: usize,
+    /// The search passes one after the other. The first ones only serve to
+    /// learn the prices.
+    passes: &'static [Effort],
 }
 
-const fn shape(key: usize, ways: usize, bits: u32) -> Shape {
-    Shape { key, ways, bits }
+const fn shape(key: usize, bits: u32) -> Shape {
+    Shape { key, bits }
 }
 
-static SETTINGS: [Settings; 2] = [
-    Settings {
-        shapes: &[
-            shape(2, 1, 16),
-            shape(3, 2, 16),
-            shape(4, 4, 17),
-            shape(6, 4, 18),
-            shape(8, 4, 19),
-            shape(16, 4, 19),
-        ],
-        effort: Effort {
-            starts: 1,
-            far_starts: 1,
-            long: 150,
-        },
-        passes: 1,
-    },
-    Settings {
-        shapes: &[
-            shape(2, 1, 16),
-            shape(3, 4, 16),
-            shape(4, 8, 17),
-            shape(5, 4, 18),
-            shape(6, 4, 19),
-            shape(8, 4, 20),
-            shape(12, 4, 20),
-            shape(16, 4, 20),
-            shape(32, 4, 20),
-        ],
-        effort: Effort {
-            starts: 5,
-            far_starts: 2,
-            long: 325,
-        },
-        passes: 2,
-    },
-];
+const LEVEL_10: Settings = Settings {
+    shapes: &[
+        shape(3, 16),
+        shape(4, 17),
+        shape(6, 19),
+        shape(8, 20),
+        shape(12, 20),
+        shape(16, 20),
+        shape(32, 19),
+        shape(64, 18),
+    ],
+    long: 150,
+    passes: &[Effort { rings: 1, slack: 0 }, Effort { rings: 2, slack: 4 }],
+};
+
+const LEVEL_11: Settings = Settings {
+    shapes: &[
+        shape(2, 16),
+        shape(3, 16),
+        shape(4, 18),
+        shape(5, 20),
+        shape(6, 20),
+        shape(8, 21),
+        shape(12, 20),
+        shape(16, 20),
+        shape(24, 19),
+        shape(32, 19),
+        shape(48, 18),
+        shape(64, 18),
+        shape(128, 18),
+    ],
+    long: 325,
+    passes: &[
+        Effort { rings: 8, slack: 0 },
+        Effort { rings: 8, slack: 2 },
+        Effort { rings: 8, slack: 7 },
+    ],
+};
 
 /// The last four distances at the start of a stream.
 const FIRST_RING: Ring = [4, 11, 15, 16];
 
+/// A segment and what is in front of it.
+#[derive(Clone, Copy)]
+struct Segment<'a> {
+    data: &'a [u8],
+    /// Where the segment starts and ends in the data.
+    start: usize,
+    end: usize,
+    /// How far back a distance reaches at the start.
+    reach: usize,
+    window: usize,
+}
+
+impl Segment<'_> {
+    fn bytes(&self) -> &[u8] {
+        &self.data[self.start..self.end]
+    }
+
+    const fn len(&self) -> usize {
+        self.end - self.start
+    }
+
+    /// How far back a distance reaches at the position `i` of the segment.
+    #[inline(always)]
+    fn max_distance(&self, i: usize) -> usize {
+        (self.reach + i).min(self.window)
+    }
+
+    /// The two bytes in front of the position `i`, the last one first, and
+    /// 0 for those in front of the stream.
+    fn before(&self, i: usize) -> [u8; 2] {
+        [1, 2].map(|back| {
+            if self.reach + i >= back {
+                self.data[self.start + i - back]
+            } else {
+                0
+            }
+        })
+    }
+}
+
+/// The matches of a segment. They are found once for all passes.
+#[derive(Default)]
+struct Matches {
+    list: Vec<Match>,
+    /// Where those of each position start in the list, and the end.
+    starts: Vec<u32>,
+}
+
+impl Matches {
+    /// The matches at the position `i`.
+    #[inline(always)]
+    fn at(&self, i: usize) -> &[Match] {
+        &self.list[self.starts[i] as usize..self.starts[i + 1] as usize]
+    }
+}
+
 /// The parse of a stream or of some segments of it.
 pub(super) struct Optimal {
     finder: Finder,
-    settings: &'static Settings,
+    settings: Settings,
     window: usize,
     matches: Matches,
     path: Path,
@@ -91,9 +155,14 @@ pub(super) struct Optimal {
 
 impl Optimal {
     /// `level` is 10 or 11. `len_hint` is the length of the stream if it is
-    /// known: all objects for one stream need the same.
+    /// known: a short one needs less memory. All objects for the segments of
+    /// one stream need the same.
     pub(super) fn new(level: Level, window_bits: u32, len_hint: Option<usize>) -> Self {
-        let settings = &SETTINGS[usize::from(level.get() >= 11)];
+        let settings = if level.get() <= 10 {
+            LEVEL_10
+        } else {
+            LEVEL_11
+        };
         let window = window_size(window_bits);
         Self {
             finder: Finder::new(settings.shapes, window, len_hint.unwrap_or(window)),
@@ -101,7 +170,7 @@ impl Optimal {
             window,
             matches: Matches::default(),
             path: Path::default(),
-            prices: Prices::new(),
+            prices: Prices::default(),
         }
     }
 
@@ -110,22 +179,22 @@ impl Optimal {
         self.finder.reset();
     }
 
-    /// Enters the positions in front of `end`, as if the segments there had
-    /// been parsed.
+    /// Enters the positions in front of `end` that are not entered, at most
+    /// a window of them. Afterwards the segment that starts there can be
+    /// parsed as if those before it had been parsed.
     pub(super) fn prime(&mut self, data: &[u8], end: usize) {
         self.finder.prime(data, end);
     }
 
-    /// Moves all positions down after the first `by` bytes of the data are
-    /// dropped.
+    /// Moves all positions down after the caller dropped the first `by`
+    /// bytes of its data.
     pub(super) fn rebase(&mut self, by: usize) {
         self.finder.rebase(by);
     }
 
-    /// Appends the commands for the segment `data[range]`, which starts at
-    /// `position` in the stream. `data[..range.start]` ends with the bytes
-    /// of the stream in front of it, at least a window of them if there are
-    /// so many.
+    /// Appends the commands for the segment `data[range]`, of at most 1 MiB,
+    /// which starts at `position` in the stream. The data in front of it ends
+    /// with the last window of bytes before `position`, or with all of them.
     pub(super) fn parse(
         &mut self,
         data: &[u8],
@@ -139,75 +208,65 @@ impl Optimal {
             end: range.end,
             reach: usize::try_from(position)
                 .unwrap_or(usize::MAX)
-                .min(self.window),
+                .min(self.window)
+                .min(range.start),
             window: self.window,
         };
-        let ring = if position == 0 { FIRST_RING } else { [0; 4] };
         self.find(&segment);
-        let bytes = &data[range];
+        let ring = if position == 0 { FIRST_RING } else { [0; 4] };
         let first = commands.len();
-        self.prices.guess(bytes);
-        for pass in 0..self.settings.passes {
+        self.prices.guess(&segment);
+        for (pass, &effort) in self.settings.passes.iter().enumerate() {
             if pass > 0 {
-                self.prices
-                    .learn(bytes, &Counts::new(bytes, &commands[first..]));
+                self.prices.learn(&segment, &commands[first..]);
                 commands.truncate(first);
             }
-            self.path.run(
-                &segment,
-                ring,
-                &self.matches,
-                &self.prices,
-                self.settings.effort,
-                commands,
-            );
+            let matches = (&self.matches, self.settings.long);
+            self.path
+                .run(&segment, ring, matches, &self.prices, effort, commands);
         }
     }
 
     /// Finds the matches of a segment.
     fn find(&mut self, segment: &Segment<'_>) {
-        let &Segment {
-            data, start, end, ..
-        } = segment;
-        let long = self.settings.effort.long;
-        let list = &mut self.matches.list;
-        let ends = &mut self.matches.ends;
+        let data = &segment.data[..segment.end];
+        let long = self.settings.long;
+        let Matches { list, starts } = &mut self.matches;
         list.clear();
-        ends.clear();
-        ends.reserve(end - start);
-        self.finder.begin(data, start, end);
-        let mut skip_to = start;
-        for at in start..end {
-            if at < skip_to {
-                ends.push(list.len() as u32);
+        starts.clear();
+        starts.reserve(segment.len() + 1);
+        self.finder.begin(data, segment.start);
+        let mut skip_to = 0;
+        for i in 0..segment.len() {
+            starts.push(list.len() as u32);
+            if i < skip_to {
                 continue;
             }
-            let first = list.len();
-            let max_distance = segment.max_distance(at - start).min(at);
-            self.finder.search(data, at, end, max_distance, long, list);
-            let longest = list[first..].last().map_or(1, |m| m.len as usize);
+            let at = segment.start + i;
+            let max_distance = segment.max_distance(i);
+            let longest = self.finder.search(data, at, max_distance, long, list);
             if longest > long {
-                skip_to = at + longest;
-                self.finder.skip(data, skip_to, end);
+                skip_to = i + longest;
             } else {
-                add_words(&data[at..end], max_distance, longest, list);
+                add_words(&data[at..], max_distance, longest, list);
             }
-            ends.push(list.len() as u32);
         }
+        starts.push(list.len() as u32);
     }
 }
 
 /// Appends the words of the static dictionary that make more than `longest`
 /// bytes at the start of `data`.
 fn add_words(data: &[u8], max_distance: usize, longest: usize, list: &mut Vec<Match>) {
+    if longest >= MAX_WORDS {
+        return;
+    }
     let mut words = index::NO_WORDS;
     let most = index::find(data, &mut words);
     for (len, word) in words.iter().enumerate().take(most + 1).skip(longest + 1) {
         if word.len != 0 {
-            list.push(Match {
-                distance: max_distance as u32 + 1 + word.id,
-                len: len as u32 | word.len << WORD_SHIFT,
-            });
+            let distance = max_distance as u32 + 1 + word.id;
+            list.push(Match::of_word(distance, len, word.len));
         }
     }
 }

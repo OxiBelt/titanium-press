@@ -13,28 +13,31 @@ use super::super::super::dictionary::{
 const DATA: &[u8; 122_784] = include_bytes!("../../dictionary.bin");
 /// The number of words.
 const WORDS: usize = 13_504;
-const HASH_BITS: u32 = 13;
-const INDEX_MASK: u16 = (1 << 11) - 1;
+const HASH_BITS: u32 = 14;
+const INDEX_MASK: u32 = (1 << 11) - 1;
 
 struct Index {
     /// Where the words of each hash start in `words`.
     starts: [u16; (1 << HASH_BITS) + 1],
-    /// The index of a word, and above it the length minus [`MIN_WORD`].
-    words: [u16; WORDS],
+    /// The index of a word, above it the length minus [`MIN_WORD`], and in
+    /// the upper half more bits of the hash.
+    words: [u32; WORDS],
 }
 
 static INDEX: Index = index();
 
-/// The hash of four bytes, the same for upper and lower case letters.
+/// The hash of four bytes, the same for upper and lower case letters: the
+/// place in the index and the bits to check.
 #[inline(always)]
-const fn hash(bytes: [u8; 4]) -> usize {
+const fn hash(bytes: [u8; 4]) -> (usize, u32) {
     let mut folded = 0;
     let mut i = 0;
     while i < 4 {
         folded |= (bytes[i].to_ascii_lowercase() as u32) << (8 * i);
         i += 1;
     }
-    (folded.wrapping_mul(0x9e37_79b1) >> (32 - HASH_BITS)) as usize
+    let hash = folded.wrapping_mul(0x9e37_79b1);
+    ((hash >> (32 - HASH_BITS)) as usize, hash & 0xffff)
 }
 
 const fn index() -> Index {
@@ -50,10 +53,10 @@ const fn index() -> Index {
         while len <= MAX_WORD {
             let mut i = 0;
             while i < 1 << INDEX_BITS[len] {
-                let hash = hash([DATA[at], DATA[at + 1], DATA[at + 2], DATA[at + 3]]);
+                let (hash, check) = hash([DATA[at], DATA[at + 1], DATA[at + 2], DATA[at + 3]]);
                 if place {
                     index.starts[hash] -= 1;
-                    let entry = ((len - MIN_WORD) << 11 | i) as u16;
+                    let entry = check << 16 | ((len - MIN_WORD) << 11 | i) as u32;
                     index.words[index.starts[hash] as usize] = entry;
                 } else {
                     index.starts[hash] += 1;
@@ -186,6 +189,9 @@ pub(super) struct Word {
     pub(super) len: u32,
 }
 
+/// No word makes more bytes.
+pub(super) const MAX_WORDS: usize = MAX_TRANSFORMED;
+
 /// The word with the lowest ID that makes each number of bytes.
 pub(super) type Words = [Word; MAX_TRANSFORMED + 1];
 
@@ -197,13 +203,12 @@ pub(super) const NO_WORDS: Words = [Word {
 /// Puts the words that make the first bytes of `data`, at least four, into
 /// `words`, which has no words. Returns the most bytes that one makes.
 pub(super) fn find(data: &[u8], words: &mut Words) -> usize {
-    let mut longest = 0;
-    for (p, prefix) in PREFIXES.iter().enumerate() {
-        if p != 0 && !data.starts_with(prefix) {
-            continue;
-        }
-        if let Some(rest) = data.get(prefix.len()..) {
-            longest = longest.max(find_with(rest, p, words));
+    let mut longest = find_with(data, 0, words);
+    if matches!(data[0], b' ' | b's' | b',' | b'e' | b'.' | 0xc2) {
+        for (p, prefix) in PREFIXES.iter().enumerate().skip(1) {
+            if data.starts_with(prefix) {
+                longest = longest.max(find_with(&data[prefix.len()..], p, words));
+            }
         }
     }
     longest
@@ -214,14 +219,17 @@ fn find_with(data: &[u8], prefix: usize, words: &mut Words) -> usize {
     let Some(first) = data.first_chunk::<4>() else {
         return 0;
     };
-    let hash = hash(*first);
+    let (hash, check) = hash(*first);
     let from = usize::from(INDEX.starts[hash]);
     let to = usize::from(INDEX.starts[hash + 1]);
     let before = PREFIXES[prefix].len();
     let mut longest = 0;
     for &entry in &INDEX.words[from..to] {
-        let len = usize::from(entry >> 11) + MIN_WORD;
-        let index = usize::from(entry & INDEX_MASK);
+        if entry >> 16 != check {
+            continue;
+        }
+        let len = (entry >> 11 & 31) as usize + MIN_WORD;
+        let index = (entry & INDEX_MASK) as usize;
         let word = word(len, index);
         let same = word.iter().zip(data).take_while(|(w, d)| w == d).count();
         let mut add = |output: usize, transform: usize| {

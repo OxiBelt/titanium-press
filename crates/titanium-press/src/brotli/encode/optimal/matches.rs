@@ -8,48 +8,103 @@
 //! filled. The longer keys find the nearest long matches without a deep
 //! search.
 
+use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::ops::Range;
 
-/// A copy that is possible at some position.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// A copy that is possible at some position, of any length up to its own,
+/// or a word of the static dictionary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Match {
     pub(super) distance: u32,
-    /// The bytes that it makes, at most.
-    pub(super) len: u32,
+    /// The bytes that it makes, and above them the length of the word before
+    /// its transform.
+    len: u32,
 }
 
-/// The length of a key in bytes, the entries of a row and the binary
-/// logarithm of the most rows.
+impl Match {
+    const OUTPUT_BITS: u32 = 24;
+
+    /// A word of `word` bytes that makes `output` bytes.
+    pub(super) const fn of_word(distance: u32, output: usize, word: u32) -> Self {
+        Self {
+            distance,
+            len: word << Self::OUTPUT_BITS | output as u32,
+        }
+    }
+
+    /// The bytes that it makes, at most.
+    #[inline(always)]
+    pub(super) const fn output(&self) -> usize {
+        (self.len & ((1 << Self::OUTPUT_BITS) - 1)) as usize
+    }
+
+    /// The length of the word, or 0 for a copy.
+    #[inline(always)]
+    pub(super) const fn word(&self) -> u32 {
+        self.len >> Self::OUTPUT_BITS
+    }
+}
+
+/// A table: the length of its keys and the binary logarithm of the most
+/// rows. Keys have 2 to 6, 8 to 256 bytes.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Shape {
     pub(super) key: usize,
-    pub(super) ways: usize,
     pub(super) bits: u32,
 }
 
-/// The most entries of a row.
-const MAX_WAYS: usize = 16;
-/// The most tables.
-const MAX_TABLES: usize = 10;
+/// The entries of a row.
+const WAYS: usize = 4;
+type Row = [u32; WAYS];
 
-/// Rows of positions, as offsets from an origin, for one key length.
+/// An entry has a position, as an offset from an origin, and above it some
+/// more bits of the hash. 0 stands for no position.
+const POSITION_BITS: u32 = 25;
+const POSITION: u32 = (1 << POSITION_BITS) - 1;
+const TAG_BITS: u32 = 32 - POSITION_BITS;
+
+/// The positions that enter the tables at once: so the accesses to a table
+/// overlap.
+const BATCH: usize = 256;
+/// The longest key.
+const MAX_KEY: usize = 256;
+
 struct Table {
-    shape: Shape,
-    shift: u32,
-    rows: Vec<u32>,
+    key: usize,
+    bits: u32,
+    rows: Vec<Row>,
     /// The first position that is not entered.
     next: usize,
 }
 
+/// The most tables.
+const MAX_TABLES: usize = 64 / WAYS;
+
+/// What the tables have for each position of a batch.
+struct Batch {
+    /// The entries of all rows that agree with the tag and lie in the
+    /// window, as bits: the longest key on top, and its newest entry first.
+    found: [u64; BATCH],
+    /// How far back the entries of the row of each table are.
+    distances: [[Row; BATCH]; MAX_TABLES],
+}
+
+/// The hashes of the keys of 8, 16, 32, 64 and 128 bytes from a position on.
+type Hashes = [[u64; BATCH + MAX_KEY]; 5];
+
 pub(super) struct Finder {
     tables: Vec<Table>,
     window: usize,
-    /// An entry is a position minus this. Entries never repeat, except
-    /// after a sweep, and 0 stands for no position.
+    /// An entry is a position minus this.
     origin: i64,
-    /// The end of the positions entered or searched so far.
+    /// The end of the positions entered so far.
     end: usize,
+    hashes: Box<Hashes>,
+    batch: Box<Batch>,
+    /// The first position of the batch.
+    batch_start: usize,
 }
 
 /// The 8 bytes of `data` at `at`, little-endian. Bytes behind the end count
@@ -94,66 +149,111 @@ pub(super) fn common_prefix(data: &[u8], a: usize, b: usize, limit: usize) -> us
 
 const MUL: u64 = 0x9e37_79b9_7f4a_7c15;
 
-/// The hash of the `key` bytes at `at`.
+/// The hash of two keys next to each other, or that overlap.
 #[inline(always)]
-fn hash(data: &[u8], at: usize, key: usize) -> u64 {
-    if key <= 8 {
-        return (load(data, at) << (64 - 8 * key)).wrapping_mul(MUL);
+fn join(a: u64, b: u64) -> u64 {
+    (a.rotate_left(29) ^ b).wrapping_mul(MUL)
+}
+
+/// Sets the hashes for at most a batch of positions and for keys of up to
+/// `longest` bytes. The last ones are not set or not of use.
+fn hash(data: &[u8], positions: Range<usize>, longest: usize, hashes: &mut Hashes) {
+    let count = positions.len() + longest;
+    for (i, hash) in hashes[0][..count].iter_mut().enumerate() {
+        *hash = load(data, positions.start + i).wrapping_mul(MUL);
     }
-    let mut hash = load(data, at);
-    let mut done = 8;
-    while done < key {
-        let next = load(data, at + (done.min(key - 8)));
-        hash = (hash.wrapping_mul(MUL) ^ (hash >> 29)).wrapping_add(next);
-        done += 8;
+    let mut key = 8;
+    for level in 1..hashes.len() {
+        if 2 * key > longest {
+            break;
+        }
+        let [half, whole] = &mut hashes[level - 1..=level] else {
+            return;
+        };
+        let pairs = half[..count].iter().zip(&half[key..]);
+        for (hash, (a, b)) in whole.iter_mut().zip(pairs) {
+            *hash = join(*a, *b);
+        }
+        key *= 2;
     }
-    (hash ^ (hash >> 32)).wrapping_mul(MUL)
 }
 
 impl Table {
     fn new(shape: Shape, positions: usize) -> Self {
         // As many entries as positions, within the bounds of the shape.
-        let need = positions.div_ceil(shape.ways).next_power_of_two();
+        let need = positions.div_ceil(WAYS).next_power_of_two();
         let bits = need.ilog2().clamp(6, shape.bits);
         Self {
-            shape,
-            shift: 64 - bits,
-            rows: vec![0; shape.ways << bits],
+            key: shape.key,
+            bits,
+            rows: vec![[0; WAYS]; 1 << bits],
             next: 0,
         }
     }
 
+    /// Enters positions, whose hashes are given, but for those that are
+    /// entered and those whose keys do not end in the data. The first of the
+    /// positions has the entry `first`. `visit` gets the number of each, its
+    /// entry and what its row was before.
     #[inline(always)]
-    fn row(&mut self, data: &[u8], at: usize) -> &mut [u32] {
-        let row = (hash(data, at, self.shape.key) >> self.shift) as usize;
-        let start = row * self.shape.ways;
-        &mut self.rows[start..start + self.shape.ways]
-    }
-
-    /// Enters the positions up to `to` whose keys end by `end`.
-    fn enter(&mut self, data: &[u8], to: usize, end: usize, origin: i64) {
-        let to = to.min((end + 1).saturating_sub(self.shape.key));
-        for at in self.next..to {
-            let row = self.row(data, at);
-            push(row, (at as i64 - origin) as u32);
+    fn enter(
+        &mut self,
+        data: &[u8],
+        hashes: &Hashes,
+        positions: Range<usize>,
+        first: u32,
+        visit: impl FnMut(usize, u32, Row),
+    ) {
+        let key = self.key;
+        let from = positions.start;
+        let to = positions.end.min((data.len() + 1).saturating_sub(key));
+        let start = self.next.max(from);
+        if start >= to {
+            return;
         }
-        self.next = self.next.max(to);
+        self.next = to;
+        let range = start - from..to - from;
+        // A long key is two shorter ones that may overlap.
+        let half = (key.next_power_of_two() / 2).max(8);
+        let hashes = &hashes[(half / 8).ilog2() as usize];
+        if key < 8 {
+            let shift = 64 - 8 * key;
+            let hash = |i: usize| (load(data, from + i) << shift).wrapping_mul(MUL);
+            self.enter_all(hash, range, first, visit);
+        } else if key == half {
+            self.enter_all(|i| hashes[i], range, first, visit);
+        } else {
+            let hash = |i: usize| join(hashes[i], hashes[i + key - half]);
+            self.enter_all(hash, range, first, visit);
+        }
     }
-}
 
-/// Makes `entry` the first of a row and drops the last.
-#[inline(always)]
-fn push(row: &mut [u32], entry: u32) {
-    let len = row.len();
-    row.copy_within(..len - 1, 1);
-    row[0] = entry;
+    #[inline(always)]
+    fn enter_all(
+        &mut self,
+        hash: impl Fn(usize) -> u64,
+        range: Range<usize>,
+        first: u32,
+        mut visit: impl FnMut(usize, u32, Row),
+    ) {
+        let shift = 64 - self.bits - TAG_BITS;
+        let mask = self.rows.len() - 1;
+        let rows = &mut self.rows[..=mask];
+        for i in range {
+            let hash = hash(i) >> shift;
+            let row = &mut rows[(hash >> TAG_BITS) as usize & mask];
+            let entry = (first + i as u32) | (hash as u32) << POSITION_BITS;
+            let before = *row;
+            *row = [entry, before[0], before[1], before[2]];
+            visit(i, entry, before);
+        }
+    }
 }
 
 impl Finder {
     /// Tables of these shapes, by increasing key length, for a window of
     /// `window` bytes, with as few rows as `positions` bytes of input need.
     pub(super) fn new(shapes: &[Shape], window: usize, positions: usize) -> Self {
-        debug_assert!(shapes.len() <= MAX_TABLES);
         Self {
             tables: shapes
                 .iter()
@@ -162,12 +262,18 @@ impl Finder {
             window,
             origin: -1,
             end: 0,
+            hashes: Box::new([[0; BATCH + MAX_KEY]; 5]),
+            batch: Box::new(Batch {
+                found: [0; BATCH],
+                distances: [[[0; WAYS]; BATCH]; MAX_TABLES],
+            }),
+            batch_start: 0,
         }
     }
 
     /// Forgets all positions: the next one to enter is 0.
     pub(super) fn reset(&mut self) {
-        // Old entries stay, but a window or more before all new ones.
+        // Old entries stay, but more than a window before all new ones.
         self.origin -= (self.end + self.window) as i64;
         self.end = 0;
         for table in &mut self.tables {
@@ -187,121 +293,177 @@ impl Finder {
     /// Makes sure that the positions up to `end` have entries.
     fn reserve(&mut self, end: usize) {
         self.end = self.end.max(end);
-        if self.end as i64 - self.origin <= i64::from(u32::MAX) {
+        if self.end as i64 - self.origin <= i64::from(POSITION) {
             return;
         }
         // The new origin is a window before the first position that any
-        // table can still enter.
-        let first = self.tables.iter().map(|t| t.next).min().unwrap_or(0);
-        let origin = first as i64 - self.window as i64 - 1;
-        let by = u32::try_from(origin - self.origin).unwrap_or(u32::MAX);
+        // table can still enter. No entry of a position before that comes
+        // back: it would be more than a window before all others.
+        let first = self.tables.iter().map(|table| table.next).min();
+        let origin = first.unwrap_or(0) as i64 - self.window as i64 - 1;
+        let by = u32::try_from(origin - self.origin).unwrap_or(POSITION);
         for table in &mut self.tables {
-            for entry in &mut table.rows {
-                *entry = entry.saturating_sub(by);
+            for entry in table.rows.as_flattened_mut() {
+                *entry = (*entry & !POSITION) | (*entry & POSITION).saturating_sub(by);
             }
         }
         self.origin = origin;
     }
 
     /// Enters the last window of positions in front of `end`, but for those
-    /// it has.
+    /// that are entered.
     pub(super) fn prime(&mut self, data: &[u8], end: usize) {
         for table in &mut self.tables {
             table.next = table.next.max(end.saturating_sub(self.window));
         }
         self.reserve(end);
-        for table in &mut self.tables {
-            table.enter(data, end, end, self.origin);
-        }
+        self.enter(&data[..end], end);
     }
 
-    /// Gets ready to search the positions of a segment from `start` to
-    /// `end`.
-    pub(super) fn begin(&mut self, data: &[u8], start: usize, end: usize) {
+    /// Gets ready to search the positions from `start` to the end of the
+    /// data.
+    pub(super) fn begin(&mut self, data: &[u8], start: usize) {
         self.prime(data, start);
-        self.reserve(end);
-        for table in &mut self.tables {
-            table.enter(data, start, end, self.origin);
+        self.reserve(data.len());
+        // The keys that go on behind `start`.
+        self.enter(data, start);
+        self.batch_start = start.wrapping_sub(BATCH);
+    }
+
+    /// Enters the positions up to `to` whose keys end in the data.
+    fn enter(&mut self, data: &[u8], to: usize) {
+        let first = self.tables.iter().map(|table| table.next).min();
+        let mut from = first.unwrap_or(to);
+        while from < to {
+            let next = to.min(from + BATCH);
+            self.enter_batch::<false>(data, from..next);
+            from = next;
         }
     }
 
-    /// Enters the positions up to `to` without a search. The segment ends
-    /// at `end`.
-    pub(super) fn skip(&mut self, data: &[u8], to: usize, end: usize) {
-        for table in &mut self.tables {
-            table.enter(data, to, end, self.origin);
+    /// Enters at most a batch of positions. With `FIND` it also keeps what
+    /// the tables have for each of them.
+    fn enter_batch<const FIND: bool>(&mut self, data: &[u8], positions: Range<usize>) {
+        let longest = self.tables.last().map_or(0, |table| table.key);
+        hash(data, positions.clone(), longest, &mut self.hashes);
+        let window = self.window as u32;
+        let Batch { found, distances } = &mut *self.batch;
+        if FIND {
+            found.fill(0);
+            self.batch_start = positions.start;
+        }
+        let first = (positions.start as i64 - self.origin) as u32;
+        for (t, (table, distances)) in self.tables.iter_mut().zip(distances).enumerate() {
+            let visit = |i: usize, entry: u32, row: Row| {
+                if FIND {
+                    // An entry with another tag gives a large number.
+                    let row = row.map(|candidate| entry.wrapping_sub(candidate));
+                    let near = row.iter().fold(0, |bits, &distance| {
+                        bits << 1 | u64::from(distance <= window)
+                    });
+                    found[i % BATCH] |= near << (WAYS * t);
+                    distances[i % BATCH] = row;
+                }
+            };
+            table.enter(data, &self.hashes, positions.clone(), first, visit);
         }
     }
 
     /// Appends the nearest matches of each length at `at` to `matches`, by
-    /// increasing length and distance, and enters the position. A match
-    /// longer than `long` is the only one. No distance is over
-    /// `max_distance`, and no match goes past `end`.
+    /// increasing length and distance, and returns the length of the longest
+    /// one, or 1. No distance is over `max_distance`. If the longest match
+    /// is longer than `long`, it is the only one. Each call has the next
+    /// position or a later one.
     #[inline]
     pub(super) fn search(
         &mut self,
         data: &[u8],
         at: usize,
-        end: usize,
         max_distance: usize,
         long: usize,
         matches: &mut Vec<Match>,
+    ) -> usize {
+        while at.wrapping_sub(self.batch_start) >= BATCH {
+            let from = self.batch_start.wrapping_add(BATCH);
+            self.enter_batch::<true>(data, from..data.len().min(from + BATCH));
+        }
+        let first = matches.len();
+        self.collect(data, at, max_distance, long + 1, matches);
+        // A table can miss a match that one with a shorter key has.
+        let found = &mut matches[first..];
+        found.sort_unstable_by_key(|found| found.distance);
+        let mut kept = 0;
+        for i in 0..found.len() {
+            if kept == 0 || found[i].len > found[kept - 1].len {
+                found[kept] = found[i];
+                kept += 1;
+            }
+        }
+        matches.truncate(first + kept);
+        let Some(&longest) = matches.get(first..).and_then(<[Match]>::last) else {
+            return 1;
+        };
+        if longest.output() <= long {
+            return longest.output();
+        }
+        // Up to here no match is followed for longer.
+        let distance = longest.distance;
+        let len = common_prefix(data, at - distance as usize, at, data.len() - at);
+        matches.truncate(first);
+        matches.push(Match::of_word(distance, len, 0));
+        len
+    }
+
+    /// Appends the entries for `at` that are matches, each as long as it is
+    /// but at most `limit` bytes, without those that an earlier one makes
+    /// useless.
+    #[inline(always)]
+    fn collect(
+        &self,
+        data: &[u8],
+        at: usize,
+        max_distance: usize,
+        limit: usize,
+        matches: &mut Vec<Match>,
     ) {
-        let room = end - at;
-        let entry = (at as i64 - self.origin) as u32;
-        let limit = room.min(long + 1);
-        // The matches of each table are nearer than those of the tables
-        // with a longer key.
-        let mut nearest = max_distance as u32 + 1;
-        let mut found = [[Match::default(); MAX_WAYS]; MAX_TABLES];
-        let mut counts = [0; MAX_TABLES];
-        for (t, table) in self.tables.iter_mut().enumerate().rev() {
-            let key = table.shape.key;
-            if key > room {
+        let i = at - self.batch_start;
+        let limit = limit.min(data.len() - at);
+        let here = load(data, at);
+        // Behind the table with the longest key, only what is nearer than
+        // the matches so far can be of use.
+        let mut beyond = max_distance as u32 + 1;
+        let mut nearest = beyond;
+        let mut last_table = MAX_TABLES;
+        let mut best = 0;
+        let mut found = self.batch.found[i];
+        while found != 0 {
+            let bit = found.ilog2() as usize;
+            found ^= 1 << bit;
+            let table = bit / WAYS;
+            if table != last_table {
+                last_table = table;
+                best = self.tables[table].key - 1;
+                beyond = nearest;
+            }
+            let distance = self.batch.distances[table][i][WAYS - 1 - bit % WAYS];
+            if distance >= beyond || best >= limit {
                 continue;
             }
-            table.next = at + 1;
-            let row = table.row(data, at);
-            let mut best = key - 1;
-            let mut first = nearest;
-            for &candidate in row.iter() {
-                let distance = entry - candidate;
-                if distance >= nearest {
-                    break;
-                }
-                let len = common_prefix(data, at - distance as usize, at, limit);
-                if len > best {
-                    if counts[t] == 0 {
-                        first = distance;
-                    }
-                    found[t][counts[t]] = Match {
-                        distance,
-                        len: len as u32,
-                    };
-                    counts[t] += 1;
-                    best = len;
-                }
+            let from = at - distance as usize;
+            if data[from + best] != data[at + best] {
+                continue;
             }
-            nearest = first;
-            push(row, entry);
-        }
-        let mut best = 1;
-        let start = matches.len();
-        for (found, count) in found.iter().zip(counts) {
-            for found in &found[..count] {
-                if found.len > best {
-                    best = found.len;
-                    matches.push(*found);
-                }
+            let differ = load(data, from) ^ here;
+            let len = if differ == 0 {
+                common_prefix(data, from, at, limit)
+            } else {
+                limit.min((differ.trailing_zeros() / 8) as usize)
+            };
+            if len > best {
+                best = len;
+                nearest = nearest.min(distance);
+                matches.push(Match::of_word(distance, len, 0));
             }
-        }
-        if best as usize > long
-            && let Some(last) = matches.pop()
-        {
-            matches.truncate(start);
-            let from = at - last.distance as usize;
-            let len = common_prefix(data, from, at, room) as u32;
-            matches.push(Match { len, ..last });
         }
     }
 }
