@@ -58,6 +58,7 @@ fn metadata_is_skipped() {
     let block = Block::new(4);
     check_behind(
         |bits| {
+            *bits = Bits::stream();
             bits.stored(b"abc").metadata(b"xyz");
         },
         &block,
@@ -256,48 +257,58 @@ fn a_repeat_without_a_length_repeats_8() {
     with_literal_code(describe, &codes);
 }
 
+/// Checks that the description of a literal code is an error as soon as it
+/// is read.
+fn check_literal_code(describe: impl Fn(&mut Bits)) {
+    let mut bits = Bits::stream();
+    bits.length(true, 1).put(0, 13);
+    describe(&mut bits);
+    check(&bits.bytes, &invalid(FormatError::InvalidCodeLengths));
+}
+
 #[test]
-fn code_lengths_must_make_a_complete_code() {
-    let error = invalid(FormatError::InvalidCodeLengths);
-    let check_code = |describe: &dyn Fn(&mut Bits)| {
-        let mut bits = Bits::stream();
-        bits.length(true, 1).put(0, 13);
-        describe(&mut bits);
-        check(&bits.raw(&[0; 250]).bytes, &error);
-    };
-    // The codes for the code lengths: none, too few and too many.
-    check_code(&|bits| length_codes(bits, &[0; 18]));
-    check_code(&|bits| {
-        let mut lengths = [0; 18];
-        (lengths[0], lengths[5]) = (1, 2);
-        length_codes(bits, &lengths);
+fn the_codes_for_code_lengths_are_complete() {
+    // None, too few and too many.
+    check_literal_code(|bits| length_codes(bits, &[0; 18]));
+    let mut lengths = [0; 18];
+    (lengths[0], lengths[5]) = (1, 2);
+    check_literal_code(|bits| length_codes(bits, &lengths));
+    check_literal_code(|bits| length_codes(bits, &[1, 2, 1]));
+}
+
+/// Writes code lengths and repeats of them, with their extra bits.
+fn put_lengths(bits: &mut Bits, symbols: &[(usize, u64, u32)]) {
+    let code = Code::flat_lengths();
+    code.describe_lengths(bits);
+    for &(symbol, extra, n) in symbols {
+        code.put(bits, symbol);
+        bits.put(extra, n);
+    }
+}
+
+#[test]
+fn code_lengths_make_a_complete_code() {
+    // Too many.
+    check_literal_code(|bits| put_lengths(bits, &[(1, 0, 0), (2, 0, 0), (1, 0, 0)]));
+    check_literal_code(|bits| put_lengths(bits, &[(3, 0, 0), (16, 0, 2), (2, 0, 0), (1, 0, 0)]));
+    // Too few: only zeros follow.
+    check_literal_code(|bits| {
+        put_lengths(bits, &[(1, 0, 0)]);
+        bits.raw(&[0; 250]);
     });
-    check_code(&|bits| length_codes(bits, &[1, 2, 1]));
-    check_code(&|bits| length_codes(bits, &[1, 1, 1]));
-    // The code lengths: too few, too many, and none at all.
-    let lengths = Code::flat_lengths();
-    let check_lengths = |symbols: &[(usize, u64, u32)]| {
-        check_code(&|bits| {
-            Code::flat_lengths().describe_lengths(bits);
-            for &(symbol, extra, n) in symbols {
-                lengths.put(bits, symbol);
-                bits.put(extra, n);
-            }
-        });
-    };
-    check_lengths(&[(1, 0, 0)]);
-    check_lengths(&[(1, 0, 0), (2, 0, 0), (1, 0, 0)]);
-    check_lengths(&[(2, 0, 0), (2, 0, 0), (2, 0, 0), (3, 0, 0), (2, 0, 0)]);
-    // Runs that go past the alphabet, of zeros and of lengths.
-    check_lengths(&[(17, 7, 3), (17, 7, 3), (17, 7, 3)]);
-    check_lengths(&[
-        (15, 0, 0),
-        (16, 3, 2),
-        (16, 3, 2),
-        (16, 3, 2),
-        (16, 3, 2),
-        (16, 3, 2),
-    ]);
+    // Runs of zeros and of other lengths that are longer than the alphabet.
+    check_literal_code(|bits| put_lengths(bits, &[(17, 7, 3); 3]));
+    check_literal_code(|bits| {
+        let mut lengths = [(16, 3, 2); 6];
+        lengths[0] = (15, 0, 0);
+        put_lengths(bits, &lengths);
+    });
+    // Five lengths that make a code, but there are four symbols for two
+    // block types.
+    let mut bits = Bits::stream();
+    bits.length(true, 1).number(2);
+    put_lengths(&mut bits, &[(1, 0, 0), (3, 0, 0), (16, 0, 2)]);
+    check(&bits.bytes, &invalid(FormatError::InvalidCodeLengths));
 }
 
 /// A meta-block with two literal codes: one that makes `a` and one that

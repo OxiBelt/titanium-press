@@ -86,7 +86,8 @@ fn invalid(error: FormatError) -> Result<Vec<u8>, DecodeError> {
 
 /// Checks a meta-block, whose commands `body` writes, as the last one of a
 /// stream, and in front of so many other bytes that the fast loop decodes
-/// it. `before` writes what comes in front of it.
+/// it. `before` writes what comes in front of it, from the header of the
+/// stream on.
 fn check_behind(
     before: impl Fn(&mut Bits),
     block: &Block,
@@ -98,7 +99,7 @@ fn check_behind(
             last,
             ..block.clone()
         };
-        let mut bits = Bits::stream();
+        let mut bits = Bits::default();
         before(&mut bits);
         block.header(&mut bits);
         body(&block, &mut bits);
@@ -114,7 +115,8 @@ fn check_block(
     body: impl Fn(&Block, &mut Bits),
     expected: &Result<Vec<u8>, DecodeError>,
 ) {
-    check_behind(|_| {}, block, body, expected);
+    let before = |bits: &mut Bits| *bits = Bits::stream();
+    check_behind(before, block, body, expected);
 }
 
 /// The encoder of RFC 7932 section 11.1.
@@ -184,14 +186,14 @@ fn the_output_limit_is_exact() {
             ok(&data)
         };
         assert_eq!(decompress(&stream, &options), expected, "{max}");
-        let mut decoder = Decoder::with_options(options);
+        // The error comes at once, also where the output just has this size.
         let mut out = [0; 400];
-        let result = decoder.decompress(&stream, &mut out);
-        assert_eq!(
-            result.map(|p| out[..p.produced].to_vec()),
-            expected,
-            "{max}"
-        );
+        for len in [400, max as usize] {
+            let mut decoder = Decoder::with_options(options);
+            let result = decoder.decompress(&stream, &mut out[..len]);
+            let result = result.map(|progress| out[..progress.produced].to_vec());
+            assert_eq!(result, expected, "{max}");
+        }
         // A stream that ends in front of a byte that would be too much.
         let cut = &stream[..stream.len() - 2];
         let result = decompress(cut, &options);

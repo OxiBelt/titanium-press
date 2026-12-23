@@ -76,8 +76,11 @@ fn lengths_have_all_codes_and_extra_bits() {
             lengths.push((insert, copy));
         }
     }
-    lengths.extend([(2114, 1094), (6210, 2117), (22_594, 2118), (22_599, 72_118)]);
+    lengths.extend([(2114, 1094), (6210, 2117), (3, 72_118)]);
+    // These have 48 extra bits, behind codes that end at any bit.
+    lengths.extend((0..9).map(|i| (22_594 + i, 2118 + i)));
     let mut block = Block::new(lengths.iter().map(|(insert, copy)| insert + copy).sum());
+    block.last = false;
     block.literals = vec![Code::new(256, &[(b'z'.into(), 1)])];
     let mut bits = Bits::stream();
     block.header(&mut bits);
@@ -85,6 +88,7 @@ fn lengths_have_all_codes_and_extra_bits() {
         block.lengths(&mut bits, insert, copy, false);
         block.distance(&mut bits, 1);
     }
+    bits.metadata(&[0xff; 100]).end();
     let expected = Ok(vec![b'z'; block.len]);
     assert_eq!(decompress(&bits.bytes, &DecodeOptions::default()), expected);
     assert_eq!(decode_split(&bits.bytes, &[1], &[777]), expected);
@@ -164,6 +168,7 @@ fn a_stream_starts_with_four_last_distances() {
 #[test]
 fn a_meta_block_goes_on_with_the_last_distances() {
     let before = |bits: &mut Bits| {
+        *bits = Bits::stream();
         let first = Block {
             last: false,
             ..Block::new(9)
@@ -301,12 +306,14 @@ fn distances_reach_the_whole_window() {
         } else {
             expected.extend_from_slice(b"time");
         }
-        let block = Block::new(4);
-        let mut bits = Bits::default();
-        bits.pattern("1000010").stored(&start);
-        block.header(&mut bits);
-        block.command(&mut bits, b"", 4, distance);
-        check(&bits.bytes, &Ok(expected));
+        check_behind(
+            |bits| {
+                bits.pattern("1000010").stored(&start);
+            },
+            &Block::new(4),
+            |block, bits| block.command(bits, b"", 4, distance),
+            &Ok(expected),
+        );
     }
     // In front of the start of the stream there is nothing.
     for (distance, expected) in [(3, b"abcabca"), (4, b"abctime")] {
@@ -333,14 +340,18 @@ fn copies_reach_the_window_in_long_streams() {
     for (distance, len) in copies {
         copy(&mut expected, distance, len);
     }
-    let block = Block::new(expected.len() - start.len());
-    let mut bits = Bits::default();
-    bits.pattern("1000010").stored(&start);
-    block.header(&mut bits);
-    for (distance, len) in copies {
-        block.command(&mut bits, b"", len, distance);
-    }
-    check(&bits.bytes, &Ok(expected));
+    check_behind(
+        |bits| {
+            bits.pattern("1000010").stored(&start);
+        },
+        &Block::new(expected.len() - start.len()),
+        |block, bits| {
+            for (distance, len) in copies {
+                block.command(bits, b"", len, distance);
+            }
+        },
+        &Ok(expected),
+    );
 }
 
 #[test]
@@ -416,6 +427,7 @@ fn literal_contexts_follow_the_mode() {
         body(&block, &mut Bits::default(), &mut expected);
         check_behind(
             |bits| {
+                *bits = Bits::stream();
                 bits.stored(&expected[..80]).metadata(b"--");
             },
             &block,
