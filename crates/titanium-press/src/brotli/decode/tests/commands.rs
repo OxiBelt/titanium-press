@@ -318,6 +318,31 @@ fn distances_reach_the_whole_window() {
 }
 
 #[test]
+fn copies_reach_the_window_in_long_streams() {
+    let start = noise(1008);
+    let copies = [
+        (1008, 5000),
+        (1007, 2),
+        (1, 3),
+        (1008, 9999),
+        (500, 501),
+        (1000, 20_000),
+    ];
+    let mut expected = start.clone();
+    for (distance, len) in copies {
+        copy(&mut expected, distance, len);
+    }
+    let block = Block::new(expected.len() - start.len());
+    let mut bits = Bits::default();
+    bits.pattern("1000010").stored(&start);
+    block.header(&mut bits);
+    for (distance, len) in copies {
+        block.command(&mut bits, b"", len, distance);
+    }
+    check(&bits.bytes, &Ok(expected));
+}
+
+#[test]
 fn codes_have_up_to_15_bits() {
     let symbol = |i: usize| 16 * i + 3;
     let lengths: Vec<_> = (0..16).map(|i| (symbol(i), 15.min(i as u8 + 1))).collect();
