@@ -2,7 +2,8 @@
 //!
 //! [`header`] turns the header of a meta-block into a [`block::MetaBlock`],
 //! which holds the tables that the commands are decoded with. [`core`] goes
-//! through the stream and decodes the commands.
+//! through the stream step by step, and [`fast`] decodes the commands where
+//! there is enough input and output.
 
 mod bits;
 mod block;

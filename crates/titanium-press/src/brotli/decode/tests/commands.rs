@@ -5,7 +5,10 @@ use super::*;
 use crate::brotli::codes::{command_symbol, copy_code};
 use crate::brotli::context;
 use crate::brotli::decode::bits::{Held, Reader, Stop};
-use crate::brotli::decode::block::{Blocks, COMMANDS, DISTANCES, LITERALS};
+use crate::brotli::decode::block::{
+    Blocks, COMMANDS, DISTANCES, LITERALS, distance, distance_template,
+};
+use crate::brotli::decode::huffman::total_bits;
 use crate::brotli::dictionary::{INDEX_BITS, MAX_TRANSFORMED, TRANSFORMS, word};
 
 /// Appends a copy, byte by byte.
@@ -238,6 +241,30 @@ fn distances_have_direct_and_postfix_codes() {
                 },
                 &Ok(expected.clone()),
             );
+        }
+    }
+}
+
+#[test]
+fn distances_follow_the_formula_of_the_rfc() {
+    for postfix in 0..4 {
+        for direct in (0..16).map(|n| n << postfix) {
+            for code in 0..direct + (48 << postfix) {
+                let entry = distance_template(16 + code, postfix, direct);
+                if code < direct {
+                    assert_eq!(distance(entry, 0, postfix), code + 1);
+                    continue;
+                }
+                let code = code - direct;
+                let bits = 1 + (code >> (postfix + 1));
+                assert_eq!(total_bits(entry), bits);
+                let (high, low) = (code >> postfix, code & ((1 << postfix) - 1));
+                let offset = ((2 + (high & 1)) << bits) - 4;
+                for extra in [0, 1, (1 << bits) - 1] {
+                    let expected = ((offset + extra) << postfix) + low + direct + 1;
+                    assert_eq!(distance(entry, extra, postfix), expected);
+                }
+            }
         }
     }
 }
