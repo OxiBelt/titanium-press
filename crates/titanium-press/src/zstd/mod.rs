@@ -1,7 +1,8 @@
 //! Zstandard (RFC 8878).
 //!
-//! [`decompress`] decodes any number of frames, one after the other.
-//! [`DecodeOptions`] limits what it accepts. Frames that were compressed
+//! [`decompress`] decodes a whole input and [`Decoder`] a stream in pieces
+//! of any size. Both read any number of frames, one after the other, and
+//! [`DecodeOptions`] limits what they accept. Frames that were compressed
 //! with a [`Dictionary`] need it again.
 
 mod codes;
@@ -10,6 +11,6 @@ mod dictionary;
 mod error;
 mod frame;
 
-pub use decode::{DecodeOptions, decompress, decompress_with_dictionary};
+pub use decode::{DecodeOptions, Decoder, decompress, decompress_with_dictionary};
 pub use dictionary::Dictionary;
 pub use error::FormatError;

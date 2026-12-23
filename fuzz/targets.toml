@@ -38,6 +38,13 @@ sources = [
   "crates/titanium-press/src/checksum/crc32.rs",
 ]
 
+[targets.zstd_decode]
+topic = "zstd"
+sources = [
+  "crates/titanium-press/src/zstd/**",
+  "crates/titanium-press/src/checksum/xxh64.rs",
+]
+
 [targets.deflate_roundtrip]
 topic = "deflate"
 sources = [

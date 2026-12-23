@@ -64,6 +64,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "zstd_decode"
+path = "fuzz_targets/zstd_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "deflate_roundtrip"
 path = "fuzz_targets/deflate_roundtrip.rs"
 test = false

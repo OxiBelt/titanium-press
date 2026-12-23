@@ -20,6 +20,7 @@ pub const TARGETS: &[Target] = &[
     ("inflate", crate::inflate, inflate),
     ("zlib_decode", crate::zlib_decode, zlib_decode),
     ("gzip_decode", crate::gzip_decode, gzip_decode),
+    ("zstd_decode", crate::zstd_decode, zstd_decode),
     (
         "deflate_roundtrip",
         crate::deflate_roundtrip,
@@ -206,6 +207,39 @@ fn gzip_decode() -> Vec<Vec<u8>> {
         seed.extend_from_slice(&stream);
         seeds.push(seed);
     }
+    seeds
+}
+
+/// Frames of the reference library, from the tests of the crate, and small
+/// ones by hand.
+fn zstd_decode() -> Vec<Vec<u8>> {
+    const DATA: [&[u8]; 4] = [
+        include_bytes!("../../crates/titanium-press/tests/data/zstd/fast.zst"),
+        include_bytes!("../../crates/titanium-press/tests/data/zstd/small-window.zst"),
+        include_bytes!("../../crates/titanium-press/tests/data/zstd/flushed.zst"),
+        // A raw and an RLE block, then a skippable frame.
+        b"\x28\xb5\x2f\xfd\x00\x00\x18\x00\x00abc\x03\x10\x00d\x50\x2a\x4d\x18\x01\0\0\0x",
+    ];
+    const DICTIONARY: &[u8] =
+        include_bytes!("../../crates/titanium-press/tests/data/zstd/dictionary");
+    const WITH_DICTIONARY: &[u8] =
+        include_bytes!("../../crates/titanium-press/tests/data/zstd/with-dictionary.zst");
+    let mut seeds: Vec<Vec<u8>> = DATA
+        .iter()
+        .enumerate()
+        .map(|(i, frame)| {
+            // The limits are 1 MiB for the output and 8 MiB for the window.
+            let mut seed = vec![3, 13, 0, 0];
+            splits(&mut seed, i);
+            seed.extend_from_slice(frame);
+            seed
+        })
+        .collect();
+    let mut seed = vec![3, 13, 0, 3];
+    put_field(&mut seed, DICTIONARY);
+    splits(&mut seed, 1);
+    seed.extend_from_slice(WITH_DICTIONARY);
+    seeds.push(seed);
     seeds
 }
 

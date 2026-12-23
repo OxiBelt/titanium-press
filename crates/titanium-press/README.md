@@ -10,8 +10,8 @@ decodes raw DEFLATE (`deflate::inflate` and the streaming
 `gzip::decompress` and their streaming `Decoder`s). It encodes them at
 levels 0 to 9 (`deflate::deflate`, `zlib::compress`, `gzip::compress` and
 the streaming `Deflater` and `Encoder`s). It decodes Zstandard
-(`zstd::decompress`). It has no dependencies unless the `tokio` feature is
-on. See the
+(`zstd::decompress` and the streaming `zstd::Decoder`). It has no
+dependencies unless the `tokio` feature is on. See the
 [project README](https://github.com/OxiBelt/titanium-press#readme).
 
 ## Decoding untrusted input
