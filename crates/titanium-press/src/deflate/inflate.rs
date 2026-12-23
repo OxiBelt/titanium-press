@@ -602,7 +602,7 @@ impl Core {
 }
 
 /// Copies a match whose source may start in the window.
-pub(super) fn copy_any(out: &mut [u8], op: usize, dist: usize, len: usize, window: &Window) {
+pub(crate) fn copy_any(out: &mut [u8], op: usize, dist: usize, len: usize, window: &Window) {
     if dist <= op {
         copy_match(out, op, dist, len);
         return;

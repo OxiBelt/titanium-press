@@ -11,6 +11,7 @@
 //! | raw DEFLATE | [`deflate::Inflater`] | [`deflate::Deflater`] |
 //! | zlib | [`zlib::Decoder`] | [`zlib::Encoder`] |
 //! | gzip | [`gzip::Decoder`] | [`gzip::Encoder`] |
+//! | Brotli | [`brotli::Decoder`] | |
 //!
 //! With the `tokio` feature, so do the decoders and encoders of a
 //! `pool::ContextPool`, for each of these formats.
@@ -42,7 +43,7 @@ use alloc::vec::Vec;
 use crate::deflate::{self, DecodeError, Progress};
 #[cfg(feature = "tokio")]
 use crate::pool;
-use crate::{gzip, zlib};
+use crate::{brotli, gzip, zlib};
 
 mod sealed {
     /// Keeps the traits to the types of this crate.
@@ -143,6 +144,7 @@ macro_rules! decode {
 decode!(deflate::Inflater, []);
 decode!(zlib::Decoder, []);
 decode!(gzip::Decoder, [accepts_input]);
+decode!(brotli::Decoder, []);
 #[cfg(feature = "tokio")]
 decode!(pool::ContextDecoder, [accepts_input]);
 

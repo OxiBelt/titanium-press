@@ -5,10 +5,14 @@
 
 mod codes;
 mod context;
+mod decode;
 mod dictionary;
 mod encode;
+mod error;
 
+pub use decode::{DecodeOptions, Decoder, decompress};
 pub use encode::Level;
+pub use error::FormatError;
 
 /// The distances of the static dictionary start behind this many bytes of
 /// the window: a window of `bits` bits holds `(1 << bits) - 16` bytes.

@@ -2,6 +2,8 @@
 
 use core::fmt;
 
+use crate::brotli;
+
 /// Why a compressed stream could not be decoded.
 ///
 /// Every malformed input is reported as one of these errors; decoding
@@ -92,6 +94,8 @@ pub enum DecodeError {
         /// The decoded size modulo 2^32.
         actual: u32,
     },
+    /// The Brotli stream is malformed.
+    Brotli(brotli::FormatError),
 }
 
 impl fmt::Display for DecodeError {
@@ -142,6 +146,7 @@ impl fmt::Display for DecodeError {
                     "gzip size mismatch: stream has {expected}, data has {actual}"
                 );
             }
+            Self::Brotli(error) => return error.fmt(f),
         };
         f.write_str(message)
     }
