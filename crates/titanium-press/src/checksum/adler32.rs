@@ -111,6 +111,29 @@ impl Adler32 {
         };
     }
 
+    /// Feeds `len` bytes of which only the Adler-32, `next`, is known, so
+    /// that parts of a stream can be checksummed apart.
+    ///
+    /// ```
+    /// use titanium_press::checksum::Adler32;
+    ///
+    /// let mut adler = Adler32::new();
+    /// adler.update(b"Wiki");
+    /// let mut next = Adler32::new();
+    /// next.update(b"pedia");
+    /// adler.append(next, 5);
+    /// assert_eq!(adler.value(), Adler32::checksum(b"Wikipedia"));
+    /// ```
+    pub fn append(&mut self, next: Self, len: u64) {
+        // `next` started from `a = 1`. From the true `a`, each of its bytes
+        // adds `a - 1` more to `b`.
+        let base = u64::from(BASE);
+        let before = u64::from(self.a) + base - 1;
+        let b = u64::from(self.b) + u64::from(next.b) + len % base * (before % base);
+        self.a = ((before + u64::from(next.a)) % base) as u32;
+        self.b = (b % base) as u32;
+    }
+
     /// The Adler-32 of the bytes fed so far.
     #[must_use]
     pub const fn value(&self) -> u32 {
@@ -214,6 +237,47 @@ mod tests {
                 let mut adler = Adler32::from_value(adler.value());
                 adler.update(&data[split..len]);
                 assert_eq!(adler.value(), want, "length {len} split {split}");
+            }
+        }
+    }
+
+    #[test]
+    fn append_matches_update() {
+        let data = noise(70_000, 0x9E37_79B9_7F4A_7C15);
+        for len in [0, 1, 2, 255, 256, 5_000, data.len()] {
+            for split in [0, 1, len / 3, len / 2, len.saturating_sub(1), len] {
+                let split = split.min(len);
+                let (first, second) = data[..len].split_at(split);
+                let mut adler = Adler32::from_value(Adler32::checksum(first));
+                let next = Adler32::from_value(Adler32::checksum(second));
+                adler.append(next, second.len() as u64);
+                assert_eq!(
+                    adler.value(),
+                    Adler32::checksum(&data[..len]),
+                    "length {len} split {split}"
+                );
+            }
+        }
+    }
+
+    /// The sums after `len` zero bytes: `a` stays, `b` gains `len * a`.
+    #[test]
+    fn append_takes_any_length() {
+        for len in [
+            u64::from(BASE) - 1,
+            u64::from(BASE),
+            1 << 32,
+            u64::MAX - 1,
+            u64::MAX,
+        ] {
+            for value in [1, 0x11E6_0398, 0xFFF0_FFF0, 0xFFFF_FFFF] {
+                let start = Adler32::from_value(value);
+                let zeros = (len % u64::from(BASE)) as u32;
+                let mut adler = start;
+                adler.append(Adler32 { a: 1, b: zeros }, len);
+                let a = start.a % BASE;
+                let b = (u64::from(start.b) + u64::from(zeros) * u64::from(a)) % u64::from(BASE);
+                assert_eq!(adler, Adler32 { a, b: b as u32 }, "{value:#x} {len}");
             }
         }
     }

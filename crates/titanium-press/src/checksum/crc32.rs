@@ -13,6 +13,7 @@
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod aarch64;
 mod braid;
+mod combine;
 mod fold;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod x86_64;
@@ -101,6 +102,24 @@ impl Crc32 {
             update_portable(crc, data)
         };
         self.state = !crc;
+    }
+
+    /// Feeds `len` bytes of which only the CRC, `next`, is known, so that
+    /// parts of a stream can be checksummed apart. The time grows with the
+    /// logarithm of `len`.
+    ///
+    /// ```
+    /// use titanium_press::checksum::Crc32;
+    ///
+    /// let mut crc = Crc32::new();
+    /// crc.update(b"1234");
+    /// let mut next = Crc32::new();
+    /// next.update(b"56789");
+    /// crc.append(next, 5);
+    /// assert_eq!(crc.value(), Crc32::checksum(b"123456789"));
+    /// ```
+    pub fn append(&mut self, next: Self, len: u64) {
+        self.state = combine::shift(self.state, len) ^ next.state;
     }
 
     /// The CRC of the bytes fed so far.
