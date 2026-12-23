@@ -109,11 +109,11 @@ job that installs exactly the `rust-version` of `Cargo.toml`, independently of
 `rust-toolchain.toml`. Its unit test matrix covers the MSRV and stable on
 Linux x86-64, Linux aarch64, Linux riscv64, macOS 27 arm64, Windows x86-64 and
 Windows 11 arm64, and beta and nightly on Linux x86-64 (nightly failures do
-not fail the run). A `no_std` job tests `titanium-press` without its default features,
-builds it for targets that have no `std`, and lints each feature alone. The
-workflow also stages the released crates as a release would and packages them
-(`release_contract.py package-check`), and runs `cargo deny` (advisories,
-licences, bans, sources) with a checksum-pinned binary.
+not fail the run). A `no_std` job tests `titanium-press` without its default
+features, builds it for targets that have no `std`, and lints each feature
+alone. The workflow also stages the released crates as a release would and
+packages them (`release_contract.py package-check`), and runs `cargo deny`
+(advisories, licences, bans, sources) with a checksum-pinned binary.
 
 The fuzz harnesses in `fuzz/` (a cargo-fuzz project outside the workspace,
 with its own lockfile) are checked with the pinned toolchain, and the fuzz
