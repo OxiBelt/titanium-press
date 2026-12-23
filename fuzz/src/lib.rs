@@ -18,6 +18,7 @@
 pub mod input;
 pub mod seeds;
 
+mod brotli_decode;
 mod deflate_accel;
 mod deflate_roundtrip;
 mod deflate_segments;
@@ -32,6 +33,7 @@ mod pool_contexts;
 mod stream;
 mod zlib_decode;
 
+pub use brotli_decode::brotli_decode;
 pub use deflate_accel::deflate_accel;
 pub use deflate_roundtrip::deflate_roundtrip;
 pub use deflate_segments::deflate_segments;

@@ -91,6 +91,17 @@ sources = [
   "crates/titanium-press/src/checksum/**",
 ]
 
+# The Brotli decoder. It copies matches and keeps its window with code of
+# the DEFLATE decoder.
+[targets.brotli_decode]
+topic = "brotli"
+sources = [
+  "crates/titanium-press/src/brotli/**",
+  "crates/titanium-press/src/deflate/fast.rs",
+  "crates/titanium-press/src/deflate/inflate.rs",
+  "crates/titanium-press/src/deflate/window.rs",
+]
+
 # The std::io adapters over every format. The codecs under them have the
 # targets above.
 [targets.io_adapters]
