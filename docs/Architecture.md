@@ -101,25 +101,46 @@ sinks that split and fail.
 
 ## Pools
 
-`titanium_press::pool::QueryPool` (feature `tokio`) decides which operations
-go first when there are more than may run at the same time. It hands out
-permits. A query is any work that holds one. Waiting queries are in one
-ordered map by priority, an `i64`, with the largest or the smallest number
-first (`PriorityOrder`), and then by the order in which they came. A permit
-that is given back goes to the first of them in the same step, so queries
-wait only while all permits are in use. The order is strict: nothing is
-interrupted, and nothing gets ahead because it has waited for long.
+`titanium_press::pool` (feature `tokio`) decides which encoding and
+decoding operations go first when there are more than may run at the same
+time. It is apart from the I/O adapters, which stay as they are, and has
+two levels:
 
-`titanium_press::pool::ContextPool` (feature `tokio`) lends streaming
-encoders and decoders with the allocations of earlier ones. It limits only
-the contexts that it keeps unused. An encoder from it writes the bytes of a
-new one: a reset leaves exactly the state of a new encoder, down to the
-unused parts of the ring and the tables. After at most 8 KiB of input it
-clears only the entries that the input can have made, found by its hashes,
-because to clear all 500 KiB would take longer than to compress a short
-input. A decoder keeps its window, but matches cannot reach what is there
-from an earlier stream. Dropping a context half-way gives it back as well,
-except in a panic.
+- `QueryPool` (low level) hands out permits. A query is any work that holds
+  one. Waiting queries are in one ordered map by priority, an `i64`, with
+  the largest or the smallest number first (`PriorityOrder`), and then by
+  the order in which they came. A permit that is given back goes to the
+  first of them in the same step, so queries wait only while all permits
+  are in use. The order is strict: nothing is interrupted, and nothing gets
+  ahead because it has waited for long.
+- `ContextPool` (low level) lends streaming encoders and decoders with the
+  allocations of earlier ones. It limits only the contexts that it keeps
+  unused. An encoder from it writes the bytes of a new one: a reset leaves
+  exactly the state of a new encoder, down to the unused parts of the ring
+  and the tables. After at most 8 KiB of input it clears only the entries
+  that the input can have made, found by its hashes, because to clear all
+  500 KiB would take longer than to compress a short input. A decoder keeps
+  its window, but matches cannot reach what is there from an earlier
+  stream. Dropping a context half-way gives it back as well, except in a
+  panic.
+- `Pool` (high level) encodes and decodes whole inputs. A query goes to its
+  `QueryPool` at once and runs on a thread for blocking work of the tokio
+  runtime that made it, with a context of its `ContextPool`. The results
+  and errors are those of the one-shot functions. Dropping the future takes
+  the query out of the queue, or stops it after at most 256 KiB more of
+  input or output.
+
+A thread that has finished a query of a `Pool` runs the next one itself, if
+that is one of the same runtime, since handing over to another thread takes
+longer than a short query. After 10 ms it hands over all the same: the
+runtime can use the thread for something else, and a runtime that shuts
+down does not wait for the whole queue. Queries that come to their turn in
+a runtime that has shut down end with `PoolError::NotRun`, and the queue
+goes on.
+
+No limit applies to the queue or to the decoded size by default.
+`QueryOptions::max_waiting` and `InflateOptions::max_output` set them for
+requests that are not trusted.
 
 The `pool_contexts` fuzz target compares contexts, used for one stream after
 another, with new encoders and decoders.
