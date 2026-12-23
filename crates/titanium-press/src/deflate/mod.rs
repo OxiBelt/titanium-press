@@ -41,11 +41,12 @@ mod inflate;
 #[cfg(feature = "std")]
 pub(crate) mod parallel;
 #[cfg(feature = "std")]
-#[cfg_attr(not(test), expect(dead_code, reason = "for the parallel decoder"))]
 mod planes;
 mod window;
 
 use alloc::vec::Vec;
+#[cfg(feature = "std")]
+use core::num::NonZeroUsize;
 
 #[cfg(feature = "std")]
 pub use encode::deflate_parallel;
@@ -289,6 +290,65 @@ pub fn inflate(input: &[u8], options: &InflateOptions) -> Result<Vec<u8>, Decode
     Ok(out)
 }
 
+/// Decodes a whole raw DEFLATE stream on up to `threads` threads, one of
+/// which is the calling one.
+///
+/// The result, or the error, is the same as that of [`inflate`]. A thread
+/// can start only where the encoder has flushed: there the stream has an
+/// empty stored block, which ends with the bytes `00 00 FF FF`. The
+/// encoders of this crate flush after every [`Deflater::SEGMENT_LEN`]
+/// bytes of input at levels 1 to 9, and tools that compress on several
+/// threads after every block of theirs. A stream without such places
+/// takes the time of one thread, and so does a short one. One that has few
+/// of them and decodes to more than 32 times its length can take up to
+/// twice as long as on one thread. More threads than processors save no
+/// more time; with them, a stream that is made for it can even take several
+/// times as long.
+///
+/// Besides the output, the threads need two bytes of memory for each byte
+/// of output that is not complete yet: usually about 4 MiB for each thread
+/// and at most 8 MiB, or more with more than 32 threads. Unlike [`inflate`],
+/// they reserve the room for the output at once, from a guess: up to 32
+/// times the length of the input, or 64 MiB, and at most the output limit.
+/// That counts against systems that commit memory on reservation. If the
+/// output is longer than the guess allows, it is copied once more at the
+/// end and is in memory twice then.
+///
+/// ```
+/// use std::thread::available_parallelism;
+/// use titanium_press::deflate::{InflateOptions, Level, deflate, inflate_parallel};
+///
+/// let input = b"hello, hello ".repeat(200_000);
+/// let stream = deflate(&input, Level::DEFAULT);
+/// let threads = available_parallelism()?;
+/// let output = inflate_parallel(&stream, &InflateOptions::default(), threads);
+/// assert!(output == Ok(input));
+/// # Ok::<(), std::io::Error>(())
+/// ```
+///
+/// # Errors
+///
+/// As [`inflate`].
+#[cfg(feature = "std")]
+pub fn inflate_parallel(
+    input: &[u8],
+    options: &InflateOptions,
+    threads: NonZeroUsize,
+) -> Result<Vec<u8>, DecodeError> {
+    let (out, consumed, ()) = parallel::inflate(
+        input,
+        options.max_output,
+        WINDOW_SIZE,
+        None,
+        Expect::Input,
+        threads,
+    )?;
+    if consumed != input.len() {
+        return Err(DecodeError::TrailingData);
+    }
+    Ok(out)
+}
+
 /// What the one-shot decoder expects of the decoded size. It only sizes
 /// allocations: any stream decodes the same whatever it expects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -368,28 +428,65 @@ pub(crate) fn inflate_append(
     dict: Option<&[u8]>,
     expect: Expect,
 ) -> Result<usize, DecodeError> {
-    let base = out.len();
+    let start = Midway::start(ceiling, out.len());
+    inflate_rest(start, input, out, limit, dict, expect)
+}
+
+/// A decoder that has decoded some of a stream, or nothing yet.
+pub(crate) struct Midway {
+    pub(crate) core: Core,
+    /// The input bytes consumed so far.
+    pub(crate) ip: usize,
+    /// Where the output of the stream starts in the vector that ends with
+    /// it.
+    base: usize,
+}
+
+impl Midway {
+    /// A decoder at the start of a stream.
+    pub(crate) fn start(ceiling: usize, base: usize) -> Self {
+        let core = Core::new(ceiling);
+        Self { core, ip: 0, base }
+    }
+}
+
+/// [`inflate_append`] for the rest of a stream. Its matches may still reach
+/// back into `dict`.
+pub(crate) fn inflate_rest(
+    from: Midway,
+    input: &[u8],
+    out: &mut Vec<u8>,
+    limit: Option<u64>,
+    dict: Option<&[u8]>,
+    expect: Expect,
+) -> Result<usize, DecodeError> {
+    let Midway {
+        mut core,
+        mut ip,
+        base,
+    } = from;
     let limit = limit.map_or(usize::MAX, |l| usize::try_from(l).unwrap_or(usize::MAX));
-    let mut core = Core::new(ceiling);
-    let mut window = Window::new(ceiling, HistoryPolicy::Eager, WindowTransfer::Compact);
+    let mut window = Window::new(core.ceiling, HistoryPolicy::Eager, WindowTransfer::Compact);
     if let Some(dict) = dict {
         window.preset(dict);
-    }
-    let expected = expect.size(input.len());
-    // The step that ends at the expected size adds the fast loop's room;
-    // reserving it too keeps that step from doubling the capacity.
-    if expected > 0 {
-        out.reserve(
-            expected
-                .saturating_add(fast::OUT_MARGIN)
-                .min(RESERVE_CAP)
-                .min(limit),
-        );
     }
     // `out[base..base + size]` is the output so far, `op` bytes, then
     // zeroed room. The first call has no room: an empty stream needs
     // none, and a stored block goes straight to the output.
-    let (mut ip, mut op, mut size) = (0, 0, 0);
+    let mut op = out.len() - base;
+    let mut size = op;
+    let expected = expect.size(input.len());
+    // The step that ends at the expected size adds the fast loop's room;
+    // reserving it too keeps that step from doubling the capacity.
+    if expected > size {
+        out.reserve(
+            expected
+                .saturating_add(fast::OUT_MARGIN)
+                .min(RESERVE_CAP)
+                .min(limit)
+                .saturating_sub(size),
+        );
+    }
     loop {
         let error = match core.run(input, &mut ip, &mut out[base..], &mut op, &window) {
             Ok(Status::Done) => {

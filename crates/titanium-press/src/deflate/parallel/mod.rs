@@ -3,6 +3,7 @@
 //! The threads live only as long as the call. The output is always that
 //! of the serial function: the number of threads changes only the time.
 
+mod decode;
 mod encode;
 #[cfg(test)]
 mod tests;
@@ -12,6 +13,7 @@ use std::panic::resume_unwind;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 
+pub(crate) use decode::inflate;
 pub(crate) use encode::{compress, splits};
 
 /// Runs `work` on `threads` threads at the same time, one of which is the
