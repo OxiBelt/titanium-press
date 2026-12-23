@@ -14,7 +14,8 @@ name = "titanium-press-e2e"
 path = "src/main.rs"
 
 [dependencies]
-titanium-press.workspace = true
+titanium-press = { workspace = true, features = ["tokio"] }
+tokio = { version = "1.49", default-features = false, features = ["io-util", "rt-multi-thread"] }
 
 [lints]
 workspace = true

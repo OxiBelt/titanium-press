@@ -62,6 +62,13 @@ tests check that every capability is one a scenario needs, and the peer's
 unit tests (`cargo test -p titanium-press-e2e`) round-trip every
 capability.
 
+The command `pool <high | low> <descending | ascending> <running>` runs a
+batch of such operations through `titanium_press::pool`, at most `running`
+at the same time, with the high-level `Pool` or the low-level `QueryPool`
+and `ContextPool`. Its input has the data and the priority of each
+operation, its output the results in the order in which the operations
+started (`crates/titanium-press-e2e/src/pool.rs`).
+
 Every run builds the `titanium-press-e2e` image (a static musl binary in a
 `scratch` image) and checks its version, so the image pipeline is tested on
 each architecture whatever titanium-press implements.
