@@ -10,7 +10,9 @@
 //!   operations and keeps the others pending (`tests/e2e/README.md`);
 //! - `version`: the peer's version;
 //! - `compress <format>`: compresses standard input to standard output;
-//! - `decompress <format>`: decompresses standard input to standard output.
+//! - `decompress <format>`: decompresses standard input to standard output;
+//! - `pool <high | low> <descending | ascending> <running>`: runs a batch of
+//!   such operations through the pools ([`pool`]).
 //!
 //! The peer compresses and decompresses `gzip` and `zlib`, streaming
 //! through the crate's `std::io` adapters with fixed-size buffers, at the
@@ -18,11 +20,14 @@
 //! and fails on truncated input and on bytes after the stream. Every other
 //! operation is refused.
 
+mod pool;
+
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::process::ExitCode;
 
 use titanium_press::deflate::{DecodeError, Level};
 use titanium_press::io::{DecodeReader, EncodeWriter};
+use titanium_press::pool::{PriorityOrder, QueryOptions};
 use titanium_press::stream::{Decode, Encode};
 use titanium_press::{Format, gzip, zlib};
 
@@ -35,7 +40,8 @@ const CAPABILITIES: &[&str] = &[
 ];
 
 const USAGE: &str = "usage: titanium-press-e2e <capabilities | version | \
-                     compress <format> | decompress <format>>";
+                     compress <format> | decompress <format> | \
+                     pool <high | low> <descending | ascending> <running>>";
 
 /// The size of the input buffer.
 const BUFFER: usize = 64 * 1024;
@@ -70,19 +76,56 @@ fn main() -> ExitCode {
                 &mut io::stdin().lock(),
                 &mut io::stdout().lock(),
             );
-            match result {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => {
-                    eprintln!("titanium-press-e2e {capability}: {error}");
-                    ExitCode::FAILURE
-                }
-            }
+            report(&capability, result)
+        }
+        ["pool", api, order, running] => {
+            let Some((api, options)) = pool_options(api, order, running) else {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            };
+            let result = pool::run(
+                api,
+                options,
+                &mut io::stdin().lock(),
+                &mut io::stdout().lock(),
+            );
+            report("pool", result)
         }
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
         }
     }
+}
+
+fn report(command: &str, result: io::Result<()>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("titanium-press-e2e {command}: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The arguments of `pool`.
+fn pool_options(api: &str, order: &str, running: &str) -> Option<(pool::Api, QueryOptions)> {
+    let api = match api {
+        "high" => pool::Api::High,
+        "low" => pool::Api::Low,
+        _ => return None,
+    };
+    let order = match order {
+        "descending" => PriorityOrder::Descending,
+        "ascending" => PriorityOrder::Ascending,
+        _ => return None,
+    };
+    let options = QueryOptions {
+        max_running: running.parse().ok()?,
+        order,
+        ..QueryOptions::default()
+    };
+    Some((api, options))
 }
 
 /// Compresses or decompresses `input` to `output` in `format`.
