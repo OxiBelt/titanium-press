@@ -2,9 +2,10 @@
 
 use super::super::command::Command;
 use super::category::Category;
+use super::distance::DistanceCode;
 use super::prefix::{COUNT_SHIFT, MAX_CODE_BITS, unpack};
 use super::split::{Split, Switch};
-use super::symbols::{DistanceCode, LENGTHS, Symbols};
+use super::symbols::{LENGTHS, Symbols};
 use crate::brotli::context::{self, DISTANCE_CONTEXTS, LITERAL_CONTEXTS};
 use crate::deflate::encode::writer::Sink;
 

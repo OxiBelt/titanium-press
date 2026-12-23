@@ -35,7 +35,7 @@ impl Split {
     /// Replaces the types by `new_types`, joins blocks in a row that got the
     /// same one, and numbers the types in the order of their appearance.
     /// Returns the new number of each value in `new_types`.
-    pub(super) fn rename(&mut self, new_types: &[u8]) -> [u8; MAX_TYPES] {
+    pub(super) fn rename(&mut self, new_types: &[u16]) -> [u8; MAX_TYPES] {
         let mut numbers = [0; MAX_TYPES];
         let mut seen = [false; MAX_TYPES];
         let mut type_count = 0;

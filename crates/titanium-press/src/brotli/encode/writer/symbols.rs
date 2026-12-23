@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use super::super::command::{Command, SHORT_CODES};
+use super::super::command::Command;
 use crate::brotli::codes::{
     COMMAND_SYMBOLS, COPY, INSERT, command_symbol, copy_code, insert_and_copy, insert_code,
 };
@@ -141,106 +141,9 @@ impl Symbols {
     }
 }
 
-/// How distances become symbols: the parameters NPOSTFIX and NDIRECT.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct DistanceCode {
-    /// The low bits of the distance that the symbol holds, 0 to 3.
-    pub(super) postfix: u32,
-    /// The number of small distances with a symbol of their own: a multiple
-    /// of `1 << postfix`, at most 15 times that.
-    pub(super) direct: u32,
-}
-
-impl DistanceCode {
-    /// The most symbols that any parameters give.
-    pub(super) const MAX_SYMBOLS: usize = 16 + (15 << 3) + (48 << 3);
-
-    /// The number of symbols.
-    pub(super) const fn symbols(self) -> usize {
-        (SHORT_CODES + self.direct + (48 << self.postfix)) as usize
-    }
-
-    /// The first symbol that has extra bits.
-    const fn first_with_extra(self) -> u32 {
-        SHORT_CODES + self.direct
-    }
-
-    /// The symbol of a distance code of a [`Command`].
-    #[inline(always)]
-    pub(super) const fn symbol(self, code: u32) -> usize {
-        let first = self.first_with_extra();
-        if code < first {
-            return code as usize;
-        }
-        // The two highest bits and the postfix make the symbol.
-        let value = code - first + (4 << self.postfix);
-        let high = value.ilog2() - 1;
-        let second = (value >> high) & 1;
-        let step = ((high - self.postfix - 1) << 1) | second;
-        let postfix = value & ((1 << self.postfix) - 1);
-        (first + (step << self.postfix) + postfix) as usize
-    }
-
-    /// The number of extra bits of a symbol, at most 24.
-    pub(super) const fn extra_bits(self, symbol: usize) -> u32 {
-        match (symbol as u32).checked_sub(self.first_with_extra()) {
-            Some(rest) => 1 + (rest >> (self.postfix + 1)),
-            None => 0,
-        }
-    }
-
-    /// The extra bits of a distance code whose symbol has `bits` of them.
-    #[inline(always)]
-    pub(super) const fn extra(self, code: u32, bits: u32) -> u64 {
-        let value = code.wrapping_sub(self.direct).wrapping_sub(SHORT_CODES);
-        let value = value.wrapping_add(4 << self.postfix) >> self.postfix;
-        value as u64 & ((1 << bits) - 1)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The distance of a symbol with its extra bits, after section 4.
-    fn distance(code: DistanceCode, symbol: u32, extra: u32) -> u32 {
-        let DistanceCode { postfix, direct } = code;
-        if symbol < 16 + direct {
-            return symbol - 15;
-        }
-        let bits = 1 + ((symbol - direct - 16) >> (postfix + 1));
-        let high = (symbol - direct - 16) >> postfix;
-        let low = (symbol - direct - 16) & ((1 << postfix) - 1);
-        let offset = ((2 + (high & 1)) << bits) - 4;
-        ((offset + extra) << postfix) + low + direct + 1
-    }
-
-    #[test]
-    fn distances_come_back_with_every_parameter() {
-        for postfix in 0..4 {
-            for direct in 0..16 {
-                let code = DistanceCode {
-                    postfix,
-                    direct: direct << postfix,
-                };
-                assert!(code.symbols() <= DistanceCode::MAX_SYMBOLS);
-                for d in
-                    (1..3000).chain((12..25).flat_map(|b| [(1 << b) - 1, 1 << b, (1 << b) + 1]))
-                {
-                    let symbol = code.symbol(d + SHORT_CODES - 1);
-                    assert!(symbol < code.symbols());
-                    let bits = code.extra_bits(symbol);
-                    let extra = code.extra(d + SHORT_CODES - 1, bits);
-                    assert!(extra >> bits == 0);
-                    assert_eq!(distance(code, symbol as u32, extra as u32), d, "{code:?}");
-                }
-                for short in 0..SHORT_CODES {
-                    assert_eq!(code.symbol(short), short as usize);
-                    assert_eq!(code.extra_bits(short as usize), 0);
-                }
-            }
-        }
-    }
 
     #[test]
     fn a_command_without_copy_takes_a_frequent_symbol() {

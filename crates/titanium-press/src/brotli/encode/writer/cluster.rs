@@ -104,75 +104,117 @@ impl Table {
     }
 }
 
+/// Items are first joined among so many that follow each other.
+const BATCH: usize = 64;
+/// The most items that are all compared with each other.
+const MOST_COMPARED: usize = 256;
+
 /// Finds groups of items.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Clusters {
     /// The cluster of each item: the number of one of its items, which has
     /// the counts of all of them.
-    pub(super) names: Vec<u8>,
-    /// The bits that joining two clusters saves, by the numbers of both.
-    gains: Vec<i64>,
+    pub(super) names: Vec<u16>,
     /// The clusters that are left.
-    pub(super) left: Vec<u8>,
+    pub(super) left: Vec<u16>,
+    /// The bits that joining two clusters saves, by their places.
+    gains: Vec<i64>,
 }
 
 impl Clusters {
     /// Leaves every item in a cluster of its own.
     pub(super) fn set_apart(&mut self, items: usize) {
         self.names.clear();
-        self.names.extend((0..items).map(|item| item as u8));
+        self.names.extend((0..items).map(|item| item as u16));
         self.left.clone_from(&self.names);
     }
 
-    /// Joins the items of `table`, at most 256, as long as that saves bits,
-    /// or longer if there are more than `most` clusters. Each join saves
+    /// Joins the items of `table` as long as that saves bits, or longer if
+    /// there are more than `most` clusters, at most 256. Each join saves
     /// `bonus` bits on top of what the prefix codes save.
+    ///
+    /// Items without any counts have no cluster in `left`.
     pub(super) fn run(&mut self, table: &mut Table, bonus: u64, most: usize) {
-        let items = table.len();
-        self.set_apart(items);
+        self.set_apart(table.len());
+        self.left.retain(|&item| table.cost(item.into()) != 0);
+        while self.left.len() > MOST_COMPARED {
+            // Each batch may keep its share of what can be compared.
+            let share = (BATCH * MOST_COMPARED / self.left.len()).max(1);
+            let mut left = core::mem::take(&mut self.left);
+            let mut kept = 0;
+            for start in (0..left.len()).step_by(BATCH) {
+                let mut batch = left[start..].iter().copied().take(BATCH).collect();
+                self.join(table, &mut batch, bonus, share);
+                left[kept..kept + batch.len()].copy_from_slice(&batch);
+                kept += batch.len();
+            }
+            left.truncate(kept);
+            self.left = left;
+        }
+        let mut left = core::mem::take(&mut self.left);
+        self.join(table, &mut left, bonus, most);
+        self.left = left;
+        self.shorten_names();
+    }
+
+    /// Joins the clusters in `left`, and removes those that became a part of
+    /// others.
+    fn join(&mut self, table: &mut Table, left: &mut Vec<u16>, bonus: u64, most: usize) {
+        let size = left.len();
         self.gains.clear();
-        self.gains.resize(items * items, i64::MIN);
-        for a in 0..items {
-            for b in a + 1..items {
-                self.gains[a * items + b] = gain(table, a, b, bonus);
+        self.gains.resize(size * size, i64::MIN);
+        for a in 0..size {
+            for b in a + 1..size {
+                self.gains[a * size + b] = gain(table, left[a].into(), left[b].into(), bonus);
             }
         }
-        while self.left.len() > 1 {
-            let Some((best, a, b)) = self.best_pair(items) else {
-                break;
-            };
-            if best <= 0 && self.left.len() <= most {
+        // The places of the clusters that are left.
+        let mut places: Vec<usize> = (0..size).collect();
+        while let Some((best, a, b)) = self.best_pair(&places, size) {
+            if best <= 0 && places.len() <= most {
                 break;
             }
-            table.join(a, b);
-            self.left.retain(|&cluster| usize::from(cluster) != b);
-            for name in &mut self.names {
-                if usize::from(*name) == b {
-                    *name = a as u8;
-                }
-            }
-            for &other in &self.left {
-                let (low, high) = (a.min(other.into()), a.max(other.into()));
+            table.join(left[a].into(), left[b].into());
+            self.names[usize::from(left[b])] = left[a];
+            places.retain(|&place| place != b);
+            for &other in &places {
+                let (low, high) = (a.min(other), a.max(other));
                 if low != high {
-                    self.gains[low * items + high] = gain(table, low, high, bonus);
+                    let gain = gain(table, left[low].into(), left[high].into(), bonus);
+                    self.gains[low * size + high] = gain;
                 }
             }
         }
+        let mut place = 0;
+        left.retain(|_| {
+            place += 1;
+            places.contains(&(place - 1))
+        });
     }
 
     /// The two clusters that save most, the lower one first.
-    fn best_pair(&self, items: usize) -> Option<(i64, usize, usize)> {
-        let mut best = None;
-        for (i, &a) in self.left.iter().enumerate() {
-            let gains = &self.gains[usize::from(a) * items..][..items];
-            for &b in &self.left[i + 1..] {
-                let gain = gains[usize::from(b)];
-                if best.is_none_or(|(most, _, _)| gain > most) {
-                    best = Some((gain, usize::from(a), usize::from(b)));
+    fn best_pair(&self, places: &[usize], size: usize) -> Option<(i64, usize, usize)> {
+        let mut best: Option<(i64, usize, usize)> = None;
+        for (i, &a) in places.iter().enumerate() {
+            let gains = &self.gains[a * size..][..size];
+            for &b in &places[i + 1..] {
+                if best.is_none_or(|(most, _, _)| gains[b] > most) {
+                    best = Some((gains[b], a, b));
                 }
             }
         }
         best
+    }
+
+    /// Follows the names of clusters that became a part of others.
+    fn shorten_names(&mut self) {
+        for item in 0..self.names.len() {
+            let mut name = self.names[item];
+            while self.names[usize::from(name)] != name {
+                name = self.names[usize::from(name)];
+            }
+            self.names[item] = name;
+        }
     }
 }
 

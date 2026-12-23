@@ -16,7 +16,9 @@ mod bits;
 mod body;
 mod category;
 mod cluster;
+mod contexts;
 mod cost;
+mod distance;
 mod greedy;
 mod map;
 mod plan;
@@ -32,18 +34,24 @@ use core::ops::Range;
 use self::bits::Bits;
 use self::body::Body;
 use self::category::{Category, Histograms, Tools};
+use self::contexts::{ContextChooser, Literals};
+use self::distance::{DistanceChooser, DistanceCode};
 use self::greedy::Tuning;
 use self::plan::Planner;
 use self::prefix::Effort;
-use self::symbols::{DistanceCode, LENGTHS, Symbols};
+use self::symbols::{LENGTHS, Symbols};
 use super::command::Command;
 use super::level::Level;
 use crate::brotli::codes::COMMAND_SYMBOLS;
-use crate::brotli::context::{DISTANCE_CONTEXTS, LITERAL_CONTEXTS};
+use crate::brotli::context::{self, DISTANCE_CONTEXTS, LITERAL_CONTEXTS};
 use crate::deflate::encode::writer::BitWriter;
 
 /// The most bytes of one meta-block.
 pub(super) const MAX_META_BLOCK: usize = 1 << 24;
+
+/// About how many distances are looked at to choose their code at the levels
+/// below 4.
+const DISTANCE_SAMPLE: usize = 1 << 13;
 
 /// How a meta-block is to be written.
 #[derive(Clone, Copy, Debug)]
@@ -79,6 +87,9 @@ pub(super) struct Writer {
     /// The literals one after the other.
     literals: Vec<u16>,
     distances: Vec<u16>,
+    chooser: DistanceChooser,
+    contexts: ContextChooser,
+    literal_groups: Vec<u8>,
     /// A category in another form, to compare with.
     other: Category,
 }
@@ -127,7 +138,11 @@ impl Writer {
                 .sum::<usize>()
         );
         self.symbols.set(commands);
-        let distance_code = DistanceCode::default();
+        let stride = match options.level.get() {
+            0..4 => self.symbols.distances.len() / DISTANCE_SAMPLE + 1,
+            _ => 1,
+        };
+        let distance_code = self.chooser.choose(&self.symbols.distances, stride);
         let effort = if options.level.get() < 2 {
             Effort::Plain
         } else {
@@ -136,7 +151,13 @@ impl Writer {
         self.modes.clear();
         self.code_plain(data, range.start, commands, distance_code, effort);
         if options.level.get() >= 4 {
-            self.code_blocks(data, range.start, commands, distance_code, effort);
+            let contexts = options.contexts && options.level.get() >= 5;
+            let literals = Literals {
+                data,
+                start: range.start,
+                commands,
+            };
+            self.code_blocks(literals, distance_code, effort, contexts);
         }
 
         let mut extra_bits = 0;
@@ -251,37 +272,13 @@ impl Writer {
     /// Divides the categories into blocks where that makes them smaller.
     fn code_blocks(
         &mut self,
-        data: &[u8],
-        start: usize,
-        commands: &[Command],
+        literals: Literals<'_>,
         distance_code: DistanceCode,
         effort: Effort,
+        contexts: bool,
     ) {
-        self.literals.clear();
-        self.literals.reserve(self.symbols.literals);
-        let mut at = start;
-        for command in commands {
-            let end = at + command.insert as usize;
-            self.literals
-                .extend(data[at..end].iter().map(|&byte| u16::from(byte)));
-            at = end + command.output as usize;
-        }
-        if !self.literals.is_empty() {
-            let input = plan::Symbols {
-                symbols: &self.literals,
-                alphabet: 256,
-                groups: &[],
-                group_of: &[0; LITERAL_CONTEXTS],
-            };
-            let tuning = Tuning {
-                piece: 512,
-                switch: 20 * cost::BIT,
-            };
-            self.planner
-                .run(input, tuning, effort, &mut self.tools, &mut self.other);
-            if self.other.bits() < self.literal.bits() {
-                core::mem::swap(&mut self.literal, &mut self.other);
-            }
+        if self.symbols.literals != 0 {
+            self.code_literals(literals, effort, contexts);
         }
         let input = plan::Symbols {
             symbols: &self.symbols.commands,
@@ -317,6 +314,53 @@ impl Writer {
                 .run(input, tuning, effort, &mut self.tools, &mut self.other);
             if self.other.bits() < self.distance.bits() {
                 core::mem::swap(&mut self.distance, &mut self.other);
+            }
+        }
+    }
+
+    fn code_literals(&mut self, literals: Literals<'_>, effort: Effort, contexts: bool) {
+        self.literals.clear();
+        self.literals.reserve(self.symbols.literals);
+        self.literal_groups.clear();
+        let mut group_of = [0; LITERAL_CONTEXTS];
+        let mut mode = 0;
+        if contexts {
+            let grouping = self.contexts.choose(literals, 32);
+            (mode, group_of) = (grouping.mode, grouping.group_of);
+        }
+        if group_of == [0; LITERAL_CONTEXTS] {
+            literals.runs(|run, _| {
+                self.literals
+                    .extend(run.iter().map(|&byte| u16::from(byte)))
+            });
+        } else {
+            let [last_table, second_table] = &context::LITERAL[usize::from(mode)];
+            literals.runs(|run, [mut last, mut second]| {
+                self.literals
+                    .extend(run.iter().map(|&byte| u16::from(byte)));
+                self.literal_groups.extend(run.iter().map(|&byte| {
+                    let id = last_table[usize::from(last)] | second_table[usize::from(second)];
+                    (last, second) = (byte, last);
+                    group_of[usize::from(id)]
+                }));
+            });
+        }
+        let input = plan::Symbols {
+            symbols: &self.literals,
+            alphabet: 256,
+            groups: &self.literal_groups,
+            group_of: &group_of,
+        };
+        let tuning = Tuning {
+            piece: 512,
+            switch: 20 * cost::BIT,
+        };
+        self.planner
+            .run(input, tuning, effort, &mut self.tools, &mut self.other);
+        if self.other.bits() < self.literal.bits() {
+            core::mem::swap(&mut self.literal, &mut self.other);
+            if !self.literal_groups.is_empty() {
+                self.modes.resize(self.literal.split.type_count, mode);
             }
         }
     }

@@ -114,7 +114,7 @@ impl Planner {
         self.trees.stats.extend_from_slice(&types.stats);
         self.clusters.run(&mut self.trees, 8 * BIT, 256);
         // The prefix codes are numbered in the order of the map.
-        let mut order: Vec<u8> = Vec::new();
+        let mut order: Vec<u16> = Vec::new();
         let mut last = 0;
         for kind in 0..kinds {
             for &group in group_of {
