@@ -136,7 +136,7 @@ impl DistanceChooser {
             // A few direct distances hardly change the highest bits.
             let value = code - SHORT_CODES;
             let high = value.ilog2() - 1;
-            let step = (2 * high | (value >> high) & 1) as usize % FAR_STEPS;
+            let step = (2 * high + ((value >> high) & 1)) as usize % FAR_STEPS;
             self.far[step][value as usize % (1 << LOW_BITS)] += 1;
         }
         self.used_near.clear();

@@ -32,6 +32,12 @@ impl Split {
         self.type_count = 1;
     }
 
+    /// Numbers the types in the order of their appearance, which leaves out
+    /// those that do not occur.
+    pub(super) fn rename_in_order(&mut self) {
+        self.rename(&core::array::from_fn::<u16, MAX_TYPES, _>(|i| i as u16));
+    }
+
     /// Replaces the types by `new_types`, joins blocks in a row that got the
     /// same one, and numbers the types in the order of their appearance.
     /// Returns the new number of each value in `new_types`.

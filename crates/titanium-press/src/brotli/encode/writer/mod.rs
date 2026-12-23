@@ -12,6 +12,7 @@
 //! - `prefix` makes the prefix codes and describes them.
 //! - `body` writes the symbols.
 
+mod assign;
 mod bits;
 mod body;
 mod category;
@@ -55,8 +56,10 @@ const DISTANCE_SAMPLE: usize = 1 << 13;
 
 /// The least symbols in the pieces that are put into blocks.
 const PIECE: usize = 512;
-/// About the most pieces of a category.
+/// About the most pieces of a category at the levels below 10.
 const MAX_PIECES: usize = 512;
+/// The types that a piece is compared with from level 10 on.
+const MOST_COMPARED: usize = 128;
 
 /// How a meta-block is to be written.
 #[derive(Clone, Copy, Debug)]
@@ -159,7 +162,7 @@ impl Writer {
                 start: range.start,
                 commands,
             };
-            self.code_blocks(literals, distance_code, effort, contexts);
+            self.code_blocks(literals, options.level, effort, contexts);
         }
 
         let mut extra_bits = distance_code.total_extra_bits(self.counts[2].row(0));
@@ -269,14 +272,23 @@ impl Writer {
     fn code_blocks(
         &mut self,
         literals: Literals<'_>,
-        distance_code: DistanceCode,
+        level: Level,
         effort: Effort,
         contexts: bool,
     ) {
-        let tuning = |symbols: usize| Tuning {
-            piece: PIECE.max(symbols / MAX_PIECES),
-            switch: 20 * cost::BIT,
-            compared: 4,
+        let tuning = |symbols: usize| match level.get() {
+            0..10 => Tuning {
+                piece: PIECE.max(symbols / MAX_PIECES),
+                switch: 20 * cost::BIT,
+                compared: 4,
+                rounds: 0,
+            },
+            level => Tuning {
+                piece: PIECE / 2,
+                switch: 20 * cost::BIT,
+                compared: MOST_COMPARED,
+                rounds: if level == 10 { 2 } else { 5 },
+            },
         };
         let planner = &mut self.planner;
         if self.symbols.literals != 0 {

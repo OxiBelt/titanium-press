@@ -1,12 +1,14 @@
-//! Divides the symbols of a category into blocks in one pass.
+//! Divides the symbols of a category into blocks.
 //!
 //! The symbols are taken in pieces of the same length. Each piece joins the
 //! type of blocks where it costs least, or makes a new one. Then types that
 //! turned out to be similar are joined, and the ends of the blocks, which so
-//! far are multiples of that length, move to where they save most.
+//! far are multiples of that length, move to where they save most. With more
+//! effort, every symbol is assigned to a type anew instead.
 
 use alloc::vec::Vec;
 
+use super::assign::{Assigner, SymbolCosts};
 use super::cluster::{Clusters, Table};
 use super::cost::{BIT, Stats, log2};
 use super::split::{MAX_TYPES, Split};
@@ -32,6 +34,10 @@ pub(super) struct Tuning {
     pub(super) switch: u64,
     /// The number of types, the latest ones, that a piece may join.
     pub(super) compared: usize,
+    /// How often every symbol is assigned to the best type, before and again
+    /// after similar types are joined. With 0, only the ends of the blocks
+    /// move.
+    pub(super) rounds: u32,
 }
 
 /// Divides symbols into blocks.
@@ -45,6 +51,8 @@ pub(super) struct Greedy {
     clusters: Clusters,
     /// The binary logarithms of the numbers of symbols of each row.
     logs: Vec<i64>,
+    costs: SymbolCosts,
+    assigner: Assigner,
 }
 
 /// The counts of some symbols that follow each other.
@@ -135,13 +143,47 @@ impl Greedy {
     /// the counts of its types in `types`.
     pub(super) fn run(&mut self, input: Input<'_>, tuning: Tuning, split: &mut Split) {
         self.divide(input, tuning, split);
+        self.assign(input, tuning, split);
         if split.type_count == 1 {
             return;
         }
         self.join_types(input, split);
-        if split.type_count > 1 {
+        if tuning.rounds != 0 {
+            self.assign(input, tuning, split);
+        } else if split.type_count > 1 {
             self.move_ends(input, tuning, split);
             self.count_types(input, split);
+        }
+    }
+
+    /// Assigns every symbol to the type where it costs least with the prefix
+    /// codes of the types, and counts the types again, some times.
+    fn assign(&mut self, input: Input<'_>, tuning: Tuning, split: &mut Split) {
+        for _ in 0..tuning.rounds {
+            if split.type_count == 1 {
+                return;
+            }
+            self.set_costs();
+            self.assigner
+                .run(input.symbols, &self.costs, tuning.switch, split);
+            split.rename_in_order();
+            self.count_types(input, split);
+        }
+    }
+
+    /// Finds the costs of the symbols with each type.
+    fn set_costs(&mut self) {
+        let types = self.types.len();
+        self.costs.reset(self.types.size(), types);
+        for kind in 0..types {
+            let counts = self.types.counts_of(kind).chunks_exact(self.types.width);
+            for (row, (counts, stats)) in counts.zip(self.types.stats_of(kind)).enumerate() {
+                let log = log2(stats.total) as i64;
+                for (symbol, &count) in counts.iter().enumerate() {
+                    let cost = (log - log_of(count)) as u64;
+                    self.costs.set(row * self.types.width + symbol, kind, cost);
+                }
+            }
         }
     }
 
