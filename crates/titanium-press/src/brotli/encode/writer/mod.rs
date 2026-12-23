@@ -6,11 +6,20 @@
 //! type has prefix codes of its own, for literals and distances also by
 //! context.
 //!
-//! - `symbols` turns the commands into symbols.
+//! - `symbols` turns the commands into symbols, distances with the parameters
+//!   that `distance` chooses.
+//! - `blocks` finds the blocks and the contexts of a category: at levels 4 to
+//!   9 in one pass (`greedy`, `contexts`), from level 10 on in rounds
+//!   (`refine`, `assign`). `plan` holds what both have in common, `cluster`
+//!   finds the histograms that can share a prefix code, and `cost` estimates
+//!   the bits.
 //! - `category` codes the symbols of a category, with the blocks of `split`
 //!   and the context map of `map`.
 //! - `prefix` makes the prefix codes and describes them.
 //! - `body` writes the symbols.
+//!
+//! Every category is coded with one block as well, and the smaller form is
+//! taken, so blocks and contexts never make a meta-block larger.
 
 mod assign;
 mod bits;
