@@ -33,7 +33,7 @@
 //! against the history that exists; malformed input is an error, never
 //! a panic. [`InflateOptions::max_output`] bounds the decoded size.
 
-mod encode;
+pub(crate) mod encode;
 mod error;
 mod fast;
 mod huffman;

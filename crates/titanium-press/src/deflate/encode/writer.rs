@@ -14,13 +14,13 @@ use alloc::vec::Vec;
 /// add up to 32 bits without overflow.
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(test, derive(PartialEq))]
-pub(super) struct BitWriter {
+pub(crate) struct BitWriter {
     bits: u64,
     count: u32,
 }
 
 impl BitWriter {
-    pub(super) const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self { bits: 0, count: 0 }
     }
 
@@ -28,7 +28,7 @@ impl BitWriter {
     ///
     /// `count` is at most 32 and `value` has no bits above `count`.
     #[inline(always)]
-    pub(super) fn put(&mut self, out: &mut Vec<u8>, value: u64, count: u32) {
+    pub(crate) fn put(&mut self, out: &mut Vec<u8>, value: u64, count: u32) {
         debug_assert!(count <= 32 && value >> count == 0);
         self.bits |= value << self.count;
         self.count += count;
@@ -42,7 +42,7 @@ impl BitWriter {
     /// Reserves space in `out` for `bits` more bits and returns a sink for
     /// them, to be given back to [`BitWriter::end`]. Until then, this
     /// writer and the length of `out` are stale.
-    pub(super) fn begin<'a>(&mut self, out: &'a mut Vec<u8>, bits: u64) -> Sink<'a> {
+    pub(crate) fn begin<'a>(&mut self, out: &'a mut Vec<u8>, bits: u64) -> Sink<'a> {
         let start = out.len();
         let bytes = (u64::from(self.count) + bits).div_ceil(8) as usize;
         out.resize(start + bytes + Sink::MARGIN, 0);
@@ -58,20 +58,20 @@ impl BitWriter {
 
     /// Takes back the pending bits of a sink from [`BitWriter::begin`]
     /// on `out`, and drops the reserved space that it left unused.
-    pub(super) fn end(&mut self, out: &mut Vec<u8>, sink_state: SinkEnd) {
+    pub(crate) fn end(&mut self, out: &mut Vec<u8>, sink_state: SinkEnd) {
         self.bits = sink_state.bits;
         self.count = sink_state.count;
         out.truncate(out.len() - sink_state.unused);
     }
 
     /// The number of bits written into the current partial byte, 0 to 7.
-    pub(super) const fn bit_offset(&self) -> u32 {
+    pub(crate) const fn bit_offset(&self) -> u32 {
         self.count % 8
     }
 
     /// Pads the current partial byte with zero bits and appends every
     /// pending byte, leaving the register empty.
-    pub(super) fn align(&mut self, out: &mut Vec<u8>) {
+    pub(crate) fn align(&mut self, out: &mut Vec<u8>) {
         let bytes = self.count.div_ceil(8);
         out.extend_from_slice(&self.bits.to_le_bytes()[..bytes as usize]);
         self.bits = 0;
@@ -86,7 +86,7 @@ impl BitWriter {
 /// A flush leaves fewer than 8 bits in the register, so up to
 /// [`Sink::ROOM`] bits can be added between two flushes.
 #[derive(Debug)]
-pub(super) struct Sink<'a> {
+pub(crate) struct Sink<'a> {
     /// The reserved space, zeroed.
     out: &'a mut [u8],
     /// The bytes stored so far.
@@ -97,7 +97,7 @@ pub(super) struct Sink<'a> {
 
 /// What [`Sink::finish`] hands back to [`BitWriter::end`].
 #[derive(Clone, Copy, Debug)]
-pub(super) struct SinkEnd {
+pub(crate) struct SinkEnd {
     bits: u64,
     count: u32,
     /// The reserved bytes that were not used.
@@ -106,7 +106,7 @@ pub(super) struct SinkEnd {
 
 impl Sink<'_> {
     /// The bits that fit between two flushes.
-    pub(super) const ROOM: u32 = 56;
+    pub(crate) const ROOM: u32 = 56;
     /// The bytes reserved past the last one written: a flush stores the
     /// whole register.
     const MARGIN: usize = 8;
@@ -115,7 +115,7 @@ impl Sink<'_> {
     /// `value` has no bits above `count`, and at most [`Sink::ROOM`] bits
     /// are added between two flushes.
     #[inline(always)]
-    pub(super) fn add(&mut self, value: u64, count: u32) {
+    pub(crate) fn add(&mut self, value: u64, count: u32) {
         debug_assert!(self.count + count <= 63 && value >> count == 0);
         self.bits |= value << (self.count & 63);
         self.count += count;
@@ -124,7 +124,7 @@ impl Sink<'_> {
     /// Stores the whole bytes of the register. Writing more bits than
     /// were reserved panics.
     #[inline(always)]
-    pub(super) fn flush(&mut self) {
+    pub(crate) fn flush(&mut self) {
         self.out[self.pos..self.pos + 8].copy_from_slice(&self.bits.to_le_bytes());
         self.pos += (self.count >> 3) as usize;
         self.bits >>= self.count & 56;
@@ -132,7 +132,7 @@ impl Sink<'_> {
     }
 
     /// Flushes and ends the sink.
-    pub(super) fn finish(mut self) -> SinkEnd {
+    pub(crate) fn finish(mut self) -> SinkEnd {
         self.flush();
         SinkEnd {
             bits: self.bits,

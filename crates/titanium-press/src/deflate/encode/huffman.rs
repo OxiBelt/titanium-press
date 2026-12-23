@@ -51,11 +51,22 @@ pub(super) fn build_lengths(freqs: &[u32], limit: u8, lens: &mut [u8]) {
         }
         return;
     }
-    let sorted = &mut sorted[..used];
-    sorted.sort_unstable();
     let mut depths = [0u32; MAX_SYMBOLS];
-    let depths = &mut depths[..used];
-    for (depth, &key) in depths.iter_mut().zip(sorted.iter()) {
+    assign_lengths(&mut sorted[..used], &mut depths[..used], limit, lens);
+}
+
+/// Computes length-limited code lengths for at least two used symbols.
+///
+/// An entry of `keys` is a symbol with its frequency, not 0, from bit 16
+/// on; they get sorted. `depths` is scratch space of the same length. The
+/// lengths go to the entries of `lens` that the symbols name. The code is
+/// complete. `limit` is at most 15, and `2^limit` is at least the number
+/// of symbols.
+pub(crate) fn assign_lengths(keys: &mut [u64], depths: &mut [u32], limit: u8, lens: &mut [u8]) {
+    debug_assert!(keys.len() >= 2 && keys.len() == depths.len());
+    debug_assert!(limit <= 15 && keys.len() <= 1 << limit);
+    keys.sort_unstable();
+    for (depth, &key) in depths.iter_mut().zip(keys.iter()) {
         *depth = (key >> 16) as u32;
     }
     minimum_redundancy(depths);
@@ -84,8 +95,8 @@ pub(super) fn build_lengths(freqs: &[u32], limit: u8, lens: &mut [u8]) {
         total -= 1;
     }
 
-    // The least frequent symbols (first in `sorted`) get the longest codes.
-    let mut next = sorted.iter();
+    // The least frequent symbols (first in `keys`) get the longest codes.
+    let mut next = keys.iter();
     for len in (1..=limit_usize).rev() {
         for _ in 0..counts[len] {
             if let Some(&key) = next.next() {
