@@ -15,8 +15,11 @@
 mod bits;
 mod body;
 mod category;
+mod cluster;
 mod cost;
+mod greedy;
 mod map;
+mod plan;
 mod prefix;
 mod split;
 mod symbols;
@@ -29,6 +32,8 @@ use core::ops::Range;
 use self::bits::Bits;
 use self::body::Body;
 use self::category::{Category, Histograms, Tools};
+use self::greedy::Tuning;
+use self::plan::Planner;
 use self::prefix::Effort;
 use self::symbols::{DistanceCode, LENGTHS, Symbols};
 use super::command::Command;
@@ -70,6 +75,12 @@ pub(super) struct Writer {
     /// literals have no contexts.
     modes: Vec<u8>,
     tools: Tools,
+    planner: Planner,
+    /// The literals one after the other.
+    literals: Vec<u16>,
+    distances: Vec<u16>,
+    /// A category in another form, to compare with.
+    other: Category,
 }
 
 impl Writer {
@@ -124,6 +135,9 @@ impl Writer {
         };
         self.modes.clear();
         self.code_plain(data, range.start, commands, distance_code, effort);
+        if options.level.get() >= 4 {
+            self.code_blocks(data, range.start, commands, distance_code, effort);
+        }
 
         let mut extra_bits = 0;
         for &symbol in &self.symbols.commands {
@@ -232,6 +246,79 @@ impl Writer {
         self.distance.map.clear();
         self.distance.map.resize(DISTANCE_CONTEXTS, 0);
         self.distance.code(counts, effort, &mut self.tools);
+    }
+
+    /// Divides the categories into blocks where that makes them smaller.
+    fn code_blocks(
+        &mut self,
+        data: &[u8],
+        start: usize,
+        commands: &[Command],
+        distance_code: DistanceCode,
+        effort: Effort,
+    ) {
+        self.literals.clear();
+        self.literals.reserve(self.symbols.literals);
+        let mut at = start;
+        for command in commands {
+            let end = at + command.insert as usize;
+            self.literals
+                .extend(data[at..end].iter().map(|&byte| u16::from(byte)));
+            at = end + command.output as usize;
+        }
+        if !self.literals.is_empty() {
+            let input = plan::Symbols {
+                symbols: &self.literals,
+                alphabet: 256,
+                groups: &[],
+                group_of: &[0; LITERAL_CONTEXTS],
+            };
+            let tuning = Tuning {
+                piece: 512,
+                switch: 20 * cost::BIT,
+            };
+            self.planner
+                .run(input, tuning, effort, &mut self.tools, &mut self.other);
+            if self.other.bits() < self.literal.bits() {
+                core::mem::swap(&mut self.literal, &mut self.other);
+            }
+        }
+        let input = plan::Symbols {
+            symbols: &self.symbols.commands,
+            alphabet: COMMAND_SYMBOLS,
+            groups: &[],
+            group_of: &[],
+        };
+        let tuning = Tuning {
+            piece: 512,
+            switch: 20 * cost::BIT,
+        };
+        self.planner
+            .run(input, tuning, effort, &mut self.tools, &mut self.other);
+        if self.other.bits() < self.command.bits() {
+            core::mem::swap(&mut self.command, &mut self.other);
+        }
+        self.distances.clear();
+        let distances = self.symbols.distances.iter();
+        self.distances
+            .extend(distances.map(|&code| distance_code.symbol(code) as u16));
+        if !self.distances.is_empty() {
+            let input = plan::Symbols {
+                symbols: &self.distances,
+                alphabet: distance_code.symbols(),
+                groups: &self.symbols.distance_contexts,
+                group_of: &[0, 1, 2, 3],
+            };
+            let tuning = Tuning {
+                piece: 512,
+                switch: 20 * cost::BIT,
+            };
+            self.planner
+                .run(input, tuning, effort, &mut self.tools, &mut self.other);
+            if self.other.bits() < self.distance.bits() {
+                core::mem::swap(&mut self.distance, &mut self.other);
+            }
+        }
     }
 
     /// Puts everything in front of the first command into the header.
