@@ -435,7 +435,7 @@ fn read_number(reader: &mut Reader<'_>) -> Result<usize, Stop> {
 
 /// Replaces positions in a list, whose entries move to its front when they
 /// are named, by the entries. The list starts with the numbers in order.
-fn from_positions(map: &mut [u8]) {
+pub(super) fn from_positions(map: &mut [u8]) {
     let mut list: [u8; 256] = core::array::from_fn(|i| i as u8);
     for slot in map {
         let position = usize::from(*slot);

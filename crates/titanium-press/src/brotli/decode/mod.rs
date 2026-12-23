@@ -11,6 +11,8 @@ mod fast;
 mod header;
 mod huffman;
 mod prefix;
+#[cfg(test)]
+mod tests;
 
 use alloc::vec::Vec;
 
