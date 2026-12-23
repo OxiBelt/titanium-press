@@ -290,6 +290,13 @@ impl<'i> Decoder<'i> {
 
     /// What the thread `me` does next.
     fn next_work<'o, C>(&self, state: &mut Shared<'o, C>, me: usize) -> Work<'o> {
+        // The streams of a fuzzer are so short that the front would be at
+        // the end of them before the other threads have started.
+        if cfg!(fuzzing)
+            && let Some(work) = self.next_ahead(state)
+        {
+            return work;
+        }
         // Everything waits for the front, so it comes first.
         if state.end.is_none() && state.front_can_move() {
             return Work::Front;

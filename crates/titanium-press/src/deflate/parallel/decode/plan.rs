@@ -5,23 +5,26 @@ use alloc::vec::Vec;
 
 use crate::deflate::{Expect, RESERVE_CAP};
 
+/// `cargo fuzz` builds with `--cfg fuzzing`: then the work is cut so many
+/// times finer, for the short streams that a fuzzer makes.
+const FINER: usize = if cfg!(fuzzing) { 1 << 8 } else { 1 };
 /// Shorter inputs are not worth a second thread.
-pub(super) const MIN_INPUT: usize = 1 << 18;
+pub(super) const MIN_INPUT: usize = (1 << 18) / FINER;
 /// The least output that is worth a thread.
-pub(super) const MIN_SHARE: usize = 1 << 18;
+pub(super) const MIN_SHARE: usize = (1 << 18) / FINER;
 /// The output that the calling thread decodes before the others start, up
 /// to the end of a block. It tells how well the data compresses.
-pub(super) const HEAD: usize = 1 << 15;
+pub(super) const HEAD: usize = (1 << 15) / FINER;
 /// The most output of a run: this, or the other one for each thread.
-pub(super) const RUN: usize = 1 << 18;
-pub(super) const RUN_PER_THREAD: usize = 1 << 13;
+pub(super) const RUN: usize = (1 << 18) / FINER;
+pub(super) const RUN_PER_THREAD: usize = (1 << 13) / FINER;
 /// The output of a part, about: this, or the other one for each thread.
-pub(super) const PART: usize = 1 << 19;
-pub(super) const PART_PER_THREAD: usize = 1 << 14;
+pub(super) const PART: usize = (1 << 19) / FINER;
+pub(super) const PART_PER_THREAD: usize = (1 << 14) / FINER;
 /// The parts whose output may wait to be filled in, for each thread.
 const AHEAD: usize = 2;
 /// The most output that the front decodes at once.
-pub(super) const PIECE: usize = 1 << 20;
+pub(super) const PIECE: usize = (1 << 20) / FINER;
 /// The start of a stream may compress so many times better or worse than
 /// all of it. Room that is not used costs next to nothing where the system
 /// hands out memory on demand. Too little of it costs a copy of the output.

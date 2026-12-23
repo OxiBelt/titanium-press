@@ -15,6 +15,8 @@ published crate of the workspace (docs/Maintenance.md#releases).
   with the output or the error of the serial functions. Streams of this
   crate longer than 1 MiB and those of pigz have the places that threads
   can start from. They need the `std` feature.
+- Fuzzing: the `inflate_parallel` target checks these functions against the
+  serial ones.
 - `titanium-press`: `checksum::Crc32::append` and `Adler32::append` join
   the checksums of parts of a stream that were computed apart.
 - `titanium-press`: DEFLATE levels 1 to 9 start over after every 1 MiB of

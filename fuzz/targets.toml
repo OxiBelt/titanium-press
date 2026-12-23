@@ -73,6 +73,24 @@ sources = [
   "crates/titanium-press/src/checksum/**",
 ]
 
+# The functions that decode on several threads: what they share between
+# them, the decoder that does not know the window, and the containers.
+[targets.inflate_parallel]
+topic = "deflate"
+sources = [
+  "crates/titanium-press/src/deflate/fast.rs",
+  "crates/titanium-press/src/deflate/fast/**",
+  "crates/titanium-press/src/deflate/huffman.rs",
+  "crates/titanium-press/src/deflate/inflate.rs",
+  "crates/titanium-press/src/deflate/mod.rs",
+  "crates/titanium-press/src/deflate/parallel/**",
+  "crates/titanium-press/src/deflate/planes.rs",
+  "crates/titanium-press/src/deflate/window.rs",
+  "crates/titanium-press/src/zlib/decode.rs",
+  "crates/titanium-press/src/gzip/decode.rs",
+  "crates/titanium-press/src/checksum/**",
+]
+
 # The std::io adapters over every format. The codecs under them have the
 # targets above.
 [targets.io_adapters]
