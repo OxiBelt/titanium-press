@@ -14,6 +14,9 @@ published crate of the workspace (docs/Maintenance.md#releases).
   largest or the smallest number goes first (`pool::PriorityOrder`). The
   feature now enables tokio's `rt` and `sync`, which add no dependency, and
   needs tokio 1.49 or later.
+- End-to-end tests: `titanium-press-e2e pool` runs batches of operations
+  with priorities through the pools, and the Docker matrix checks their
+  results against the reference tools and BusyBox, and their order.
 - Fuzzing: the `pool_contexts` target checks that encoders and decoders of
   a `ContextPool` do what new ones do.
 - `titanium-press`: `deflate::deflate_parallel`, `zlib::compress_parallel`

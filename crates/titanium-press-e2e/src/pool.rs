@@ -370,6 +370,23 @@ mod tests {
     }
 
     #[test]
+    fn the_formats_of_the_capabilities_work_both_ways() {
+        let mut formats = 0;
+        for name in (crate::CAPABILITIES.iter()).filter_map(|name| name.strip_prefix("pool:")) {
+            let compress = format!("compress {name}");
+            let replied = replies(Api::High, QueryOptions::default(), &[(&compress, 0, b"x")]);
+            let format: Format = name.parse().unwrap();
+            assert_eq!(Format::detect(&replied[0].2), Some(format));
+            let decompress = format!("decompress {name}");
+            let queries = [(&*decompress, 0, &replied[0].2[..])];
+            let replied = replies(Api::High, QueryOptions::default(), &queries);
+            assert_eq!(replied, [(0, "ok".to_owned(), b"x".to_vec())]);
+            formats += 1;
+        }
+        assert!(formats > 0);
+    }
+
+    #[test]
     fn an_empty_batch_has_no_replies() {
         for api in [Api::High, Api::Low] {
             assert_eq!(replies(api, QueryOptions::default(), &[]), []);

@@ -22,6 +22,11 @@ exist:
   the run fails when the binary reports a capability the harness does not
   know.
 
+The pool scenarios (`POOL_SCENARIOS`) are apart from these: each gives
+`titanium-press-e2e pool` one batch of compressions and decompressions with
+priorities and checks every result against the suite's tools, and the order
+in which the operations started.
+
 Commands (tests/e2e/README.md describes them):
 
     e2e.py matrix
@@ -36,6 +41,7 @@ import argparse
 import bz2
 import gzip
 import hashlib
+import itertools
 import json
 import lzma
 import os
@@ -207,17 +213,68 @@ def scenarios(suite: str) -> list[Scenario]:
     return baseline + titanium_press
 
 
+@dataclass(frozen=True)
+class PoolScenario:
+    # "high" or "low", the part of `titanium_press::pool` that is used.
+    api: str
+    # "descending" or "ascending": which priorities go first.
+    order: str
+    # How many operations run at the same time.
+    running: int
+
+    @property
+    def name(self) -> str:
+        return (f"titanium-press pools ({self.api}-level API, {self.order}, "
+                f"{self.running} at a time)")
+
+    @property
+    def command(self) -> tuple[str, ...]:
+        return ("pool", self.api, self.order, str(self.running))
+
+
+POOL_SCENARIOS: tuple[PoolScenario, ...] = tuple(
+    PoolScenario(*values)
+    for values in itertools.product(("high", "low"), ("descending", "ascending"), (1, 4))
+)
+
+# The priorities of a batch, in turn: equal ones, negative ones, and the
+# largest and the smallest.
+PRIORITIES: tuple[int, ...] = (0, 5, -3, 5, (1 << 63) - 1, -(1 << 63), 1)
+
+
+@dataclass(frozen=True)
+class Query:
+    """An operation of a pool batch."""
+
+    name: str
+    # "compress" or "decompress".
+    operation: str
+    format: str
+    priority: int
+    data: bytes
+    # The uncompressed data, or None if `data` is damaged.
+    plain: bytes | None
+
+
+@dataclass(frozen=True)
+class Reply:
+    number: int
+    status: str
+    data: bytes
+
+
 def label(side: str, suite: str) -> str:
     return suite if side == "peer" else side
 
 
 def known_capabilities() -> set[str]:
-    return {
+    streams = {
         capability
         for suite in SUITES
         for scenario in scenarios(suite)
         for capability in scenario.capabilities
     }
+    return streams | {f"pool:{name}" for suite in SUITES.values() for name in suite.tools}
 
 
 def unknown_capabilities(capabilities: set[str]) -> set[str]:
@@ -395,6 +452,153 @@ def run_scenario(current: Run, scenario: Scenario, data: bytes) -> str | None:
     return None
 
 
+def pool_queries(
+    current: Run, formats: list[str], inputs: dict[str, bytes]
+) -> tuple[list[Query], list[str]]:
+    """The batch of the pool scenarios, and the failures of the tools for it.
+
+    It compresses every input in every format, decompresses what the suite's
+    tool made of it (or Python, for a tool that only decompresses), and has
+    a truncated stream of every format.
+    """
+    parts: list[tuple[str, str, str, bytes, bytes | None]] = []
+    failures = []
+    for format in formats:
+        tool = SUITES[current.suite].tools[format]
+        source = "peer" if tool.compress is not None else "python"
+        for input_name, data in inputs.items():
+            result = current.compress(source, format, data)
+            if result.status != 0:
+                failures.append(f"{input_name}: {source} compress exited with "
+                                f"{result.status}: {result.errors.strip()}")
+                continue
+            parts.append((input_name, "compress", format, data, data))
+            parts.append((input_name, "decompress", format, result.output, data))
+            if input_name == "text":
+                half = result.output[:len(result.output) // 2]
+                parts.append(("truncated", "decompress", format, half, None))
+    queries = [
+        Query(f"{operation} {format} {name}", operation, format, priority, data, plain)
+        for (name, operation, format, data, plain), priority
+        in zip(parts, itertools.cycle(PRIORITIES))
+    ]
+    return queries, failures
+
+
+def encode_batch(queries: list[Query]) -> bytes:
+    """The input of `titanium-press-e2e pool`."""
+    return b"".join(
+        f"{query.operation} {query.format} {query.priority} {len(query.data)}\n".encode()
+        + query.data
+        for query in queries
+    )
+
+
+def parse_replies(output: bytes) -> list[Reply]:
+    """Parse the output of `titanium-press-e2e pool`; ValueError if malformed."""
+    replies = []
+    while output:
+        header, newline, rest = output.partition(b"\n")
+        number, status, length = header.decode("ascii").split(" ")
+        if not newline or status not in ("ok", "error") or not 0 <= int(length) <= len(rest):
+            raise ValueError(f"bad reply {header[:80]!r}")
+        replies.append(Reply(int(number), status, rest[:int(length)]))
+        output = rest[int(length):]
+    return replies
+
+
+def expected_order(queries: list[Query], order: str) -> list[int]:
+    """The numbers of `queries` by priority, and by arrival among equals."""
+    sign = -1 if order == "descending" else 1
+    return sorted(range(len(queries)), key=lambda number: (sign * queries[number].priority, number))
+
+
+def check_reply(
+    current: Run, query: Query, reply: Reply, restored: dict[tuple[str, bytes], Result]
+) -> str | None:
+    """Return the failure of a reply, or None.
+
+    `restored` has what the suite's tool made of the streams so far: most
+    scenarios give the same ones.
+    """
+    if query.plain is None:
+        if reply.status != "error" or b"truncated" not in reply.data:
+            return f"a truncated stream gave {reply.status}: {reply.data[:80]!r}"
+        return None
+    if reply.status != "ok":
+        return reply.data.decode("utf-8", "replace")
+    if query.operation == "decompress":
+        output = reply.data
+    else:
+        key = (query.format, reply.data)
+        if key not in restored:
+            restored[key] = current.decompress("peer", query.format, reply.data)
+        if restored[key].status != 0:
+            return (f"peer decompress exited with {restored[key].status}: "
+                    f"{restored[key].errors.strip()}")
+        output = restored[key].output
+    if output != query.plain:
+        return f"{len(query.plain)} bytes came back as {len(output)} different bytes"
+    return None
+
+
+def run_pool_scenario(
+    current: Run,
+    scenario: PoolScenario,
+    queries: list[Query],
+    restored: dict[tuple[str, bytes], Result],
+) -> list[str]:
+    """Run a batch through the pools; return the failures."""
+    image = titanium_press_image(current.arch)
+    result = current.tool(image, scenario.command, encode_batch(queries))
+    if result.status != 0:
+        return [f"exited with {result.status}: {result.errors.strip()}"]
+    try:
+        replies = parse_replies(result.output)
+    except ValueError as error:
+        return [str(error)]
+    numbers = [reply.number for reply in replies]
+    if sorted(numbers) != list(range(len(queries))):
+        return [f"{len(queries)} operations gave the replies {numbers}"]
+    failures = []
+    # Those that run at the same time note their starts in any order.
+    expected = expected_order(queries, scenario.order)
+    if scenario.running == 1 and numbers != expected:
+        failures.append(f"started in the order {numbers} instead of {expected}")
+    for reply in replies:
+        failure = check_reply(current, queries[reply.number], reply, restored)
+        if failure is not None:
+            failures.append(f"{queries[reply.number].name}: {failure}")
+    return failures
+
+
+def run_pools(current: Run, capabilities: set[str], inputs: dict[str, bytes]) -> int:
+    """Run the pool scenarios; return the number that failed."""
+    formats = []
+    for name in SUITES[current.suite].tools:
+        if f"pool:{name}" in capabilities:
+            formats.append(name)
+        else:
+            log(f"PENDING titanium-press pools ({name}): titanium-press does not "
+                f"implement pool:{name} yet")
+    if not formats:
+        return 0
+    queries, broken = pool_queries(current, formats, inputs)
+    if broken:
+        log(f"FAIL inputs of the titanium-press pools: {'; '.join(broken)}")
+        return 1
+    failures = 0
+    restored: dict[tuple[str, bytes], Result] = {}
+    for scenario in POOL_SCENARIOS:
+        failed = run_pool_scenario(current, scenario, queries, restored)
+        if failed:
+            log(f"FAIL {scenario.name}: {'; '.join(failed)}")
+            failures += 1
+        else:
+            log(f"PASS {scenario.name}: {len(queries)} operations ({', '.join(formats)})")
+    return failures
+
+
 def check_host(arch_name: str) -> None:
     machine = platform.machine()
     if machine != ARCHES[arch_name].machine:
@@ -446,6 +650,8 @@ def run(arch: str, suite_name: str, skip_build: bool, artifact_dir: Path | None)
                     failures += 1
                 else:
                     log(f"PASS {scenario.name}: {len(inputs)} inputs")
+
+            failures += run_pools(current, capabilities, inputs)
         except subprocess.CalledProcessError as error:
             log(f"ERROR {error}")
             failures += 1
