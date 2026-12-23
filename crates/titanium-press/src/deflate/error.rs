@@ -1,4 +1,5 @@
-//! The decoding errors of DEFLATE and its zlib and gzip containers.
+//! The decoding errors: those of DEFLATE and its zlib and gzip containers,
+//! and those that every format has.
 
 use core::fmt;
 

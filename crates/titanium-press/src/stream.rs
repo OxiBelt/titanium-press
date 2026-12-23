@@ -14,7 +14,7 @@
 //! | Brotli | [`brotli::Decoder`] | |
 //!
 //! With the `tokio` feature, so do the decoders and encoders of a
-//! `pool::ContextPool`, for each of these formats.
+//! `pool::ContextPool`, for the first three of these formats.
 //!
 //! ```
 //! use titanium_press::deflate::Level;
