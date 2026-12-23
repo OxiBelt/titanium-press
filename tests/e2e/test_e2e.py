@@ -6,13 +6,16 @@ Run with `python3 -B -m unittest discover -s tests/e2e -p 'test_*.py'`.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -32,7 +35,8 @@ class MatrixTest(unittest.TestCase):
         self.assertEqual(len({(job["arch"], job["description"]) for job in include}), len(jobs))
         for job in include:
             self.assertEqual(
-                set(job), {"arch", "runner", "rust_target", "suite", "group", "description"}
+                set(job), {"arch", "runner", "rust_target", "emulator", "suite", "group",
+                           "description"}
             )
 
     def test_workflow_uses_the_keys_of_the_matrix(self) -> None:
@@ -55,6 +59,55 @@ class MatrixTest(unittest.TestCase):
         for arch in e2e.ARCHES.values():
             if arch.runner.startswith("ubuntu-26.04"):
                 self.assertIn(f"- {arch.runner}\n", config)
+
+
+class HostTest(unittest.TestCase):
+    ARCH = e2e.Arch("ubuntu-26.04", "test64-unknown-linux-musl", "linux/test64", "test64",
+                    "qemu-test64")
+    ENTRY = "enabled\ninterpreter /usr/bin/qemu-test64\nflags: POF\noffset 0\n"
+
+    def check(self, arch: e2e.Arch, machine: str, entry: str | None = None) -> str | None:
+        """The message `check_host` exits with, or None if it accepts the host."""
+        with (
+            tempfile.TemporaryDirectory() as binfmt,
+            mock.patch.object(e2e, "BINFMT_DIR", Path(binfmt)),
+            mock.patch.dict(e2e.ARCHES, {"test": arch}),
+            mock.patch("platform.machine", return_value=machine),
+        ):
+            if entry is not None:
+                (Path(binfmt) / "qemu-test64").write_text(entry)
+            try:
+                e2e.check_host("test")
+            except SystemExit as error:
+                return str(error)
+            return None
+
+    def test_native_host(self) -> None:
+        self.assertIsNone(self.check(self.ARCH, "test64"))
+        native = dataclasses.replace(self.ARCH, emulator="")
+        self.assertIsNone(self.check(native, "test64"))
+        self.assertIn("needs a native (test64) host, this is x86_64",
+                      self.check(native, "x86_64", self.ENTRY) or "")
+
+    def test_emulated(self) -> None:
+        self.assertIsNone(self.check(self.ARCH, "x86_64", self.ENTRY))
+        for entry in (None, self.ENTRY.replace("enabled", "disabled"),
+                      self.ENTRY.replace("POF", "PO")):
+            with self.subTest(entry=entry):
+                self.assertIn("qemu-test64", self.check(self.ARCH, "x86_64", entry) or "")
+
+
+class ContainerTest(unittest.TestCase):
+    def test_only_the_titanium_press_image_has_the_platform_of_the_arch(self) -> None:
+        done = subprocess.CompletedProcess([], 0, b"", b"")
+        for image, count in ((e2e.titanium_press_image("arm64"), 1),
+                             (e2e.peer_image("busybox"), 0)):
+            with self.subTest(image=image), mock.patch("subprocess.run", return_value=done) as run:
+                e2e.Run("arm64", "busybox").tool(image, ("version",), b"")
+                argv = run.call_args.args[0]
+                self.assertEqual(argv[-2:], [image, "version"])
+                self.assertEqual(argv.count("--platform"), count)
+                self.assertEqual(argv.count("linux/arm64"), count)
 
 
 class SuiteTest(unittest.TestCase):

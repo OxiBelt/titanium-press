@@ -111,8 +111,11 @@ python3 -B tests/e2e/e2e.py run --arch amd64 --suite reference
 
 `run` runs both groups unless `--group` names one. It builds the images
 first unless `--skip-build` is given (then build them with `build --arch`
-and `build-peer --suite`). `--arch` must match the host; cross-architecture
-runs are not supported yet. Every container of a run
+and `build-peer --suite`). `--arch` must match the host, unless `ARCHES` in
+`e2e.py` names an emulator for it and Linux has that registered for foreign
+binaries ("binfmt") with the flag `F`, which containers need. Only
+titanium-press is emulated then; the suite's tools are always those of the
+host. Every container of a run
 carries the label `titanium-press-e2e.run` with the run's name and is removed at
 the end of the run, also when it fails; `--artifact-dir` keeps the error
 output of the tools that failed.

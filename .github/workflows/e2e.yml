@@ -50,8 +50,9 @@ jobs:
         id: matrix
         run: echo "e2e=$(python3 -B tests/e2e/e2e.py matrix)" >> "${GITHUB_OUTPUT}"
 
-  # Each job builds the static titanium-press-e2e image natively on a runner of
-  # its architecture and runs one group of the scenarios of one peer suite.
+  # Each job builds the static titanium-press-e2e image of its architecture and
+  # runs one group of the scenarios of one peer suite, on a native runner
+  # or, where the matrix names an emulator, with that.
   e2e:
     name: E2E ${{ matrix.arch }} vs ${{ matrix.description }}
     needs: matrix
@@ -75,6 +76,15 @@ jobs:
 
       - name: Install Rust
         run: scripts/ci/install-rust.sh "${{ matrix.rust_target }}"
+
+      # The package registers QEMU's user-mode emulators with the kernel, which
+      # then runs the binaries of their architectures, also in containers.
+      - name: Install the emulator
+        if: ${{ matrix.emulator != '' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends qemu-user-binfmt
+          "${{ matrix.emulator }}" --version
 
       - name: Build the titanium-press-e2e image
         run: python3 -B tests/e2e/e2e.py build --arch "${{ matrix.arch }}"
