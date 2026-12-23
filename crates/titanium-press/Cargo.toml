@@ -24,12 +24,12 @@ default = ["std"]
 # `no_std` (with `alloc`) and uses the instructions of the build target.
 std = []
 # The I/O adapters also implement tokio's `AsyncRead` and `AsyncWrite`, and
-# there is the `pool` module. Only tokio's I/O traits are used, so none of
-# its features is enabled.
+# the `pool` module makes tasks wait for their turn. `sync` adds no dependency
+# to tokio.
 tokio = ["std", "dep:tokio"]
 
 [dependencies]
-tokio = { version = "1", default-features = false, optional = true }
+tokio = { version = "1", default-features = false, features = ["sync"], optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", default-features = false, features = ["io-util", "rt"] }

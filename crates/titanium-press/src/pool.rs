@@ -1,15 +1,22 @@
 //! Pools for asynchronous code (feature `tokio`).
 //!
-//! A [`ContextPool`] lends streaming encoders and decoders whose memory is
-//! used again. They work on their own and in the adapters of
+//! | Type | What it does |
+//! |---|---|
+//! | [`QueryPool`] | tells any work when it is its turn, by a priority number |
+//! | [`ContextPool`] | lends streaming encoders and decoders whose memory is used again |
+//!
+//! The encoders and decoders work on their own and in the adapters of
 //! [`io`](crate::io).
 
 mod contexts;
+mod queries;
 
+use core::fmt;
 use core::num::NonZeroUsize;
 use std::thread;
 
 pub use contexts::{ContextDecoder, ContextEncoder, ContextPool};
+pub use queries::{PriorityOrder, QueryOptions, QueryPermit, QueryPool};
 
 use crate::deflate::{InflateOptions, Level};
 
@@ -55,6 +62,27 @@ impl Decoding {
         }
     }
 }
+
+/// Why a query has no result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PoolError {
+    /// As many queries as [`QueryOptions::max_waiting`] were waiting.
+    Full,
+    /// The query left the pool before its turn.
+    NotRun,
+}
+
+impl fmt::Display for PoolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Full => f.write_str("too many queries are waiting"),
+            Self::NotRun => f.write_str("the query left the pool before its turn"),
+        }
+    }
+}
+
+impl core::error::Error for PoolError {}
 
 /// The number of processors, or 1 if the system does not tell.
 fn processors() -> NonZeroUsize {

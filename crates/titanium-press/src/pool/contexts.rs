@@ -25,7 +25,8 @@ use crate::zlib;
 ///
 /// To take a context never waits: the pool limits only how many contexts
 /// it keeps that are not in use. How many are in use at the same time is up
-/// to the caller. Cloning gives another handle to the same pool.
+/// to the caller, for example with a [`QueryPool`](super::QueryPool).
+/// Cloning gives another handle to the same pool.
 ///
 /// A context that is not in use takes up to 640 KiB if it is an encoder and
 /// 45 KiB if it is a decoder. It keeps parts of the last stream in memory, at

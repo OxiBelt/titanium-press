@@ -52,7 +52,7 @@ dependency for its features, sources, build scripts, licences, maintenance
 and `unsafe` code, and record the reason for it here.
 
 `titanium-press` has no dependencies by default; the optional `tokio` feature
-adds the I/O traits of `tokio`.
+adds `tokio` for its I/O traits and a channel.
 
 The architecture kernels of `titanium-press` are the workspace's only
 `unsafe` code ([Architecture](Architecture.md#unsafe-code)). The exception
@@ -69,7 +69,7 @@ change.
 
 | Dependency | Used by | Why | Review notes |
 |---|---|---|---|
-| `tokio` (`1`) | `titanium-press` with the `tokio` feature (off by default); its tests; `fuzz/`, for the pools | The `AsyncRead`, `AsyncBufRead` and `AsyncWrite` traits that the I/O adapters implement | MIT, from crates.io, maintained by the Tokio project. The feature uses tokio without default features, which leaves its I/O traits and one transitive dependency, `pin-project-lite` (Apache-2.0 or MIT, no dependencies). Neither has a build script. Both contain `unsafe` code, of which the traits use only the safe API of `ReadBuf`. The tests also enable `io-util` and `rt`, which add `bytes` (MIT). |
+| `tokio` (`1`) | `titanium-press` with the `tokio` feature (off by default); its tests; `fuzz/`, for the pools | The `AsyncRead`, `AsyncBufRead` and `AsyncWrite` traits that the I/O adapters implement; the `oneshot` channel for the pools | MIT, from crates.io, maintained by the Tokio project. The feature uses tokio without default features and enables `sync`, which adds code of tokio but no dependency. That leaves one transitive dependency, `pin-project-lite` (Apache-2.0 or MIT, no dependencies). Neither has a build script. Both contain `unsafe` code, of which the crate uses only safe APIs. The tests also enable `io-util` and `rt`, which add `bytes` (MIT). |
 | `libfuzzer-sys` (`0.4`) | `fuzz/` only | The libFuzzer runtime and `fuzz_target!` of the cargo-fuzz targets | Development tooling, never part of a titanium-press build. "(MIT OR Apache-2.0) AND NCSA": it bundles LLVM's libFuzzer (C++, NCSA licence), which `deny.toml` admits for the exact locked version only; the exception is due for review by 2027-06-11 and has to be revisited whenever the version changes. It builds the C++ sources with `cc` (with `jobserver`, `shlex`, `find-msvc-tools`) and depends on `arbitrary`; all MIT or Apache-2.0, from crates.io. |
 | `flate2` (`1.1`), `miniz_oxide` (`0.8`), `libdeflater` (`1.27`) | `bench/` only | The DEFLATE implementations the benchmarks compare titanium-press with; `flate2` runs `zlib-rs` | Development tooling, never part of a titanium-press build. All from crates.io, and MIT, Apache-2.0 or a choice that includes them, except `zlib-rs` (Zlib), which `deny.toml` admits for the exact locked version only; the exception is due for review by 2027-06-21 and has to be revisited whenever the version changes. `libdeflate-sys` builds the C sources of libdeflate with `cc`. |
 
