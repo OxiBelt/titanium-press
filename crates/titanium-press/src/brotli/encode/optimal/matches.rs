@@ -85,6 +85,8 @@ struct Table {
 
 /// The most tables.
 const MAX_TABLES: usize = 64 / WAYS;
+/// The bits that stand for the entries of a row, the newest on top.
+const BITS: [u32; WAYS] = [128, 64, 32, 16, 8, 4, 2, 1];
 
 /// What the tables have for each position of a batch.
 struct Batch {
@@ -365,10 +367,11 @@ impl Finder {
                 if FIND {
                     // An entry with another tag gives a large number.
                     let row = row.0.map(|candidate| entry.wrapping_sub(candidate));
-                    let near = row.iter().fold(0, |bits, &distance| {
-                        bits << 1 | u64::from(distance <= window)
-                    });
-                    found[i % BATCH] |= near << (WAYS * t);
+                    let mut near = 0;
+                    for (&distance, bit) in row.iter().zip(BITS) {
+                        near |= if distance <= window { bit } else { 0 };
+                    }
+                    found[i % BATCH] |= u64::from(near) << (WAYS * t);
                     distances[i % BATCH] = Row(row);
                 }
             };

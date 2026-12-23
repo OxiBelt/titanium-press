@@ -422,22 +422,22 @@ impl Path {
     /// known ways, if its command costs at least `lowest` in all.
     #[inline(always)]
     fn shortest(&self, i: usize, mut lowest: u32) -> usize {
-        let mut len = 2;
+        let costs = &self.costs[i..];
+        let mut from = 2;
         // Longer copies have more extra bits.
         let mut range = 4;
-        let mut next = 10;
-        while let Some(&cost) = self.costs.get(i + len) {
-            if cost > lowest {
-                break;
+        let mut to = 10;
+        while from < costs.len() {
+            let known = &costs[from..to.min(costs.len())];
+            if let Some(at) = known.iter().position(|&cost| cost > lowest) {
+                return from + at;
             }
-            len += 1;
-            if len == next {
-                lowest += BIT;
-                next += range;
-                range *= 2;
-            }
+            from = to;
+            to += range;
+            range *= 2;
+            lowest += BIT;
         }
-        len
+        costs.len()
     }
 
     /// Appends the commands of the best way to the end.
