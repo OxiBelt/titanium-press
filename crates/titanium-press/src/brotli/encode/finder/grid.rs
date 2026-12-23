@@ -3,7 +3,8 @@
 //! Each `G`th position of the stream enters the table, whatever the parse
 //! does, and each hash keeps only the latest. A copy that starts between
 //! two positions of the grid is found up to `G - 1` bytes later and then
-//! extended to the front.
+//! extended to the front. If all positions are in the table, a copy gives
+//! way to a longer one at the next position.
 
 use alloc::vec::Vec;
 
@@ -14,6 +15,9 @@ use super::worth::{FLOOR, Words};
 use crate::brotli::encode::command::Command;
 use crate::brotli::encode::level::Settings;
 use crate::brotli::encode::parse::{Copy, Recent};
+
+/// A copy of this many bytes does not give way to another one.
+const LONG: u32 = 32;
 
 #[derive(Clone, Debug)]
 pub(super) struct Grid<const K: usize> {
@@ -73,12 +77,9 @@ impl<const K: usize> Grid<K> {
             let place = table.place(here, base.wrapping_add(at));
             let reach = at.min(input.window);
             let mut distance = last;
-            let repeats = |distance: u32| {
-                distance.wrapping_sub(1) < reach && u32_at(data, at - distance) == here as u32
-            };
-            let found = repeats(distance) || {
+            let found = repeats(data, at, here, distance, reach) || {
                 distance = table.newest(place);
-                repeats(distance)
+                repeats(data, at, here, distance, reach)
             };
             if next == at {
                 table.enter(place);
@@ -101,18 +102,31 @@ impl<const K: usize> Grid<K> {
                 at += 1 + ((at - literals) >> settings.calm);
                 continue;
             }
-            let from = at - distance;
-            let back = common_before(data, from, at, at - literals);
-            let len = back + 4 + common(data, from + 4, at + 4);
+            let mut len = 4 + common(data, at - distance + 4, at + 4);
+            let after = at + 1;
+            if G == 1 && len < LONG && after < stop {
+                let here = u64_at(data, after);
+                let place = table.place(here, base.wrapping_add(after));
+                let other = table.newest(place);
+                table.enter(place);
+                next = after + 1;
+                if repeats(data, after, here, other, after.min(input.window)) {
+                    let longer = 4 + common(data, after - other + 4, after + 4);
+                    if longer > len {
+                        (at, distance, len) = (after, other, longer);
+                    }
+                }
+            }
+            let back = common_before(data, at - distance, at, at - literals);
             at -= back;
             let copy = Copy {
-                len,
+                len: back + len,
                 distance,
                 ..Copy::default()
             };
             commands.push(recent.command(at - literals, copy));
             last = distance;
-            at += len;
+            at += copy.len;
             literals = at;
         }
         next = enter::<G, K>(table, data, next, stop, base);
@@ -124,6 +138,13 @@ impl<const K: usize> Grid<K> {
         }
         next.min(stop).max(entered)
     }
+}
+
+/// Whether the 4 bytes from `at` on, the first ones of `here`, are also
+/// `distance` in front of it, and that is within `reach`.
+#[inline(always)]
+fn repeats(data: &[u8], at: u32, here: u64, distance: u32, reach: u32) -> bool {
+    distance.wrapping_sub(1) < reach && u32_at(data, at - distance) == here as u32
 }
 
 /// Enters the positions of the grid from `next` to `end`. Returns the next
