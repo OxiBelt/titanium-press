@@ -489,10 +489,67 @@ fn a_run_counts_only_if_the_front_gets_to_its_start() {
     // ... or one of the inner stream, and the front gets to a later one.
     assert!(!decide(first + 1..second + 1, second, WINDOW_SIZE, all));
     assert!(decide(second - 1..second + 1, second, WINDOW_SIZE, all));
-    // Without a whole window, or with too much output, it does not count.
+    // With too much output, it does not count.
     let size = 40_000 + inner.len() + 20_000;
     assert!(decide(second..second + 1, second, WINDOW_SIZE, size));
     assert!(!decide(second..second + 1, second, WINDOW_SIZE, size - 1));
+}
+
+#[test]
+fn a_run_counts_only_after_a_whole_window() {
+    let mut rng = Rng(0x0fee_d0e5);
+    let data = sample(WINDOW_SIZE, &mut rng);
+    for (bits, dict) in [(15, 0), (15, 20_000), (15, 32_767), (12, 0), (8, 99)] {
+        let (ceiling, dict) = (1 << bits, &data[..dict]);
+        // A last block with the fixed codes: a match of 3 bytes that is as
+        // far back as the window can reach.
+        let mut block = Bits::default();
+        block.put(0b011, 3);
+        block.put_code(1, 7);
+        block.put_code(2 * bits - 1, 5);
+        block.put(u32::MAX, bits - 2);
+        block.put(0, 7);
+        // It comes after a marker. The dictionary and the output before it
+        // are one byte too short for the match, or just long enough.
+        let enough = ceiling - dict.len();
+        for len in [enough - 1, enough] {
+            let mut stream = Vec::new();
+            let mut deflater = Deflater::new(Level::new(0).unwrap());
+            deflater.write(&data[..len], &mut stream);
+            deflater.flush(&mut stream);
+            let at = stream.len();
+            stream.extend(block.bytes().chain([0; 100]));
+            let expected = serial(&stream, usize::MAX, ceiling, Some(dict));
+            let expected = expected.map(|(out, used, _)| (out, used));
+            assert_eq!(expected.is_ok(), len == enough);
+            // A thread that decodes ahead cannot tell which it is, ...
+            let decoder = Decoder::new(&stream, usize::MAX, ceiling, LONG);
+            let mut state = Shared::<Crc32>::new((1, 1));
+            state.parts = BTreeSet::from([at, stream.len()]);
+            let task = begin(&mut state, &stream, at..stream.len());
+            let ahead = decoder.decode_ahead(task.unwrap(), &mut Vec::new(), 0);
+            assert_eq!(ahead.run.as_ref().unwrap().scratch.planes.len(), 3);
+            state.keep(at, ahead);
+            // ... but the front can.
+            let mut front = Front::new(ceiling, Some(dict));
+            let head = front.decode(&stream, usize::MAX, usize::MAX, |_, ip, _| ip >= at);
+            let mut out = head.unwrap().1.into_bytes();
+            front.next = Next::Marker;
+            state.front = Some(front);
+            let (shared, wake) = (Mutex::new(state), Condvar::new());
+            let mut state = decoder.move_front(lock(&shared), &shared, &wake, 0);
+            // If the run counts, it still waits to be filled in.
+            assert_eq!(state.waiting, usize::from(len == enough), "{ceiling} {len}");
+            while state.end.is_none() {
+                state = decoder.move_front(state, &shared, &wake, 0);
+            }
+            while let Some((_, job)) = state.jobs.pop_first() {
+                out.extend(job.run::<Crc32>().0.alone.unwrap_or_default());
+            }
+            let got = state.end.take().unwrap().map(|used| (out, used));
+            assert!(got == expected, "{ceiling} {len}");
+        }
+    }
 }
 
 #[test]
