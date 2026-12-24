@@ -1,4 +1,6 @@
-# DEFLATE test vectors
+# Test vectors
+
+## DEFLATE
 
 Raw DEFLATE streams that Python's `zlib` module (the reference zlib)
 produced from the test text of `text()` in `tests/common/mod.rs`: a word
@@ -53,4 +55,24 @@ for name, data in {
 }.items():
     path = f"crates/titanium-press/tests/data/{name}.deflate"
     open(path, "wb").write(data)
+```
+
+## bzip2
+
+Streams of several encoders for the same data, 40,000 lines with a number
+in each (`lines()` in `tests/bzip2.rs`): four blocks, which pbzip2 writes as
+four streams.
+
+| File | Command |
+|---|---|
+| `lines-bzip2.bz2` | `bzip2 -1` (1.0.8) |
+| `lines-lbzip2.bz2` | `lbzip2 -1 -n 1` (2.5) |
+| `lines-7zip.bz2` | `7z a -tbzip2 -mx=1 -mmt=1 -si -so dummy` (23.01) |
+| `lines-pbzip2.bz2` | `pbzip2 -1 -b1 -p2 -c lines` (1.1.13) |
+
+To make the data (Python):
+
+```python
+lines = b"".join(b"line %d\n" % (i * i % 1000) for i in range(40000))
+open("lines", "wb").write(lines)
 ```

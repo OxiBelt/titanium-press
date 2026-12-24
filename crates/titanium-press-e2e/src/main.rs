@@ -15,11 +15,12 @@
 //! - `pool <high | low> <descending | ascending> <running>`: runs a batch of
 //!   such operations through the pools ([`pool`]).
 //!
-//! The peer compresses and decompresses `gzip`, `zlib` and `zstd`,
-//! streaming through the crate's `std::io` adapters with fixed-size buffers,
-//! at the default level. Decompression reads every member of a gzip stream
-//! and every Zstandard frame, and fails on truncated input and on bytes
-//! after the stream. Every other operation is refused.
+//! The peer compresses and decompresses `gzip`, `zlib` and `zstd` and
+//! decompresses `bzip2`, streaming through the crate's `std::io` adapters
+//! with fixed-size buffers, at the default level. Decompression reads every
+//! member of a gzip stream, every Zstandard frame and every bzip2 stream, and
+//! fails on truncated input and on bytes after the stream. Every other
+//! operation is refused.
 
 mod pool;
 
@@ -30,7 +31,7 @@ use titanium_press::deflate::{DecodeError, Level};
 use titanium_press::io::{DecodeReader, EncodeWriter};
 use titanium_press::pool::{PriorityOrder, QueryOptions};
 use titanium_press::stream::{Decode, Encode};
-use titanium_press::{Format, gzip, zlib, zstd};
+use titanium_press::{Format, bzip2, gzip, zlib, zstd};
 
 /// What the peer can do, in the harness's names.
 const CAPABILITIES: &[&str] = &[
@@ -40,6 +41,7 @@ const CAPABILITIES: &[&str] = &[
     "decompress:zlib",
     "compress:zstd",
     "decompress:zstd",
+    "decompress:bzip2",
     "pool:gzip",
     "pool:zlib",
 ];
@@ -151,6 +153,7 @@ fn run(
         (false, Format::Gzip) => decode(gzip::Decoder::new(), input, output),
         (false, Format::Zlib) => decode(zlib::Decoder::new(), input, output),
         (false, Format::Zstd) => decode(zstd::Decoder::new(), input, output),
+        (false, Format::Bzip2) => decode(bzip2::Decoder::new(), input, output),
         // Every capability above needs its operation here.
         _ => Err(io::Error::other("no implementation in titanium-press-e2e")),
     }?;
@@ -169,9 +172,9 @@ fn decode(decoder: impl Decode, input: &mut dyn Read, output: &mut dyn Write) ->
     let input = BufReader::with_capacity(BUFFER, input);
     let mut reader = DecodeReader::new(input, decoder);
     io::copy(&mut reader, output)?;
-    // A gzip or Zstandard decoder reads every member or frame and reports
-    // bytes that do not start one; a zlib decoder leaves what follows its
-    // trailer.
+    // A decoder of gzip, Zstandard or bzip2 reads every member, frame or
+    // stream and reports bytes that do not start one; a zlib decoder leaves
+    // what follows its trailer.
     if !reader.into_inner().fill_buf()?.is_empty() {
         return Err(DecodeError::TrailingData.into());
     }
@@ -201,8 +204,9 @@ mod tests {
     fn every_capability_round_trips() {
         for capability in CAPABILITIES {
             let (operation, name) = capability.split_once(':').unwrap();
-            if operation == "pool" {
-                continue; // See `pool::tests`.
+            let compress = format!("compress:{name}");
+            if operation == "pool" || !CAPABILITIES.contains(&compress.as_str()) {
+                continue; // See `pool::tests` and `decompresses_bzip2`.
             }
             let format: Format = name.parse().unwrap();
             for data in [Vec::new(), b"x".to_vec(), sample()] {
@@ -230,6 +234,29 @@ mod tests {
         let mut stream = zstd::compress(b"one ", zstd::Level::DEFAULT);
         stream.extend(zstd::compress(b"two", zstd::Level::BEST));
         assert_eq!(apply(false, Format::Zstd, &stream).unwrap(), b"one two");
+    }
+
+    #[test]
+    fn decompresses_bzip2() {
+        // `printf 'hello hello hello' | bzip2`, version 1.0.8.
+        let one = [
+            0x42, 0x5a, 0x68, 0x39, 0x31, 0x41, 0x59, 0x26, 0x53, 0x59, 0x9e, 0x62, 0x5b, 0xfe,
+            0x00, 0x00, 0x02, 0x91, 0x00, 0x40, 0x00, 0x02, 0x44, 0xa0, 0x00, 0x21, 0x14, 0x60,
+            0x66, 0x82, 0x91, 0xef, 0x23, 0x47, 0x0b, 0xb9, 0x22, 0x9c, 0x28, 0x48, 0x4f, 0x31,
+            0x2d, 0xff, 0x00,
+        ];
+        assert_eq!(Format::detect(&one), Some(Format::Bzip2));
+        let two = [one, one].concat();
+        let data = b"hello hello hello".repeat(2);
+        assert_eq!(apply(false, Format::Bzip2, &two).unwrap(), data);
+        for (input, kind) in [
+            (&[][..], ErrorKind::UnexpectedEof),
+            (&two[..two.len() - 1], ErrorKind::UnexpectedEof),
+            (&[&one[..], b"rest"].concat(), ErrorKind::InvalidData),
+        ] {
+            let error = apply(false, Format::Bzip2, input).unwrap_err();
+            assert_eq!(error.kind(), kind, "{error}");
+        }
     }
 
     #[test]

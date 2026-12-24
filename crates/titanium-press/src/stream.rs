@@ -12,6 +12,7 @@
 //! | zlib | [`zlib::Decoder`] | [`zlib::Encoder`] |
 //! | gzip | [`gzip::Decoder`] | [`gzip::Encoder`] |
 //! | Zstandard | [`zstd::Decoder`] | [`zstd::Encoder`] |
+//! | bzip2 | [`bzip2::Decoder`] | none yet |
 //!
 //! With the `tokio` feature, so do the decoders and encoders of a
 //! `pool::ContextPool`, for raw DEFLATE, zlib and gzip.
@@ -43,7 +44,7 @@ use alloc::vec::Vec;
 use crate::deflate::{self, DecodeError, Progress};
 #[cfg(feature = "tokio")]
 use crate::pool;
-use crate::{gzip, zlib, zstd};
+use crate::{bzip2, gzip, zlib, zstd};
 
 mod sealed {
     /// Keeps the traits to the types of this crate.
@@ -78,9 +79,10 @@ pub trait Decode: Sealed {
 
     /// Whether the decoder reads on if more input follows. It is `false`
     /// once the stream has ended for good: the decoder then consumes
-    /// nothing. A gzip or Zstandard decoder that reads several members or
-    /// frames accepts input even when [`is_done`](Decode::is_done) is
-    /// `true`, because another one may follow.
+    /// nothing. A decoder that reads several gzip members, Zstandard frames
+    /// or bzip2 streams accepts input even when
+    /// [`is_done`](Decode::is_done) is `true`, because another one may
+    /// follow.
     fn accepts_input(&self) -> bool {
         !self.is_done()
     }
@@ -145,6 +147,7 @@ decode!(deflate::Inflater, []);
 decode!(zlib::Decoder, []);
 decode!(gzip::Decoder, [accepts_input]);
 decode!(zstd::Decoder, [accepts_input]);
+decode!(bzip2::Decoder, [accepts_input]);
 #[cfg(feature = "tokio")]
 decode!(pool::ContextDecoder, [accepts_input]);
 

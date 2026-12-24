@@ -16,11 +16,12 @@ use crate::stream::Decode;
 /// Reading returns 0 bytes at the end of the stream; a source that ends
 /// earlier is an error. The decoder verifies the checksum of a stream that
 /// has one when it reaches the end, so data is only known to be intact
-/// once a read has returned 0 bytes. After a gzip member or a Zstandard
-/// frame the reader looks for another one and ends where the source ends,
-/// unless
-/// [`GzipOptions::multi_member`](crate::gzip::GzipOptions::multi_member) or
-/// [`DecodeOptions::multi_frame`](crate::zstd::DecodeOptions::multi_frame)
+/// once a read has returned 0 bytes. After a gzip member, a Zstandard
+/// frame or a bzip2 stream the reader looks for another one and ends where
+/// the source ends, unless
+/// [`GzipOptions::multi_member`](crate::gzip::GzipOptions::multi_member),
+/// [`DecodeOptions::multi_frame`](crate::zstd::DecodeOptions::multi_frame) or
+/// [`DecodeOptions::multi_stream`](crate::bzip2::DecodeOptions::multi_stream)
 /// is off; bytes that do not start one are then an error. Such a reader
 /// asks the source again if it is read after the end, and goes on if the
 /// source does.
