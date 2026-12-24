@@ -81,8 +81,8 @@ the order in which they note their start is not exact and not checked.
 
 The capability names are `compress:<format>`, `decompress:<format>` and,
 for both operations of the pools, `pool:<format>`. The peer reports all
-three for `gzip` and `zlib`, and the first two for `zstd`, `brotli` and
-`bzip2`; the other scenarios are pending.
+three for `gzip` and `zlib`, and the first two for `zstd`, `brotli`, `bzip2`
+and `lz4`; the other scenarios are pending.
 The peer's commands are `compress <format>` and `decompress <format>`, from
 standard input to standard output. They stream through the crate's
 encoders and decoders with fixed-size buffers and compress at the default

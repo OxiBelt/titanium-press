@@ -3,9 +3,9 @@
 A [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) project for the
 untrusted-input surfaces of titanium-press: the format detection of
 `titanium_press::Format`, the DEFLATE, zlib and gzip decoders and encoders,
-those of Zstandard, Brotli and bzip2, the LZ4 decoders, the I/O adapters
-over the first three, the pool that uses them for one stream after another,
-and the other formats as they land ([Roadmap](../docs/Roadmap.md)).
+those of Zstandard, Brotli, bzip2 and LZ4, the I/O adapters over the first
+three, the pool that uses them for one stream after another, and the other
+formats as they land ([Roadmap](../docs/Roadmap.md)).
 
 The project is not a member of the workspace (the root `Cargo.toml`
 excludes it). It has its own `Cargo.toml` and `Cargo.lock`, depends on the
@@ -47,9 +47,9 @@ a program (every read succeeds, so any input is valid), and `split` cuts
 bytes into fuzzed pieces, for decoders that must give the same result
 however their input is split. `src/stream.rs` serves the DEFLATE family:
 the encoders of the three containers behind one type, decoder options read
-from the input and a driver, also for Brotli, that runs a streaming decoder
-over fuzzed input pieces and output slices, checks the streaming contract on
-every call and reports the result a one-shot decoder gives.
+from the input and a driver, also for Brotli and LZ4, that runs a streaming
+decoder over fuzzed input pieces and output slices, checks the streaming
+contract on every call and reports the result a one-shot decoder gives.
 `src/policies.rs` serves the `_accel` targets: the backend policies they
 compare (`accel::set_policy` is process-wide; libFuzzer runs one input at a
 time, and each harness restores the policy it found).
