@@ -64,7 +64,8 @@ struct Node {
 #[derive(Clone)]
 pub(super) struct Optimal {
     chains: Chains,
-    /// The most candidates of a search.
+    /// The most candidates of a search. Those with many equal bytes count
+    /// as several, so no input makes a search much longer.
     depth: usize,
     nodes: Vec<Node>,
     /// The size of the rest of the cluster from each position on. What comes
@@ -134,6 +135,7 @@ impl Optimal {
             if u32_at(window, from) == first {
                 let distance = at - from;
                 let start = at - common_before(window, from, at, low);
+                tries = tries.saturating_sub((at - start) / WORK);
                 let nodes = &mut self.nodes[start - low..=at - low];
                 // It only helps if it has the byte behind the match that is
                 // known for its start.
@@ -158,7 +160,7 @@ impl Optimal {
                     if best.is_none_or(|best| found.end() > best.end()) {
                         best = Some(found);
                     }
-                    tries = tries.saturating_sub(found.len / WORK);
+                    tries = tries.saturating_sub((found.end() - at) / WORK);
                 }
             }
             if tries <= 1 {
@@ -185,8 +187,8 @@ impl Optimal {
     }
 
     /// Finds the matches that overlap `first`, and those that overlap them.
-    /// None starts at `stop` or later. Adds the best way to use them to
-    /// `sequences`, whose data starts `base` bytes before the window.
+    /// Adds the best way to use them to `sequences`, whose data starts `base`
+    /// bytes before the window. No match in it starts at `stop` or later.
     /// Returns the end of the last one.
     fn cluster(
         &mut self,
@@ -197,14 +199,15 @@ impl Optimal {
         sequences: &mut Sequences<'_>,
     ) -> usize {
         let low = search.low;
-        let stop = stop.min(low + CLUSTER - NICE);
+        // Beyond this position, no more matches are looked for.
+        let far = stop.min(low + CLUSTER - NICE);
         let mut found = first;
         let mut single = true;
         'grow: while found.len < NICE && found.end() < search.end {
             // A match that ends later has the byte behind this one, so it
             // is around one of the last 3 bytes or starts there.
             let end = found.end();
-            for at in end - 3..end.min(stop) {
+            for at in end - 3..end.min(far) {
                 self.chains.insert(search.window, at);
                 let next = if at == end - 3 {
                     if single {
@@ -216,7 +219,7 @@ impl Optimal {
                 };
                 if let Some(next) = next {
                     if next.len < NICE {
-                        self.note(low, at.max(next.start), &next);
+                        self.note(low, at, &next);
                     }
                     found = next;
                     single = false;
@@ -234,6 +237,11 @@ impl Optimal {
         } else {
             found.start
         };
+        // A match goes on at each position up to its end, but none may start
+        // so late.
+        if stop < end {
+            self.nodes[stop - low..end - low].fill(Node::default());
+        }
         self.choose(end - low);
         let mut at = low;
         while at < end {
@@ -255,6 +263,7 @@ impl Optimal {
 
     /// Finds the best step for each of `count` positions.
     fn choose(&mut self, count: usize) {
+        // There is room for the longest step from the last position.
         self.sizes[count..count + NICE].fill(0);
         // The literals from here on, and when their length takes another
         // byte.

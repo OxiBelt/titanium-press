@@ -53,17 +53,17 @@ pub(super) fn common(data: &[u8], a: usize, b: usize, end: usize) -> usize {
 pub(super) fn common_before(data: &[u8], a: usize, b: usize, low: usize) -> usize {
     let most = a.min(b - low);
     let mut len = 0;
-    if a >= 8 {
-        let differs = u64_at(data, a - 8) ^ u64_at(data, b - 8);
-        len = (differs.leading_zeros() / 8) as usize;
-        if len < 8 || most <= 8 {
-            return len.min(most);
+    while len < most && a - len >= 8 {
+        let differs = u64_at(data, a - len - 8) ^ u64_at(data, b - len - 8);
+        if differs != 0 {
+            return most.min(len + (differs.leading_zeros() / 8) as usize);
         }
+        len += 8;
     }
     while len < most && data[a - len - 1] == data[b - len - 1] {
         len += 1;
     }
-    len
+    len.min(most)
 }
 
 /// The sequences of a block, or of a part of it, as they are stored.

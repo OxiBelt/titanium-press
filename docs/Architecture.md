@@ -682,6 +682,18 @@ blocks of 64 KiB. Independent blocks have no history before their start.
   last position of the same hash. The hash covers 5 bytes, because a match
   of 4 gains only one byte. After 64 positions without a match the steps
   grow, so data without matches goes fast.
+- Levels 3 to 12 (`encode/optimal.rs`) search hash chains. A match that no
+  other one overlaps at its end is taken as it is. For a cluster of matches
+  that overlap, the parser goes backward and finds the smallest size of the
+  rest from each position on. That needs little: the distance always takes
+  two bytes, so only the match that ends last is worth knowing at a
+  position, and the rest of a match is a match as well. So cutting it only
+  pays within its last 3 bytes, or to a length that fits in the token.
+- To find all matches that go beyond the end of one, a search looks at its
+  last 3 bytes and the one behind them, and goes backward and forward from
+  there. Only the last 2 positions need searches of their own. So the depth
+  of the search, which is all that differs between these levels, is not
+  spent on the positions inside of a match.
 
 ## Several threads
 
