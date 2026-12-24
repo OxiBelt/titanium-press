@@ -147,6 +147,17 @@ sources = [
   "crates/titanium-press/src/deflate/window.rs",
 ]
 
+# The xz decoders, also on several threads, which share their queue with
+# the DEFLATE decoder. The files come from the writer of the crate's tests.
+[targets.xz_decode]
+topic = "xz"
+sources = [
+  "crates/titanium-press/src/xz/**",
+  "crates/titanium-press/src/checksum/**",
+  "crates/titanium-press/src/deflate/parallel/mod.rs",
+  "crates/titanium-press/tests/common/xz/writer.rs",
+]
+
 [targets.bzip2_decode]
 topic = "bzip2"
 sources = [
