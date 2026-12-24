@@ -5,8 +5,9 @@
 //! streams by their leading magic bytes ([`Format::detect`]), and decodes
 //! and encodes raw DEFLATE ([`deflate`]) and its [`zlib`] and [`gzip`]
 //! containers, Zstandard ([`zstd`]), Brotli ([`brotli`]), [`bzip2`] and LZ4
-//! frames ([`lz4`]). The [`stream`] traits cover the streaming decoders and
-//! encoders of every format, and `io` has `std::io` adapters over them. See the
+//! frames ([`lz4`]). It also decodes [`xz`] files. The [`stream`] traits cover
+//! the streaming decoders and encoders of every format, and `io` has
+//! `std::io` adapters over them. See the
 //! [roadmap](https://github.com/OxiBelt/titanium-press/blob/main/docs/Roadmap.md).
 //!
 //! # `no_std`
@@ -43,6 +44,7 @@ pub mod lz4;
 #[cfg(feature = "tokio")]
 pub mod pool;
 pub mod stream;
+pub mod xz;
 pub mod zlib;
 pub mod zstd;
 

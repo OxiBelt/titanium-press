@@ -11,7 +11,7 @@ use common::text;
 use titanium_press::deflate::{self, DecodeError, Deflater, InflateOptions, Inflater, Level};
 use titanium_press::io::{DecodeReader, EncodeWriter};
 use titanium_press::stream::{Decode, Encode};
-use titanium_press::{brotli, gzip, zlib, zstd};
+use titanium_press::{brotli, gzip, xz, zlib, zstd};
 
 /// A Zstandard frame of "hello" as a single raw block, without a checksum.
 const ZSTD_HELLO: &[u8] = b"\x28\xB5\x2F\xFD\x20\x05\x29\x00\x00hello";
@@ -238,6 +238,25 @@ fn reads_gzip_members_to_the_end_of_the_source() {
     let mut reader = DecodeReader::new(&stream[..], gzip::Decoder::new());
     let error = read_all(&mut reader, 100).unwrap_err();
     assert_eq!(cause(&error), Some(&DecodeError::TrailingData));
+}
+
+#[test]
+fn reads_xz_streams_to_the_end_of_the_source() {
+    // Two streams of the `xz` program with padding between them.
+    let file = include_bytes!("data/xz/text-blocks.xz");
+    let mut stream = [&file[..], &[0; 8], file].concat();
+    let data = text(20_000, 7).repeat(2);
+    for size in [1, 100, 1 << 16] {
+        let mut reader = DecodeReader::new(&stream[..], xz::Decoder::new());
+        assert!(read_all(&mut reader, size).unwrap() == data);
+    }
+    stream.extend_from_slice(b"rest");
+    let mut reader = DecodeReader::new(&stream[..], xz::Decoder::new());
+    let error = read_all(&mut reader, 100).unwrap_err();
+    assert_eq!(cause(&error), Some(&DecodeError::TrailingData));
+    let mut reader = DecodeReader::new(&file[..5000], xz::Decoder::new());
+    let error = read_all(&mut reader, 100).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::UnexpectedEof);
 }
 
 /// A source that must not be asked for more once `data` is consumed, like

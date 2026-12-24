@@ -8,8 +8,8 @@ it.
 
 | Crate | Published | Status |
 |---|---|---|
-| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection and the DEFLATE, zlib, gzip, Zstandard, Brotli and bzip2 decoders and encoders implemented; other codecs planned |
-| `titanium-press-e2e` | No (test tooling) | The [Docker end-to-end](../tests/e2e/README.md) peer; compresses and decompresses gzip, zlib, Zstandard, Brotli and bzip2, the first two also through the pools |
+| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection, the DEFLATE, zlib, gzip, Zstandard, Brotli, bzip2 and LZ4 decoders and encoders and the xz decoder implemented; the xz encoder planned |
+| `titanium-press-e2e` | No (test tooling) | The [Docker end-to-end](../tests/e2e/README.md) peer; compresses and decompresses gzip, zlib, Zstandard, Brotli, bzip2 and LZ4, the first two also through the pools |
 
 The project starts with a single published crate. Splitting a format into
 a crate of its own (for example to let applications depend on one decoder
@@ -537,6 +537,54 @@ The parse of a segment starts once all of it is there or at a flush, so the
 output does not depend on how the input is split. The tables take between 128
 KiB and 32 MiB at levels 0 to 9, and about 100 to 150 MiB at 10 and 11; an
 input of up to 1 MiB takes tables for its size only if its length is known.
+
+## xz decoder
+
+`titanium_press::xz` decodes the xz container and the LZMA2 compression in
+it; the encoder does not exist yet. The parts of the decoder:
+
+- `header.rs` and `index.rs` read the container and check every size,
+  padding byte, reserved bit and CRC, as strictly as liblzma. The index
+  lists the sizes of all blocks and can be as long as the stream, so it is
+  not stored: a SHA-256 of the sizes that it lists must be that of the
+  sizes that the blocks had.
+- `decode/machine.rs` is the one state machine that reads streams, blocks
+  and chunks and finds every error. The streaming decoder and the one-shot
+  function both run it. They differ only in the sink that takes the output
+  (`decode/sink.rs`), so they agree about data, errors and limits however
+  the input is split.
+- `decode/lzma.rs` and `decode/range.rs` decode the LZMA data of a chunk.
+  A chunk has at most 64 KiB of it and is decoded only when all of it is
+  there. So the inner loop does not have to stop for input, only for
+  output, at any byte. It reads zeros after the end of the data, and the
+  caller finds out before it takes the result.
+- `filter/` undoes the Delta and BCJ filters: over a whole block at once,
+  or in pieces, where the last bytes wait until it is known what follows
+  them.
+
+Nearly all the time goes into the decoding of single bits, each with a
+model that depends on the bits before it. The bits of literals, lengths and
+distances cannot be predicted well, so they are decoded without a branch,
+and both models that may come next are loaded before the bit is known.
+Only the decisions between kinds of symbols are branches. The tables have
+sizes that are powers of two, so that a masked index needs no bounds check.
+
+The memory follows from the data and not from what a header claims:
+
+- The one-shot function decodes into the output vector, which is also the
+  dictionary. The vector grows chunk by chunk. A chunk header can claim
+  2 MiB of output that is not there, so a step of the decoder is never
+  longer than what the data of the chunk can decode to.
+- The streaming decoder keeps its latest output in a window as large as the
+  dictionary. It starts with 64 KiB and doubles when the output has filled
+  it; at its full size it becomes a ring. A stream that is long enough can
+  still fill the dictionary that it declares, up to 4 GiB, so
+  `DecodeOptions::max_dictionary` limits that. The parts of a chunk that
+  came in pieces and the data in the filters are at most 64 KiB each, in
+  vectors that may have room for twice as much.
+- LZMA2 can expand data about 7000 times. `DecodeOptions::max_output` is
+  exact, as for the other formats, and every decoder finds it at the same
+  byte: an error in the data behind the limit is not reported.
 
 ## bzip2 decoder
 

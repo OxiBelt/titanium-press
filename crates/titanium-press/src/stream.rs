@@ -13,6 +13,7 @@
 //! | gzip | [`gzip::Decoder`] | [`gzip::Encoder`] |
 //! | Zstandard | [`zstd::Decoder`] | [`zstd::Encoder`] |
 //! | Brotli | [`brotli::Decoder`] | [`brotli::Encoder`] |
+//! | xz | [`xz::Decoder`] | |
 //! | bzip2 | [`bzip2::Decoder`] | [`bzip2::Encoder`] |
 //! | LZ4 frames | [`lz4::Decoder`] | [`lz4::Encoder`] |
 //!
@@ -46,7 +47,7 @@ use alloc::vec::Vec;
 use crate::deflate::{self, DecodeError, Progress};
 #[cfg(feature = "tokio")]
 use crate::pool;
-use crate::{brotli, bzip2, gzip, lz4, zlib, zstd};
+use crate::{brotli, bzip2, gzip, lz4, xz, zlib, zstd};
 
 mod sealed {
     /// Keeps the traits to the types of this crate.
@@ -150,6 +151,7 @@ decode!(zlib::Decoder, []);
 decode!(gzip::Decoder, [accepts_input]);
 decode!(zstd::Decoder, [accepts_input]);
 decode!(brotli::Decoder, []);
+decode!(xz::Decoder, [accepts_input]);
 decode!(bzip2::Decoder, [accepts_input]);
 decode!(lz4::Decoder, [accepts_input]);
 #[cfg(feature = "tokio")]
@@ -268,6 +270,20 @@ mod tests {
         let options = bzip2::DecodeOptions::default();
         let data = bzip2::decompress(&stream, &options);
         assert_eq!(data.unwrap(), b"hello, world");
+    }
+
+    #[test]
+    fn an_xz_decoder_decodes_through_the_trait() {
+        // An empty stream, as the `xz` program writes it.
+        let stream = b"\xfd7zXZ\0\0\x04\xe6\xd6\xb4\x46\0\0\0\0\x1c\xdf\x44\x21\
+            \x1f\xb6\xf3\x7d\x01\0\0\0\0\x04YZ";
+        let options = xz::DecodeOptions {
+            multi_stream: false,
+            ..xz::DecodeOptions::default()
+        };
+        let input = [stream, &b"rest"[..]].concat();
+        let decoder = xz::Decoder::with_options(options);
+        assert_eq!(decode(decoder, &input), (Vec::new(), stream.len()));
     }
 
     #[test]
