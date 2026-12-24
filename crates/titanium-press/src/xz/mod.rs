@@ -33,6 +33,8 @@ mod filter;
 mod header;
 mod index;
 
+#[cfg(feature = "std")]
+pub use decode::decompress_parallel;
 pub use decode::{DecodeOptions, Decoder, decompress};
 pub use error::FormatError;
 

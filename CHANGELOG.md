@@ -13,6 +13,11 @@ published crate of the workspace (docs/Maintenance.md#releases).
   files of several blocks and streams, and it verifies all sizes, checks
   and the index. `xz::DecodeOptions` limits the output and the dictionary.
   `DecodeError` has the new variant `Xz` for the errors of the format.
+- `titanium-press`: `xz::decompress_parallel` decodes a whole xz file on
+  several threads, with the data or the error of `xz::decompress`. A thread
+  can start at every stream and block, and where the LZMA2 dictionary is
+  reset inside a block. `xz -T0` writes files with several blocks. It needs
+  the `std` feature.
 - `titanium-press`: `checksum::Crc64` and `checksum::Sha256`, the larger
   checks of xz files. Both are incremental, and `Crc64::append` joins the
   checksums of parts of a stream that were computed apart.
