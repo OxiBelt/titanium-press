@@ -95,6 +95,15 @@ impl Segments {
         }
     }
 
+    /// The encoder in `segments`, if it has these settings, or else a new one
+    /// there.
+    pub(crate) fn reuse(segments: &mut Option<Self>, config: Config) -> &mut Self {
+        if segments.as_ref().is_some_and(|old| old.config != config) {
+            *segments = None;
+        }
+        segments.get_or_insert_with(|| Self::new(config))
+    }
+
     /// Starts a segment at `data[start..]`, after its history. The data goes
     /// on to the end of the first block at least. `first` says that it is the
     /// first segment of a frame, and `follows` that it comes right after the

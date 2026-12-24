@@ -321,8 +321,8 @@ after the other.
 ## Zstandard encoder
 
 `zstd::Encoder` takes the input in pieces and `zstd::compress` as a whole.
-Both write one frame, in blocks of 128 KiB, at a `Level` from 1 to 12. The
-modules, in `encode`:
+Both write one frame, or several if asked ([below](#several-frames)), in
+blocks of 128 KiB, at a `Level` from 1 to 12. The modules, in `encode`:
 
 - `level`: the settings of each level. Those of the match finders are like
   the ones of the reference implementation.
@@ -370,6 +370,33 @@ A decoder does not notice any of this: the frame has one window, and
 matches just do not reach behind the history at the start of a segment. An
 encoder does not know the last offsets there, so it does not refer to them
 until it has set them itself.
+
+### Several frames
+
+A decoder needs the data before a segment for its history, so it cannot
+start there. It can start at a frame. With a frame size
+(`EncodeOptions::frame_size`), `zstd::compress_with` ends the frame after so
+many bytes of input and starts another one, as if each part of the input was
+compressed on its own. Then every frame forgets the data before it, which
+costs space, more at higher levels: for the Silesia corpus from 0.02% at
+level 1 to 0.3% at level 12 with 16 MiB, and from 0.1% to 1.9% with 4 MiB.
+
+The segments start over with every frame, so nothing changes for the
+threads of `zstd::compress_parallel_with`. Their jobs end where a segment or
+a frame does, and frames that are shorter than a segment go together.
+
+To decode several frames at the same time, it helps to know how long the
+content of each one is. The header says so, but it comes first. So with a
+frame size, the streaming encoder holds the blocks of a frame back until its
+end. A `flush` cannot wait for that. Then the header goes out without the
+size, and the other blocks follow as they are made. The frame itself goes
+on, so that a flush costs no more space than without frames. Frames of more
+than 128 MiB are never held back, which bounds the memory.
+
+Nothing in the format tells whether another frame comes. So the streaming
+encoder also keeps the last byte of a frame until the next one goes out. A
+program that stops in between then leaves a truncated stream, and not a
+valid one with part of the data.
 
 ## DEFLATE encoder
 

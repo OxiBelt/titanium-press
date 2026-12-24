@@ -900,14 +900,22 @@ fn pool_contexts() -> Vec<Vec<u8>> {
 /// Data for each level of the Zstandard encoder, some of it in pieces, with
 /// flushes or a checksum.
 fn zstd_roundtrip() -> Vec<Vec<u8>> {
-    (0..12)
+    (0..18)
         .map(|i| {
-            let mut seed = vec![i, i % 4, i / 4];
+            // The last six have a frame size, and use several threads.
+            let frames = i >= 12;
+            let flags = if frames { 16 | 4 << (i % 2) } else { 0 };
+            let mut seed = vec![i, flags + i % 4, i / 4];
             put_short_field(
                 &mut seed,
                 [&[][..], &[100, 7], &[0; 60]][usize::from(i) % 3],
             );
-            seed.extend(sample(3000 * usize::from(i) + 20));
+            if frames {
+                // One less than half a segment, a whole one and a bit more.
+                let sizes = [[0x1F, 0xFE], [0x3F, 0xFF], [0x50, 0]];
+                seed.extend(sizes[usize::from(i) % 3]);
+            }
+            seed.extend(sample(3000 * usize::from(i % 12) + 20));
             seed
         })
         .collect()

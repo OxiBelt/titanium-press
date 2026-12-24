@@ -6,10 +6,14 @@
 //! with a [`Dictionary`] need it again.
 //!
 //! [`compress`] encodes a whole input into one frame, and [`Encoder`] input
-//! that comes in pieces, at a [`Level`] from 1 to 12.
+//! that comes in pieces, at a [`Level`] from 1 to 12. With a
+//! [`frame_size`](EncodeOptions::frame_size), [`compress_with`] and the
+//! encoder start a new frame after so much input, for decoders that can use
+//! several threads then.
 //!
-//! With the `std` feature, `compress_parallel` and `decompress_parallel` do
-//! the same as [`compress`] and [`decompress`] on several threads.
+//! With the `std` feature, `compress_parallel`, `compress_parallel_with` and
+//! `decompress_parallel` do the same as [`compress`], [`compress_with`] and
+//! [`decompress`] on several threads.
 
 mod codes;
 mod decode;
@@ -23,7 +27,7 @@ mod prefetch;
 pub use decode::decompress_parallel;
 pub use decode::{DecodeOptions, Decoder, decompress, decompress_with_dictionary};
 pub use dictionary::Dictionary;
+pub use encode::{EncodeOptions, Encoder, EncoderBuilder, Level, compress, compress_with};
 #[cfg(feature = "std")]
-pub use encode::compress_parallel;
-pub use encode::{Encoder, EncoderBuilder, Level, compress};
+pub use encode::{compress_parallel, compress_parallel_with};
 pub use error::FormatError;
