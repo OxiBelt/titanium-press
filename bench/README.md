@@ -108,7 +108,8 @@ See the [DEFLATE experiment notes](research/deflate.md).
 ## Several threads
 
 `--threads` measures `gzip::compress_parallel` and
-`gzip::decompress_parallel` by the number of threads:
+`gzip::decompress_parallel` by the number of threads, or with
+`--format brotli` those of `brotli`:
 
 ```sh
 cargo run --release --manifest-path bench/Cargo.toml -- \
@@ -117,15 +118,23 @@ cargo run --release --manifest-path bench/Cargo.toml -- \
 ```
 
 Each path is one input. The files of a directory are joined. A path that
-ends in `.gz` is a stream to decode, for instance one of pigz. Every
-output is compared with that of the serial functions first.
+ends in `.gz`, or `.br`, is a stream to decode, for instance one of pigz or
+brotli. Every output is compared with that of the serial functions first.
+Without `--levels`, the levels are 1 and 6.
 
 `call_ms` is the median time of one call, `call_best_ms` the least. The
 time ends when the output is there: that to free it is not included.
 `apart_ms` is the same work on as many threads without a joint: they
-compress the 1 MiB segments of the input, or decode a stream for each,
-and keep what they get. It shows how far the machine itself scales, for
-instance with two threads per core. The difference of the two is what one
-stream costs: for `compress` to join the output, for `decompress` also to
-decode without the window and to fill it in later. Both include the start
-of the threads.
+compress units of the input, or decode a stream for each, and keep what
+they get. A unit is a segment of 1 MiB; for Brotli each is a stream of its
+own, whose encoder does not know the data before it. It shows how far the
+machine itself scales, for instance with two threads per core. The
+difference of the two is what one stream costs: for `compress` to divide the
+input and to join the output, for `decompress` to find the places to start
+at and, for gzip, to decode without the window and to fill it in later. Both
+include the start of the threads.
+
+Brotli streams can be decoded on several threads only from one stripe to the
+next. The encoder starts one after every 16 MiB of input at levels 0 to 4, 32
+MiB at 5 to 9 and 64 MiB at 10 and 11, so an input has to have as many of
+them as there are threads.
