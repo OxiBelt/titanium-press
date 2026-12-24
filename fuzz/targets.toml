@@ -115,6 +115,15 @@ sources = [
   "crates/titanium-press/src/checksum/xxh64.rs",
 ]
 
+[targets.bzip2_decode]
+topic = "bzip2"
+sources = [
+  "crates/titanium-press/src/bzip2/mod.rs",
+  "crates/titanium-press/src/bzip2/crc.rs",
+  "crates/titanium-press/src/bzip2/decode/**",
+  "crates/titanium-press/src/checksum/crc32.rs",
+]
+
 # The std::io adapters over every format. The codecs under them have the
 # targets above.
 [targets.io_adapters]

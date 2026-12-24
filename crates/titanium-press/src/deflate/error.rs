@@ -4,7 +4,7 @@
 
 use core::fmt;
 
-use crate::zstd;
+use crate::{bzip2, zstd};
 
 /// Why a compressed stream could not be decoded.
 ///
@@ -39,13 +39,14 @@ pub enum DecodeError {
     /// A match refers to data before the start of the stream (or of the
     /// preset dictionary), or farther back than the window allows.
     DistanceTooFarBack,
-    /// The decoded data would exceed the caller's
-    /// [`max_output`](super::InflateOptions::max_output).
+    /// The decoded data would exceed the `max_output` of the caller's
+    /// options.
     OutputLimit,
     /// The input of a one-shot decoder ended before the end of the stream.
     Truncated,
     /// A one-shot decoder found bytes after the end of the stream, or a
-    /// gzip decoder found bytes that do not start another member.
+    /// decoder that reads several gzip members, Zstandard frames or bzip2
+    /// streams found bytes that do not start another one.
     TrailingData,
     /// The container names a compression method other than DEFLATE (8).
     UnsupportedMethod,
@@ -68,8 +69,8 @@ pub enum DecodeError {
         actual: u32,
     },
     /// The checksum of the decoded data (Adler-32 for zlib, CRC-32 for
-    /// gzip, the low 32 bits of XXH64 for Zstandard) does not match the
-    /// one in the stream.
+    /// gzip, the low 32 bits of XXH64 for Zstandard, that of a block or of
+    /// all blocks for bzip2) does not match the one in the stream.
     ChecksumMismatch {
         /// The checksum stored in the stream.
         expected: u32,
@@ -100,6 +101,8 @@ pub enum DecodeError {
     },
     /// A Zstandard frame is malformed.
     Zstd(zstd::FormatError),
+    /// The input is not a valid bzip2 stream.
+    Bzip2(bzip2::FormatError),
 }
 
 impl fmt::Display for DecodeError {
@@ -151,6 +154,7 @@ impl fmt::Display for DecodeError {
                 );
             }
             Self::Zstd(error) => return write!(f, "invalid Zstandard frame: {error}"),
+            Self::Bzip2(error) => return error.fmt(f),
         };
         f.write_str(message)
     }
