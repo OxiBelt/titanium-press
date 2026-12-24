@@ -299,6 +299,37 @@ fn a_stripe_has_to_end_where_the_next_one_starts() {
 }
 
 #[test]
+fn the_stream_has_to_end_with_the_last_stripe() {
+    let mut random = random(13);
+    let mut stream = Stream::new(0);
+    // It is stored as it is, so the marker starts with a byte.
+    let noise: Vec<u8> = (0..600).map(|_| random(256) as u8).collect();
+    stream.block(&noise, &[LITERALS]);
+    stream.marker();
+    let marker = stream.out.len() - MARKER_LEN;
+    stream.block(&text(9), &[LITERALS]);
+    let (data, out) = stream.finish();
+    let check = |out: &[u8], expected| {
+        assert!(decompress(out, &DecodeOptions::default()) == expected);
+        assert!(decode_parallel(out, 1) == expected.ok());
+    };
+    check(&out, Ok(data));
+
+    // The empty meta-block at the end is one of metadata, not the last one.
+    let mut open = out.clone();
+    *open.last_mut().unwrap() = 0b0110;
+    check(&open, Err(DecodeError::Truncated));
+
+    // The marker is in the last meta-block, whose header has one bit more:
+    // the bits in front of its length, in one byte, and that of 18 bytes.
+    let mut closed = out;
+    let header = &mut closed[marker - 2..marker];
+    assert_eq!(header, (0b01_0110 | 17_u16 << 6).to_le_bytes());
+    header.copy_from_slice(&(0b010_1101 | 17_u16 << 7).to_le_bytes());
+    check(&closed, Err(DecodeError::TrailingData));
+}
+
+#[test]
 fn markers_have_to_fit_together() {
     let layout = Layout {
         window_bits: 10,

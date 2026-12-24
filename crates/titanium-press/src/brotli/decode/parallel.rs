@@ -14,7 +14,8 @@
 //!
 //! So one stripe after the other is what the serial decoder makes of the
 //! same input if none has failed, if each one has filled its place and used
-//! all of its input, and if the two bytes in front of it are the right ones.
+//! all of its input, if the stream ends with the last one and not before,
+//! and if the two bytes in front of each are the right ones.
 //! In every other case the serial decoder decodes the whole stream. So the
 //! markers decide how long it takes, but never what the result is.
 
@@ -39,8 +40,10 @@ const MIN_STRIPE: usize = if cfg!(fuzzing) { 1 << 10 } else { 1 << 20 };
 /// left to one thread: nearly all it does is to copy the same bytes, and
 /// the claim may be wrong.
 const MAX_RATIO: usize = 1024;
-/// After so much output, a thread looks whether another one has failed.
-const STEP: usize = MIN_STRIPE;
+/// After so much output or input, a thread looks whether another one has
+/// failed.
+const OUTPUT_STEP: usize = MIN_STRIPE;
+const INPUT_STEP: usize = MIN_STRIPE / 16;
 
 /// Decodes a whole Brotli stream on up to `threads` threads, one of which
 /// is the calling one.
@@ -48,7 +51,7 @@ const STEP: usize = MIN_STRIPE;
 /// The result, or the error, is the same as that of [`decompress`]. Only
 /// streams of the encoder of this crate can be decoded faster than by one
 /// thread, and only long ones: one thread decodes a [stripe], and a stream
-/// has one for each 1 to 64 MiB of output, which depends on the level.
+/// has one for each 16 to 64 MiB of output, which depends on the level.
 /// Other streams take the time of one thread. One that is made to look
 /// like the first kind can take twice as long. More threads than processors
 /// save no more time.
@@ -163,7 +166,6 @@ fn decode_stripes(input: &[u8], stripes: &[Stripe], threads: NonZeroUsize) -> Op
             let Some((stripe, place)) = lock(&places).next() else {
                 break;
             };
-            let input = &input[stripe.input.clone()];
             if !decode_stripe(&mut core, input, window, stripe, place, &failed) {
                 failed.store(true, Ordering::Relaxed);
             }
@@ -175,10 +177,10 @@ fn decode_stripes(input: &[u8], stripes: &[Stripe], threads: NonZeroUsize) -> Op
     (!failed.into_inner() && stripes.iter().all(follows)).then_some(output)
 }
 
-/// Decodes `input`, which is that of `stripe`, to its `place` in the output.
+/// Decodes a stripe of the stream `input` to its `place` in the output.
 /// Returns whether that filled the place and took all of the input, up to
-/// the end of the stream or to where the next stripe starts. Gives up if
-/// another one has `failed`.
+/// where the next stripe starts, or up to the end of the stream if there is
+/// none. Gives up if another one has `failed`.
 fn decode_stripe(
     core: &mut Core,
     input: &[u8],
@@ -187,6 +189,8 @@ fn decode_stripe(
     place: &mut [u8],
     failed: &AtomicBool,
 ) -> bool {
+    let is_last = stripe.input.end == input.len();
+    let input = &input[stripe.input.clone()];
     if stripe.output.start == 0 {
         core.reset();
     } else {
@@ -198,26 +202,29 @@ fn decode_stripe(
     };
     let older = empty_window();
     let (mut consumed, mut written) = (0, 0);
-    loop {
-        let room = place.len().min(written + STEP);
+    while !failed.load(Ordering::Relaxed) {
+        let given = input.len().min(consumed + INPUT_STEP);
+        let room = place.len().min(written + OUTPUT_STEP);
         let mut output = Output {
             bytes: &mut place[..room],
             at: written,
             window: &older,
             missing,
         };
-        let Ok(status) = core.run(input, &mut consumed, &mut output) else {
+        let Ok(status) = core.run(&input[..given], &mut consumed, &mut output) else {
             return false;
         };
         written = output.at;
         let is_full = written == place.len();
         match status {
-            Status::NeedsOutput if is_full || failed.load(Ordering::Relaxed) => return false,
+            Status::NeedsOutput if is_full => return false,
             Status::NeedsOutput => {}
-            Status::NeedsInput => return is_full && core.is_between_blocks(),
-            Status::Done => return is_full && consumed == input.len(),
+            Status::NeedsInput if given < input.len() => {}
+            Status::NeedsInput => return is_full && !is_last && core.is_between_blocks(),
+            Status::Done => return is_full && is_last && consumed == input.len(),
         }
     }
+    false
 }
 
 /// So many zeros, or `None` if there is not enough memory. The number comes
