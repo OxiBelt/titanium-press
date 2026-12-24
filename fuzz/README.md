@@ -41,10 +41,10 @@ however their input is split. `src/stream.rs` serves the DEFLATE family:
 the encoders of the three containers behind one type, decoder options read
 from the input and a driver, also for Brotli, that runs a streaming decoder
 over fuzzed input pieces and output slices, checks the streaming contract on
-every call and reports the result a one-shot decoder gives. `src/policies.rs` serves the
-`_accel` targets: the backend policies they compare (`accel::set_policy`
-is process-wide; libFuzzer runs one input at a time, and each harness
-restores the policy it found).
+every call and reports the result a one-shot decoder gives.
+`src/policies.rs` serves the `_accel` targets: the backend policies they
+compare (`accel::set_policy` is process-wide; libFuzzer runs one input at a
+time, and each harness restores the policy it found).
 
 The DEFLATE-family harnesses bound their work so that every run stays
 fast: they decode streams of at most 64 KiB with an output limit of at

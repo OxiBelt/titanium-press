@@ -8,8 +8,8 @@ it.
 
 | Crate | Published | Status |
 |---|---|---|
-| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection and the DEFLATE, zlib and gzip decoders and encoders implemented; other codecs planned |
-| `titanium-press-e2e` | No (test tooling) | The [Docker end-to-end](../tests/e2e/README.md) peer; compresses and decompresses gzip and zlib, also through the pools |
+| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection and the DEFLATE, zlib, gzip and Brotli decoders and encoders implemented; other codecs planned |
+| `titanium-press-e2e` | No (test tooling) | The [Docker end-to-end](../tests/e2e/README.md) peer; compresses and decompresses gzip, zlib and Brotli, the first two also through the pools |
 
 The project starts with a single published crate. Splitting a format into
 a crate of its own (for example to let applications depend on one decoder
@@ -310,6 +310,83 @@ links for messages up to 8 KiB. All inserted positions fit that table,
 so the choices are identical to streaming with 32,768 links.
 See the [encoder measurements](../bench/research/deflate.md).
 
+## Brotli decoder
+
+`titanium_press::brotli` decodes Brotli (RFC 7932); it is implemented, in
+`brotli/decode/`. Windows of more than 24 bits, an extension of the format,
+are an error. The parts:
+
+- `header` reads the header of a meta-block, `prefix` the prefix codes in it,
+  and `huffman` makes the tables to decode with. The codes of Brotli are
+  complete, so every table entry has a meaning. An entry holds the bits to
+  take, extra bits included, so a symbol takes one lookup, or two if its code
+  is long. The tables stay in vectors that later meta-blocks use again.
+- `block`: what the commands of a meta-block are decoded with. It knows
+  nothing of the output, so all loops share it.
+- `core`: the state machine. As in the DEFLATE decoder, each step either
+  completes or leaves the state untouched, so input and output can be split
+  anywhere.
+- `fast`: the loop for the middle of the stream. It takes eight bytes of
+  input at a time, copies in chunks that may write past the end of a copy,
+  and stops before anything that needs the state machine: the end of a block
+  or of the input, or the last bytes of the output.
+- `dictionary`: the words of the format's static dictionary, as the file
+  `dictionary.bin`, and their 121 transforms.
+
+The output and the errors have the types of the DEFLATE family: `Progress`,
+`Status` and `DecodeError`, whose variant `Brotli` has the reason
+(`brotli::FormatError`). The streaming `Decoder` keeps its history in the
+`Window` of the DEFLATE decoder. It grows in powers of two up to the size
+that the stream asks for, but not beyond twice the output so far, so a
+header alone cannot make the decoder take 16 MiB. The one-shot `decompress`
+decodes into a growing vector that is its own history. It grows in steps of
+at most 256 KiB of zeros, so a short stream that claims a long output cannot
+make it take much more memory than it writes.
+
+## Brotli encoder
+
+`brotli::Encoder` (streaming) and `brotli::compress` (one shot) compress at
+a `brotli::Level` from 0 to 11, in `brotli/encode/`. The level fixes the
+window, from 256 KiB to 16 MiB.
+
+- Segments: a meta-block holds 1 MiB of input, or less at the end and at a
+  `flush`. Its commands depend on its own bytes, on the window before it and
+  on its place in the stream, but not on how the segments before it were
+  parsed or written: the last distances do not count at its start, no
+  symbol statistics are carried over, and what a table holds of the window
+  does not depend on the parse. An empty metadata block of at most 2 bytes
+  makes it end at a byte boundary. So encoders that each write some segments
+  give the bytes of a single one when their outputs are joined. That is
+  tested as such and is the ground of `compress_parallel`.
+- Stripes: some segments in a row, 16 MiB of input at levels 0 to 4, 32 MiB
+  at 5 to 9 and 64 MiB at 10 and 11. No copy goes back over the start of a
+  stripe. Behind each one, if there is more than one, a metadata block of 18
+  bytes says where it started (`marker`), which decoders have to skip, so
+  the stream is a usual one. Compared with an encoder without stripes, that
+  costs 0.04 to 0.15% of the size of the joined Silesia corpus (212 MB), and
+  at most 0.34% for one of its files.
+- `finder` (levels 0 to 9): greedy parsing with a table of the latest
+  position of each hash at levels 0 to 2, and lazy parsing from rows of the 8
+  to 256 latest positions of each hash at levels 3 to 9. Every position (at
+  levels 0 and 1 every fourth and second one) enters, whatever the parse
+  does. The bytes of a table entry that are not the position are more bits of
+  the hash, so most wrong candidates are never read.
+- `optimal` (levels 10 and 11): all useful copies of a segment and the words
+  of the static dictionary, then a shortest path at prices that are learned
+  from the commands of the pass before.
+- `writer`: from commands to bits. It picks the distance parameters, divides
+  literals, commands and distances into blocks, joins similar histograms and
+  makes the context maps, as far as the level goes: one code for each
+  category at levels 0 to 3, blocks in one pass from 4 and contexts from 5
+  on, and many rounds at 10 and 11. Costs are integers, so the output is the
+  same on every machine. A meta-block is never more than a few bytes longer
+  than its input, since the uncompressed form is always at hand.
+
+The parse of a segment starts once all of it is there or at a flush, so the
+output does not depend on how the input is split. The tables take between 128
+KiB and 32 MiB at levels 0 to 9, and about 100 to 150 MiB at 10 and 11; an
+input of known length takes tables for its size only.
+
 ## Several threads
 
 With the `std` feature, `deflate::deflate_parallel`,
@@ -403,6 +480,38 @@ Decompression:
   memory on demand, only what is written counts. Output that finds no room
   there is put together with the rest at the end, so for a moment it is in
   memory twice.
+
+### Brotli
+
+`brotli::compress_parallel` and `brotli::decompress_parallel` do the same for
+Brotli, in `brotli/encode/parallel.rs` and `brotli/decode/parallel.rs`.
+
+- Compression: a job is one or more [segments](#brotli-encoder), more with
+  the size of the input for each thread. A thread enters the window before a
+  job into its tables first, at the higher levels up to 4 MiB, or 16 MiB at
+  10 and 11, so jobs of several segments pay for that once. The outputs go to
+  their places as with DEFLATE.
+- Decompression: Brotli leaves no room for the method used for DEFLATE. The
+  code of a literal can depend on the two bytes before it, so a thread that
+  does not know them cannot even find the ends of the symbols. Instead the
+  encoder makes stripes that decode without anything before them but the
+  position, the window size and those two bytes, which the marker says. The
+  last marker stands at the end of the stream and each one leads to the one
+  before, so the threads find them without a search.
+- A marker is untrusted. A thread decodes a stripe straight to its place in
+  the output, and it fails if a copy goes back before the stripe, if one of
+  the last distances is used before the stripe has set it, if the output does
+  not fill the place exactly, or if input is left. In the end the two bytes
+  of each marker are compared with the output. If any of this fails, the
+  serial decoder decodes the whole stream. So a forged marker cannot change
+  the result, only cost up to about the time of one more decoding.
+- The place for the output is allocated before decoding, so the size that the
+  markers claim has to keep a ratio of at most 1024 to 1 to the input, and
+  the output limit. Beyond either, the serial decoder is used.
+- Streams of other encoders have no markers and are decoded on one thread.
+  The speed-up is at most the number of stripes. Other methods were tried or
+  worked out, among them a decoder that starts anywhere if the encoder does
+  not use contexts (2.4% larger), and copies that are filled in later.
 
 ## Hardware acceleration
 

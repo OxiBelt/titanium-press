@@ -65,7 +65,10 @@ the peer.
 The order is not fixed yet:
 
 - Zstandard (RFC 8878).
-- Brotli (RFC 7932).
+- Brotli (RFC 7932). Landed: `brotli` in `titanium-press`, also on several
+  threads for one call, with the `brotli_decode`, `brotli_roundtrip` and
+  `brotli_parallel` fuzz targets and the capabilities `compress:brotli` and
+  `decompress:brotli` of the end-to-end peer.
 - xz and LZMA2.
 - bzip2.
 - LZ4 frame format.

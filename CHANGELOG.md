@@ -6,6 +6,23 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: the `brotli` module decodes and encodes Brotli (RFC
+  7932), one-shot (`brotli::decompress`, `brotli::compress`) and streaming
+  (`brotli::Decoder`, `brotli::Encoder`, also behind the `stream` traits and
+  the I/O adapters), at levels 0 to 11. `DecodeError` has a new variant,
+  `Brotli`, with the reason in `brotli::FormatError`.
+- `titanium-press`: `brotli::compress_parallel` compresses one input on
+  several threads, with the bytes of `brotli::compress`, and
+  `brotli::decompress_parallel` decodes one stream on several, with the
+  output or the error of `brotli::decompress`. The threads can share the
+  decoding only of a stream of this encoder for more than 16 MiB of data (32
+  MiB at levels 5 to 9, 64 MiB at 10 and 11); it has the places where they can
+  start. They need the `std` feature.
+- Fuzzing: the `brotli_decode`, `brotli_roundtrip` and `brotli_parallel`
+  targets check the Brotli decoder, the encoder and the functions that use
+  several threads.
+- End-to-end tests: the Docker matrix checks Brotli against the reference
+  tool, both ways.
 - `titanium-press`: with the `tokio` feature, the `pool` module decides
   which encoding and decoding operations go first, by a priority number.
   `pool::Pool` encodes and decodes whole inputs in the background,

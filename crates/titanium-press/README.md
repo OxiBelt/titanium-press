@@ -9,14 +9,17 @@ decodes raw DEFLATE (`deflate::inflate` and the streaming
 `deflate::Inflater`) and its zlib and gzip containers (`zlib::decompress`,
 `gzip::decompress` and their streaming `Decoder`s). It encodes them at
 levels 0 to 9 (`deflate::deflate`, `zlib::compress`, `gzip::compress` and
-the streaming `Deflater` and `Encoder`s). It has no dependencies
-unless the `tokio` feature is on. See the
+the streaming `Deflater` and `Encoder`s). It decodes and encodes Brotli, at
+levels 0 to 11 (`brotli::decompress`, `brotli::compress` and the streaming
+`Decoder` and `Encoder`). It has no dependencies unless the `tokio` feature
+is on. See the
 [project README](https://github.com/OxiBelt/titanium-press#readme).
 
 ## Decoding untrusted input
 
 DEFLATE can expand its input about a thousandfold, so a megabyte of
-compressed data can decode to a gigabyte. The decoders do not limit the
+compressed data can decode to a gigabyte, and Brotli has no such bound: a few
+bytes can stand for many megabytes. The decoders do not limit the
 decoded size by default: `InflateOptions::default()` has
 `max_output: None`. Set `max_output` to the most bytes the application
 accepts whenever the input is not trusted. A stream that decodes to more
@@ -36,11 +39,12 @@ let result = gzip::decompress(&stream, &options);
 assert_eq!(result, Err(DecodeError::OutputLimit));
 ```
 
-The limit works the same for raw DEFLATE, zlib and gzip, and in the
-streaming decoders (`with_options`). For gzip it counts the output of all
-members together. The one-shot functions keep the whole output in memory.
-A streaming decoder writes into the caller's buffer, so its own memory
-stays bounded without a limit, but the total output does not.
+The limit works the same for raw DEFLATE, zlib and gzip, for Brotli
+(`brotli::DecodeOptions`), and in the streaming decoders (`with_options`).
+For gzip it counts the output of all members together. The one-shot
+functions keep the whole output in memory. A streaming decoder writes into
+the caller's buffer, so its own memory stays bounded without a limit, but
+the total output does not.
 
 ## Reading and writing streams
 
@@ -117,8 +121,8 @@ encoders and decoders that use the memory of earlier ones.
 ## Features
 
 - `std` (default): adds the `std::io` adapters and the functions that use
-  several threads (`gzip::compress_parallel` and its like), and detects the
-  processor's instructions at run time.
+  several threads (`gzip::compress_parallel`, `brotli::decompress_parallel`
+  and their like), and detects the processor's instructions at run time.
   Without it (`default-features = false`) the crate is `no_std` and needs
   only `alloc`; every format works the same, with the instructions that
   the build target has.
