@@ -18,6 +18,9 @@ published crate of the workspace (docs/Maintenance.md#releases).
   can start at every stream and block, and where the LZMA2 dictionary is
   reset inside a block. `xz -T0` writes files with several blocks. It needs
   the `std` feature.
+- Fuzzing: the `xz_decode` target checks that the xz decoders agree, also on
+  several threads, over any bytes and over files that it makes itself, whose
+  headers and checks are right.
 - `titanium-press`: `checksum::Crc64` and `checksum::Sha256`, the larger
   checks of xz files. Both are incremental, and `Crc64::append` joins the
   checksums of parts of a stream that were computed apart.

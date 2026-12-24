@@ -11,8 +11,9 @@ use crate::xz::header::BlockHeader;
 use crate::xz::{Check, FormatError};
 
 /// The size of the first window of the streaming decoder, and the least
-/// that it goes around in.
-const MIN_WINDOW: usize = 1 << 16;
+/// that it goes around in. With `--cfg fuzzing` it is smaller than any
+/// dictionary, so that the short outputs of a fuzzer go around as well.
+const MIN_WINDOW: usize = if cfg!(fuzzing) { 1 << 10 } else { 1 << 16 };
 
 /// The most data that goes through the filters at once.
 const MAX_PIECE: usize = 1 << 16;
