@@ -54,6 +54,57 @@ impl Bits {
     }
 }
 
+/// Bits that are followed by some that are already written, from the start
+/// of a byte on. The bytes of those are moved by the number of these.
+#[cfg(feature = "std")]
+impl Bits {
+    /// The number of these bits.
+    pub(in crate::bzip2) const fn len(self) -> usize {
+        self.count as usize
+    }
+
+    /// Goes on with the bits that are left over when the first `count` bits
+    /// of `bytes` follow, which end in the last byte before some zeros.
+    /// Returns the number of whole bytes before them.
+    pub(in crate::bzip2) fn skip(&mut self, bytes: &[u8], count: usize) -> usize {
+        let count = self.len() + count;
+        let whole = count / 8;
+        let left = (count % 8) as u32;
+        *self = Self {
+            word: u64::from(self.moved(bytes, whole)) >> (8 - left),
+            count: left,
+        };
+        whole
+    }
+
+    /// Fills `place` with these bits and those of `bytes`, which are as many
+    /// bytes or one more.
+    pub(in crate::bzip2) fn copy(self, bytes: &[u8], place: &mut [u8]) {
+        let mut before = self.word;
+        let (words, rest) = place.as_chunks_mut();
+        for (to, from) in words.iter_mut().zip(bytes.as_chunks().0) {
+            let word = u64::from_be_bytes(*from);
+            let both = u128::from(before) << 64 | u128::from(word);
+            *to = ((both >> self.count) as u64).to_be_bytes();
+            before = word;
+        }
+        let start = 8 * words.len();
+        for (i, to) in rest.iter_mut().enumerate() {
+            *to = self.moved(bytes, start + i);
+        }
+    }
+
+    /// The byte at `index` of what [`Bits::copy`] writes.
+    fn moved(self, bytes: &[u8], index: usize) -> u8 {
+        let before = match index.checked_sub(1) {
+            Some(before) => bytes[before],
+            None => self.word as u8,
+        };
+        let byte = bytes.get(index).copied().unwrap_or(0);
+        (u16::from_be_bytes([before, byte]) >> self.count) as u8
+    }
+}
+
 /// Writes codes into space that is large enough.
 pub(super) struct Sink<'a> {
     output: &'a mut [u8],
@@ -174,6 +225,32 @@ mod tests {
             one.align(&mut expected);
             left.align(&mut output);
             assert_eq!(output, expected, "{start} {len} {count}");
+        }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn written_bits_can_be_moved() {
+        // The bits of a piece are the last ones of the numbers from 1 on.
+        let digit = |i: usize| u64::from((i + 1).count_ones() % 2);
+        for start in 0..8 {
+            for len in (1..40).chain([63, 64, 65, 127, 128, 200, 1001]) {
+                let (mut bits, mut bytes) = (Bits::new(), Vec::new());
+                (0..len).for_each(|i| bits.put(&mut bytes, digit(i), 1));
+                bits.align(&mut bytes);
+
+                let (mut one, mut expected) = (Bits::new(), Vec::new());
+                one.put(&mut expected, (1 << start) - 1, start);
+                let before = one;
+                (0..len).for_each(|i| one.put(&mut expected, digit(i), 1));
+
+                let mut left = before;
+                let whole = left.skip(&bytes, len);
+                let mut place = vec![0; whole];
+                before.copy(&bytes, &mut place);
+                assert_eq!(place, expected, "{start} {len}");
+                assert_eq!((left.word, left.count), (one.word, one.count));
+            }
         }
     }
 }

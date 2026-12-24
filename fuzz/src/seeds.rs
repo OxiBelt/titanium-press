@@ -610,8 +610,8 @@ fn bzip2_roundtrip() -> Vec<Vec<u8>> {
         ([2, 0, 1], &[], &[], [all, digits(2000)].concat()),
     ];
     let mut seeds = Vec::new();
-    for ([level, form, repeat], sizes, flushes, data) in cases {
-        let mut seed = vec![level - 1, form, repeat - 1];
+    for (i, ([level, form, repeat], sizes, flushes, data)) in cases.into_iter().enumerate() {
+        let mut seed = vec![level - 1, i as u8, form, repeat - 1];
         put_short_field(&mut seed, sizes);
         put_short_field(&mut seed, flushes);
         seed.extend_from_slice(&data);

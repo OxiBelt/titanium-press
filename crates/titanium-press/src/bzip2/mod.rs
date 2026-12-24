@@ -35,7 +35,7 @@ pub use decode::{DecodeOptions, Decoder, decompress};
 pub use encode::{Encoder, Level, compress};
 pub use error::FormatError;
 #[cfg(feature = "std")]
-pub use parallel::decompress_parallel;
+pub use parallel::{compress_parallel, decompress_parallel};
 
 /// What a stream starts with, before the digit of its level.
 const MAGIC: [u8; 3] = *b"BZh";

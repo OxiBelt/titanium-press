@@ -33,7 +33,7 @@ returns without panicking.
 | `zstd_parallel` | zstd | a number of threads, an output limit, a mode, a level, a repeat count, the bytes between flushes, corruptions and a truncation length, then frames or data to compress into one | `zstd::decompress_parallel` gives the output or the error of `zstd::decompress` |
 | `bzip2_decode` | bzip2 | a mode, an output limit, input and output split sizes, then bzip2 streams | `bzip2::decompress` and a `bzip2::Decoder` with the same options, fed in fuzzed input pieces and output slices, give the same output or the same error; the streaming contract holds on every call; the output limit is exact; a decoder that was used and reset does what a new one does. Unless the mode says otherwise, wrong checksums are put right first, so that changed streams get past them |
 | `bzip2_parallel` | bzip2 | a number of threads, a mode, an output limit, a number of copies, changes and a length to cut off, then a bzip2 stream | `bzip2::decompress_parallel` gives the output or the error of `bzip2::decompress` for copies of the stream that are changed and cut |
-| `bzip2_roundtrip` | bzip2 | a level, a repeat count, piece sizes and flush points, then data, as it is or as runs of a byte with their lengths | the output decodes back to the data, one-shot and streaming; after each `flush` the output so far decodes to all the data so far; without flushes the output equals that of `bzip2::compress` |
+| `bzip2_roundtrip` | bzip2 | a level, a number of threads, a repeat count, piece sizes and flush points, then data, as it is or as runs of a byte with their lengths | the output decodes back to the data, one-shot and streaming; after each `flush` the output so far decodes to all the data so far; without flushes the output equals that of `bzip2::compress` and `bzip2::compress_parallel` |
 | `io_adapters` | io | a container (raw, zlib, gzip), reading or writing, decoder options, piece sizes and `WouldBlock` or `Interrupted` errors of the source or sink and of the calls, a level, flush points, then a stream or data | an `io::DecodeReader` gives the one-shot decoder's data or error and leaves the bytes after a stream in the source; an `io::EncodeWriter` without flushes gives the one-shot encoder's stream; after a flush all data so far decodes from the sink; what it writes reads back as the data |
 | `pool_contexts` | pool | the number of contexts a `pool::ContextPool` keeps, then several streams, each with a container (raw, zlib, gzip), encoding or decoding, whether it stops half-way, piece sizes, a level, flush points and data, or decoder options, output buffer sizes and a stream | an encoder that was used for the streams before writes the bytes of a new one; such a decoder gives the output, the progress or the error of a new one in every call |
 
@@ -64,7 +64,8 @@ encoders that have taken all of it but the last 64 KiB, as zeros. It
 compresses at most 128 KiB with each and decodes the stream once, without a
 limit: at most 1 MiB and 64 KiB. `bzip2_roundtrip` compresses at most
 64 KiB; built with `--cfg fuzzing`, the library makes the blocks of the
-encoder a hundred times shorter, so that such data has many of them.
+encoder a hundred times shorter, so that such data has many of them, which
+several threads compress.
 
 ## Adding a target
 

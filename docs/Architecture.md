@@ -511,7 +511,8 @@ of 100,000 bytes, in `bzip2/encode/`:
   is 24 bytes shorter than a block may be, so that the last token always
   has room. In bzip2 a block gets tokens until it has its size. There it
   starts where the block before it is full, which depends on all of them.
-  Here every block can be found on its own.
+  Here every block can be found on its own
+  ([Several threads](#several-threads)).
 - `sort`: the last bytes of all rotations of a block, in the order of the
   rotations (the Burrows-Wheeler transform). Only rotations that sort before
   both of their neighbours are compared, at most every second one, by up to
@@ -555,7 +556,8 @@ part with the calling thread, and give the output or the error of the
 serial functions: the number of threads changes only the time. The code is
 in `deflate/parallel/`. The same holds for the functions of Zstandard,
 which divide the work in other ways: into [segments](#segments) and
-[blocks](#blocks-on-several-threads).
+[blocks](#blocks-on-several-threads). For bzip2 see
+[its own section](#bzip2-on-several-threads).
 
 Compression:
 
@@ -642,10 +644,35 @@ Decompression:
 
 ## bzip2 on several threads
 
-With the `std` feature, `bzip2::decompress_parallel` decodes one input on
-several threads, with the output or the error of `bzip2::decompress`. Like
-those for the DEFLATE family ([Several threads](#several-threads)), they are
-scoped threads that end with the call. The code is in `bzip2/parallel/`.
+With the `std` feature, `bzip2::compress_parallel` compresses one input and
+`bzip2::decompress_parallel` decodes one on several threads, with the output
+or the error of the serial functions. Like those for the DEFLATE family
+([Several threads](#several-threads)), they are scoped threads that end with
+the call. The code is in `bzip2/parallel/`.
+
+Compression:
+
+- A job is a block, or some blocks in a row from 64 threads on. Where one
+  starts depends on the input alone, but on all of the input before it: on
+  the length of the text that its runs make
+  ([bzip2 encoder](#bzip2-encoder)). So the threads first look at parts of
+  256 KiB and note how much text each one gives, with the runs at both ends
+  apart, because these may go on in other parts. That takes about 1% of the
+  instructions for most files of the Silesia corpus, and 3% for the one with
+  the most runs. One after the other the parts then get their places in the
+  text, a few operations for each, and they get longer with the number of
+  threads, as the jobs do. From the place of its part, a job finds the first
+  token of its block.
+- The output of a job starts at a bit rather than a byte. Every job writes
+  it from a whole byte on, and it is moved by the bits that are missing when
+  it is copied to its place. As with DEFLATE, the thread that completes the
+  jobs before a place does so as soon as their lengths are known. The place
+  gets whole bytes: the bits left over from the job before, which the
+  bookkeeping hands on, go in with it.
+- The checksum of the stream follows from those of the blocks in the same
+  step.
+
+Decompression:
 
 - No block needs another one, but only the end of a block tells where the
   next one starts, at any bit. So the threads search the input for the 48

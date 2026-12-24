@@ -4,6 +4,8 @@
 //! the serial function: the number of threads changes only the time.
 
 mod decode;
+mod encode;
 mod finder;
 
 pub use decode::decompress_parallel;
+pub use encode::compress_parallel;

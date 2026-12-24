@@ -6,15 +6,15 @@
 //! and coded with two to six Huffman tables ([`codes`]). [`block`] does all
 //! this for one block. No block needs another one.
 
-mod block;
+pub(super) mod block;
 mod codes;
 mod level;
-mod runs;
+pub(super) mod runs;
 mod sort;
 mod symbols;
 #[cfg(test)]
 mod tests;
-mod writer;
+pub(super) mod writer;
 
 use alloc::vec::Vec;
 
@@ -169,13 +169,13 @@ impl Encoder {
 }
 
 /// The header of a stream.
-const fn header(level: Level) -> [u8; 4] {
+pub(super) const fn header(level: Level) -> [u8; 4] {
     let [b, z, h] = MAGIC;
     [b, z, h, b'0' + level.get()]
 }
 
 /// Ends a stream whose blocks have the checksum `crc` together.
-fn write_trailer(crc: u32, bits: &mut Bits, output: &mut Vec<u8>) {
+pub(super) fn write_trailer(crc: u32, bits: &mut Bits, output: &mut Vec<u8>) {
     bits.put(output, STREAM_END, 48);
     bits.put(output, crc.into(), 32);
     bits.align(output);

@@ -25,7 +25,10 @@ published crate of the workspace (docs/Maintenance.md#releases).
 - End-to-end tests: the `titanium-press-e2e` peer compresses `bzip2`.
 - Fuzzing: the `bzip2_roundtrip` target checks that the output of the bzip2
   encoder decodes to its input, also after each flush, and that it does not
-  depend on the splits of the input.
+  depend on the splits of the input or on the number of threads.
+- `titanium-press`: `bzip2::compress_parallel` compresses one input on
+  several threads. The output is that of `bzip2::compress`, byte for byte.
+  It needs the `std` feature.
 - `titanium-press`: `zstd::decompress_parallel` decodes Zstandard frames of
   any encoder on several threads, with the output or the error of
   `zstd::decompress`.

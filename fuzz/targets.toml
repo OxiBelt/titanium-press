@@ -139,6 +139,7 @@ sources = [
   "crates/titanium-press/src/bzip2/crc.rs",
   "crates/titanium-press/src/bzip2/encode/**",
   "crates/titanium-press/src/bzip2/mod.rs",
+  "crates/titanium-press/src/bzip2/parallel/encode.rs",
   "crates/titanium-press/src/deflate/encode/huffman.rs",
 ]
 
