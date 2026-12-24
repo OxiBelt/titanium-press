@@ -86,11 +86,12 @@ three for `gzip` and `zlib`, and the first two for `zstd`, `brotli`, `xz`,
 The peer's commands are `compress <format>` and `decompress <format>`, from
 standard input to standard output. They stream through the crate's
 encoders and decoders with fixed-size buffers and compress at the default
-level; decompression reads every gzip member, Zstandard frame and xz or bzip2
-stream and fails on truncated input and on bytes after the stream. When an
-operation lands, add it to `CAPABILITIES` and to the command in the same
-change; the harness unit tests check that every capability is one a
-scenario needs, and the peer's unit tests
+level, for `zstd` with a new frame after every 200,000 bytes, so that the
+longest inputs have several; decompression reads every gzip member, Zstandard
+frame and xz or bzip2 stream and fails on truncated input and on bytes after
+the stream. When an operation lands, add it to `CAPABILITIES` and to the
+command in the same change; the harness unit tests check that every
+capability is one a scenario needs, and the peer's unit tests
 (`cargo test -p titanium-press-e2e`) round-trip every capability.
 
 The command `pool <high | low> <descending | ascending> <running>` runs a
