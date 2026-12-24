@@ -24,6 +24,8 @@
 
 mod crc;
 mod decode;
+#[cfg(test)]
+mod encode;
 mod error;
 #[cfg(feature = "std")]
 mod parallel;
