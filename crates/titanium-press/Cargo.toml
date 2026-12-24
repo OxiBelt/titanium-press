@@ -12,7 +12,7 @@ documentation = "https://docs.rs/titanium-press"
 readme = "README.md"
 keywords = ["compression", "decompression"]
 categories = ["compression"]
-include = ["/src/**/*.rs", "/README.md", "/LICENSE"]
+include = ["/src/**/*.rs", "/src/brotli/dictionary.bin", "/README.md", "/LICENSE"]
 
 [package.metadata.docs.rs]
 all-features = true
