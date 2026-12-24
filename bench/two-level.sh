@@ -2,12 +2,12 @@
 # Only for the experiment: measures `zstd::decompress_parallel` with other
 # settings, against another build of the benchmark tool.
 #
-#   two-level.sh DIR explore|times|scale|machine|table
+#   two-level.sh DIR explore|times|scale|machine|limit|table
 #
 # DIR has `bench-main` and `bench-two` (builds of the tool from `main` and
-# from here), `test-two` (the unit tests from here, built with `--release`)
-# and the frames `silesia.N.zst`. `LOCK` is a file to hold while this
-# measures.
+# from here), `test-two` (the unit tests from here, built with `--release`),
+# `silesia.bin` and the frames `silesia.N.zst`. `LOCK` is a file to hold
+# while this measures.
 set -euo pipefail
 
 cd "$1"
@@ -20,7 +20,7 @@ raw="two-level.$mode.csv"
 measure() {
   local name=$1 threads=$2 rounds=$3 files=$4 tool=./bench-two
   shift 4
-  [[ $name != main ]] || tool=./bench-main
+  [[ $name != *main ]] || tool=./bench-main
   # shellcheck disable=SC2086
   flock "$lock" env "$@" "$tool" --threads "$threads" --format zstd \
     --rounds "$rounds" $files | sed "/^input/d;s/^/$name,/" >> "$raw"
@@ -127,14 +127,41 @@ machine)
       --rounds 21 silesia.3.zst 2>&1 >/dev/null | sed '/^$/d' || true
   done
   ;;
+limit)
+  # What the machine can do: frames that do not need each other, and calls
+  # with large pages, for which the kernel has far less to do.
+  huge=GLIBC_TUNABLES=glibc.malloc.hugetlb=1
+  for variable in NONE=1 "$huge"; do
+    # As the large output of one call, that of each frame is new memory.
+    echo "== $variable"
+    flock "$lock" env FILES=silesia.bin THREADS=30 "$variable" \
+      MALLOC_MMAP_THRESHOLD_=1048576 ./test-two \
+      zstd::decode::parallel::stats::apart --ignored --nocapture |
+      grep threads
+  done
+  for _ in 1 2 3; do
+    for file in silesia.3.zst silesia.9.zst; do
+      m() { measure "$1" 1,4,8,12,16,20,24,30 5 "$file" "${@:2}"; }
+      m huge-main "$huge"
+      m main
+      m 1-huge TP_SET=1 TP_OWN=3 "$huge"
+      m 1 TP_SET=1 TP_OWN=3
+      m 4-huge TP_SET=4 TP_PORTION=1 TP_OWN=3 TP_AHEAD=175 "$huge"
+      m 4 TP_SET=4 TP_PORTION=1 TP_OWN=3 TP_AHEAD=175
+    done
+  done
+  table
+  ;;
 table)
+  read -ra settings <<<"${SETTINGS:-TP_SET=4 TP_PORTION=1 TP_OWN=3 TP_AHEAD=175}"
   for _ in 1 2 3; do
     for level in 1 3 9 19; do
       m() {
         measure "$1" 1,2,3,4,6,8,12,16,20,24,30 5 "silesia.$level.zst" "${@:2}"
       }
       m main
-      m two "${SETTINGS[@]:-TP_SET=4}"
+      m two "${settings[@]}"
+      m one TP_SET=1 TP_OWN=3
     done
   done
   table

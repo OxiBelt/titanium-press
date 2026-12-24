@@ -218,6 +218,74 @@ fn stats() {
     }
 }
 
+/// How long `THREADS` threads take for frames that do not need each other: a
+/// way to decode one frame on several threads can hardly take less. And how
+/// long they take only to fill as much new memory. `FILES` are not
+/// compressed, and each `SIZE` MiB of them get a frame at `LEVEL`.
+#[test]
+#[ignore]
+fn apart() {
+    use crate::zstd::{Level, compress};
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
+
+    let number = |name, default| std::env::var(name).map_or(default, |v| v.parse().unwrap());
+    let (size, level) = (number("SIZE", 4) << 20, number("LEVEL", 3) as u8);
+    let rounds = number("ROUNDS", 11);
+    // Runs `work` for all numbers below `count`, and gives the median time.
+    // What it returns is dropped later.
+    let time = |threads: usize, count: usize, work: &(dyn Fn(usize) -> Vec<u8> + Sync)| {
+        let mut times: Vec<_> = (0..rounds)
+            .map(|_| {
+                let next = AtomicUsize::new(0);
+                let take = || Some(next.fetch_add(1, Ordering::Relaxed)).filter(|n| *n < count);
+                let start = Instant::now();
+                let all: Vec<Vec<Vec<u8>>> = std::thread::scope(|scope| {
+                    let run = || core::iter::from_fn(take).map(work).collect();
+                    let threads: Vec<_> = (0..threads).map(|_| scope.spawn(run)).collect();
+                    threads.into_iter().map(|t| t.join().unwrap()).collect()
+                });
+                let time = start.elapsed().as_secs_f64() * 1e3;
+                drop(all);
+                time
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        times[times.len() / 2]
+    };
+    for path in std::env::var("FILES").unwrap().split(' ') {
+        let plain = std::fs::read(path).unwrap();
+        let parts: Vec<_> = plain.chunks(size).collect();
+        let level = Level::new(level).unwrap();
+        let frames: Vec<_> = std::thread::scope(|scope| {
+            let compress = |part| scope.spawn(move || compress(part, level));
+            let threads: Vec<_> = parts.iter().map(|part| compress(*part)).collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        println!(
+            "{path}: {} frames, {} bytes, on {} threads at most",
+            frames.len(),
+            frames.iter().map(Vec::len).sum::<usize>(),
+            number("THREADS", 4)
+        );
+        for threads in [1, 2, 4, 6, 8, 12, 16, 20, 24, 30, 32] {
+            if threads > number("THREADS", 4) {
+                break;
+            }
+            let decode = |index: usize| {
+                let frame: &Vec<u8> = &frames[index];
+                decompress(frame, &DecodeOptions::default()).unwrap()
+            };
+            let fill = |index: usize| alloc::vec![1; parts[index].len()];
+            println!(
+                "  {threads:2} threads: decode {:6.1} ms, fill {:5.1} ms",
+                time(threads, parts.len(), &decode),
+                time(threads, parts.len(), &fill)
+            );
+        }
+    }
+}
+
 /// The time of each step on one thread, while the drafts of `LAG` groups are
 /// on the way, so that they are not in the first caches. `THREADS` threads
 /// do the same at the same time, each with memory of its own.
