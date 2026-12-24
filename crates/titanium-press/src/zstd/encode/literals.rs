@@ -142,21 +142,22 @@ impl Literals {
         let (text, len) = &description;
         out.extend_from_slice(&text[..*len]);
         out.resize(start + least + Sink::MARGIN, 0);
-        let at = start + len + table;
+        let section = &mut out[start..];
+        let at = len + table;
         let end = if one {
-            code.encode(literals, out, at)
+            code.encode(literals, section, at)
         } else {
             let [a, b, c, d] = parts;
             let sizes: [usize; 3] = array::from_fn(|i| stream_size(code.lens(), &counts[i]));
             for (i, size) in sizes.iter().enumerate() {
                 let bytes = (*size as u16).to_le_bytes();
-                out[at - table + 2 * i..][..2].copy_from_slice(&bytes);
+                section[len + 2 * i..][..2].copy_from_slice(&bytes);
             }
-            let third = code.encode_two([a, b], out, at, at + sizes[0]);
-            code.encode_two([c, d], out, third, third + sizes[2])
+            let third = code.encode_two([a, b], section, at, at + sizes[0]);
+            code.encode_two([c, d], section, third, third + sizes[2])
         };
-        debug_assert_eq!(end, start + least);
-        out.truncate(end);
+        debug_assert_eq!(end, least);
+        out.truncate(start + end);
         true
     }
 }

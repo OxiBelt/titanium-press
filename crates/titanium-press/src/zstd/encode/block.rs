@@ -167,10 +167,22 @@ mod tests {
     fn encode(
         writer: &mut BlockWriter,
         data: &[u8],
-        mut len: impl FnMut() -> usize,
+        len: impl FnMut() -> usize,
         effort: Effort,
     ) -> Vec<u8> {
         let mut out = Vec::new();
+        append(&mut out, writer, data, len, effort);
+        out
+    }
+
+    /// Like [`encode`], but appends to `out`.
+    fn append(
+        out: &mut Vec<u8>,
+        writer: &mut BlockWriter,
+        data: &[u8],
+        mut len: impl FnMut() -> usize,
+        effort: Effort,
+    ) {
         let mut table = vec![0; 1 << 14];
         let mut offsets = [1, 4, 8];
         let mut start = 0;
@@ -181,13 +193,13 @@ mod tests {
             let last = end == data.len();
             let block = &data[start..end];
             let at = out.len();
-            if !writer.write(&mut out, block, &literals, &sequences, last, effort) {
+            if !writer.write(out, block, &literals, &sequences, last, effort) {
                 offsets = before;
             }
             assert!(out.len() - at <= BLOCK_HEADER + block.len());
             start = end;
             if last {
-                return out;
+                return;
             }
         }
     }
@@ -259,6 +271,21 @@ mod tests {
         }
         assert!(sizes[0] < data.len() / 2);
         assert!(sizes[2] <= sizes[0], "{sizes:?}");
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    fn blocks_after_4_gib_of_output() {
+        let data = mixed(&mut Random(4), 300_000);
+        let mut writer = BlockWriter::new();
+        let expected = encode(&mut writer, &data, || BLOCK_MAX, Effort::Normal);
+        writer.reset();
+        // This memory is zero already, so only its end is really used.
+        let start = (1 << 32) + 5;
+        let mut out = vec![0; start + data.len()];
+        out.truncate(start);
+        append(&mut out, &mut writer, &data, || BLOCK_MAX, Effort::Normal);
+        assert!(out[start..] == expected);
     }
 
     #[test]

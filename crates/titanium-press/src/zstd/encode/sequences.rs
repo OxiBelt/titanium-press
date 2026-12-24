@@ -371,8 +371,9 @@ impl Sequences {
         let bits = sum + u64::from(states) * (sequences.len() as u64);
         out.resize(start + bits as usize / 8 + 1 + Sink::MARGIN, 0);
         let most = extras[1].1 + extras[2].1;
-        let end = encode(out, start, sequences, &self.codes, tables, most);
-        out.truncate(end);
+        let section = &mut out[start..];
+        let len = encode(section, sequences, &self.codes, tables, most);
+        out.truncate(start + len);
     }
 }
 
@@ -395,12 +396,11 @@ static EXTRA_BITS: [[u8; SYMBOLS]; 3] = {
     bits
 };
 
-/// Writes the sequences to `out` from `start` on, from the last one to the
-/// first one, since the decoder reads backwards, and returns the end. `most`
-/// is the most extra bits of an offset and a match length together.
+/// Writes the sequences to the start of `out`, from the last one to the
+/// first one, since the decoder reads backwards, and returns the length.
+/// `most` is the most extra bits of an offset and a match length together.
 fn encode(
     out: &mut [u8],
-    start: usize,
     sequences: &[Sequence],
     codes: &[Codes],
     [ll_table, of_table, ml_table]: [&Table; 3],
@@ -411,10 +411,10 @@ fn encode(
     // length. So the states and the literal length always fit.
     const { assert!(2 * LENGTHS_LOG_MAX + OFFSETS_LOG_MAX + 16 + 10 <= Sink::ROOM) };
     let limit = (Sink::ROOM + 7 - 5).saturating_sub(most);
-    let mut sink = Sink::new(start);
+    let mut sink = Sink::new(0);
     let mut rest = sequences.iter().zip(codes).rev();
     let Some((sequence, last)) = rest.next() else {
-        return start;
+        return 0;
     };
     let [ll, of, ml] = last.map(usize::from);
     let mut ll_state = ll_table.start(ll);

@@ -27,8 +27,10 @@ impl Sink {
     /// The bytes that a flush may overwrite after the last one.
     pub(super) const MARGIN: usize = 8;
 
-    /// Writes from the byte `pos` of the output on.
+    /// Writes from the byte `pos` of a slice on. That is a part of a block,
+    /// not the whole output, which may be longer than 4 GiB.
     pub(super) const fn new(pos: usize) -> Self {
+        debug_assert!(pos <= 1 << 20);
         Self {
             bits: 0,
             count: 0,
