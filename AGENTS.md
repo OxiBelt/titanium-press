@@ -5,7 +5,7 @@ gzip containers, Zstandard, Brotli, xz, bzip2 and LZ4. Its architecture is
 described in [Architecture](docs/Architecture.md) and its status in
 [Roadmap](docs/Roadmap.md). The repository foundation, the `Format` type
 (format names and magic-byte detection) and the DEFLATE, zlib, gzip,
-Zstandard, Brotli and bzip2 decoders and encoders exist; the rest is not
+Zstandard, Brotli, bzip2 and LZ4 decoders and encoders exist; the rest is not
 implemented yet.
 
 ## Source of truth
@@ -30,8 +30,8 @@ Current layout:
   fuzz findings.
 - `tests/scripts/`: portable repository checks and their regression tests.
 - `tests/e2e/`: Docker end-to-end matrix and its harness tests.
-- `bench/`: throughput benchmarks against other DEFLATE implementations,
-  outside the workspace with its own lockfile
+- `bench/`: throughput benchmarks against other DEFLATE and LZ4
+  implementations, outside the workspace with its own lockfile
   ([Benchmarks](bench/README.md)).
 - `fuzz/`: cargo-fuzz targets for the format detection, decoders and
   encoders, outside the workspace with its own lockfile

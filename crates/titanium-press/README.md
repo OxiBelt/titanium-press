@@ -16,8 +16,10 @@ decodes and encodes Brotli, at levels 0 to 11 (`brotli::decompress`,
 `brotli::compress` and the streaming `brotli::Decoder` and
 `brotli::Encoder`). It decodes bzip2 (`bzip2::decompress` and the streaming
 `bzip2::Decoder`) and encodes it at levels 1 to 9 (`bzip2::compress` and the
-streaming `bzip2::Encoder`). It has no dependencies unless the `tokio`
-feature is on. See the
+streaming `bzip2::Encoder`). It decodes LZ4 frames (`lz4::decompress` and
+the streaming `lz4::Decoder`) and encodes them at levels 1 to 12
+(`lz4::compress` and the streaming `lz4::Encoder`). It has no dependencies
+unless the `tokio` feature is on. See the
 [project README](https://github.com/OxiBelt/titanium-press#readme).
 
 ## Decoding untrusted input
@@ -47,11 +49,12 @@ assert_eq!(result, Err(DecodeError::OutputLimit));
 The limit works the same for raw DEFLATE, zlib and gzip, for Brotli
 (`brotli::DecodeOptions`), and in the streaming decoders (`with_options`).
 For gzip it counts the output of all members together. Zstandard frames and
-bzip2 streams can expand their input more than ten thousandfold;
-`zstd::DecodeOptions` and `bzip2::DecodeOptions` have the same limit for all
-frames or streams together. The one-shot functions keep the whole output in
-memory. A streaming decoder writes into the caller's buffer, so its own
-memory stays bounded without a limit, but the total output does not.
+bzip2 streams can expand their input more than ten thousandfold, LZ4 frames
+up to 255 times; `zstd::DecodeOptions`, `bzip2::DecodeOptions` and
+`lz4::DecodeOptions` have the same limit for all frames or streams together.
+The one-shot functions keep the whole output in memory. A streaming decoder
+writes into the caller's buffer, so its own memory stays bounded without a
+limit, but the total output does not.
 
 ## Reading and writing streams
 
