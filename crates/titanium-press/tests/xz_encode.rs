@@ -238,6 +238,33 @@ fn blocks_have_the_size_that_is_asked_for() {
     assert!(two > one + 1000, "{two} {one}");
 }
 
+/// Without a size in the options, a block ends where that costs little.
+#[test]
+fn a_long_input_gets_several_blocks() {
+    let block = 24 << 20;
+    let mut data = vec![0; block + 3 * SEGMENT / 2];
+    let part = random(10_000, 18);
+    for at in [block - 20_000, block - 5000, block + 20_000] {
+        data[at..at + part.len()].copy_from_slice(&part);
+    }
+    let options = options(0);
+    let stream = round_trip(&data, &options);
+    let (index, footer) = stream.split_at(stream.len() - 12);
+    let size = u32::from_le_bytes(footer[4..8].try_into().unwrap());
+    let index = &index[index.len() - (size as usize + 1) * 4..];
+    // Its second byte is the number of blocks.
+    assert_eq!(index[..2], [0, 2]);
+    // Each block has the part once.
+    assert!((20_000..29_000).contains(&stream.len()), "{}", stream.len());
+    assert!(in_pieces(&data, &[5_000_000], &options) == stream);
+    #[cfg(feature = "std")]
+    {
+        let threads = std::num::NonZeroUsize::new(3).unwrap();
+        let output = titanium_press::xz::compress_parallel(&data, Level::FASTEST, threads);
+        assert!(output == stream);
+    }
+}
+
 #[test]
 fn a_small_input_needs_a_small_dictionary() {
     let data = text(5000, 13);

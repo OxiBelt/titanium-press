@@ -33,6 +33,12 @@ use segment::{Data, LOOKAHEAD, SEGMENT, Serial};
 /// The largest block. Positions in a block fit into 31 bits.
 const MAX_BLOCK: u32 = 1 << 31;
 
+/// A block for which the options give no size ends after this many times
+/// the dictionary size, and not before [`LEAST_BLOCK`] bytes. So the data
+/// that the next one cannot refer to makes it up to 0.1% larger.
+const DICTIONARIES: u32 = 48;
+const LEAST_BLOCK: u32 = 24 << 20;
+
 /// Options of the encoders.
 ///
 /// ```
@@ -51,15 +57,17 @@ pub struct EncodeOptions {
     pub level: Level,
     /// The integrity check of the data.
     pub check: Check,
-    /// The bytes of input in each block but the last, at most 2 GiB. `None`,
-    /// the default, lets the encoder decide.
+    /// The bytes of input in each block but the last, at most 2 GiB.
     ///
     /// Decoders can work on several blocks at the same time, but every block
-    /// forgets the data before it. Blocks of three times the dictionary
-    /// size, as `xz -T0` makes them, take about 0.5% to 1% more space than
-    /// a single one, and small ones much more. With a size, the header of
-    /// each block says how long it is, so that `xz -d -T0` can use several
-    /// threads as well.
+    /// forgets the data before it. `None`, the default, makes blocks that
+    /// are so long that this costs up to about 0.1% of space: 48 times the
+    /// dictionary size, which is 384 MiB at the default level, but at least
+    /// 24 MiB and at most 2 GiB. Blocks of three times the dictionary size,
+    /// as `xz -T0` makes them, take 0.5% to 1.5% more space than a single
+    /// one, and small ones much more. With a size, the header of each block
+    /// says how long it is, so that `xz -d -T0` can use several threads as
+    /// well.
     pub block_size: Option<NonZeroU64>,
 }
 
@@ -67,7 +75,11 @@ impl EncodeOptions {
     fn block_bytes(&self) -> u32 {
         match self.block_size {
             Some(size) => size.get().min(MAX_BLOCK.into()) as u32,
-            None => MAX_BLOCK,
+            None => {
+                let dictionary = self.level.settings().dictionary;
+                let size = dictionary.saturating_mul(DICTIONARIES);
+                size.clamp(LEAST_BLOCK, MAX_BLOCK)
+            }
         }
     }
 

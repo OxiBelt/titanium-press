@@ -25,7 +25,8 @@ published crate of the workspace (docs/Maintenance.md#releases).
   the dictionary sizes of the `xz` program: whole inputs with
   `xz::compress` and in pieces with `xz::Encoder`, whose output does not
   depend on the pieces. `xz::EncodeOptions` chooses the check, and a block
-  size for streams that others decode on several threads.
+  size for streams that others decode on several threads. Without one, a
+  new block starts only after so much data that this costs up to 0.1%.
 - `titanium-press`: `xz::compress_parallel` and
   `xz::compress_parallel_with` compress one input on several threads. The
   output is that of the serial functions, byte for byte, and the stream is
