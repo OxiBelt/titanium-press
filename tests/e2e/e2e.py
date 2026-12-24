@@ -418,7 +418,11 @@ class Run:
         # The other images are for the host.
         ours = image == titanium_press_image(self.arch)
         argv = [
-            "docker", "run", "--rm", "--interactive", "--name", name,
+            "docker", "run", "--rm", "--name", name,
+            # Without data the input is not attached but /dev/null: Docker can
+            # close an empty one before the container's side of it is open,
+            # and then the tool waits for its end forever.
+            *(("--interactive",) if data else ()),
             "--label", f"{LABEL}={self.id}",
             "--network", "none", "--read-only", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges", "--user", "65532:65532",

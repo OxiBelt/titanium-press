@@ -108,6 +108,14 @@ class ContainerTest(unittest.TestCase):
                 self.assertEqual(argv.count("--platform"), count)
                 self.assertEqual(argv.count("linux/arm64"), count)
 
+    def test_only_data_is_attached_as_the_standard_input(self) -> None:
+        done = subprocess.CompletedProcess([], 0, b"", b"")
+        for data in (b"", b"data"):
+            with self.subTest(data=data), mock.patch("subprocess.run", return_value=done) as run:
+                e2e.Run("amd64", "busybox").tool("image", ("version",), data)
+                self.assertEqual("--interactive" in run.call_args.args[0], bool(data))
+                self.assertEqual(run.call_args.kwargs["input"], data)
+
 
 class SuiteTest(unittest.TestCase):
     def test_suites_use_known_formats_and_dockerfiles(self) -> None:
