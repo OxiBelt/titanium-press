@@ -132,7 +132,9 @@ impl Writer {
     /// Takes the literals in their other form if it is smaller.
     fn take_literals(&mut self, mode: Option<u8>) {
         let [other, _] = &mut self.others;
-        if other.bits() < self.literal.bits() {
+        // The header has the context mode of each type.
+        let bits = |literals: &Category| literals.bits() + 2 * literals.split.type_count as u64;
+        if bits(other) < bits(&self.literal) {
             swap(&mut self.literal, other);
             self.modes.clear();
             if let Some(mode) = mode {

@@ -455,7 +455,7 @@ fn smooth(counts: &[u32], tolerance: u64, smoothed: &mut Vec<u32>) {
         for &count in &counts[start + 1..] {
             // |count - mean|^2 <= tolerance * mean, times the squared length.
             let distance = (u64::from(count) * len).abs_diff(sum);
-            if distance * distance > tolerance * sum * len {
+            if distance.saturating_mul(distance) > tolerance * sum * len {
                 break;
             }
             sum += u64::from(count);

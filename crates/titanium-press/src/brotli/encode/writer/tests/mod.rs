@@ -288,6 +288,34 @@ fn blocks_and_contexts_are_used_where_they_help() {
 }
 
 #[test]
+fn blocks_never_make_a_meta_block_larger() {
+    for seed in 500..900_u64 {
+        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let (symbols, shifted) = (2 + random.below(10), 1 + random.below(6));
+        // The literals of the second half are a little different.
+        let data: Vec<u8> = (0..1024)
+            .map(|i| {
+                let literal = random.below(symbols).min(random.below(symbols));
+                let shift = i >= 512 && random.below(8) < shifted;
+                (literal + usize::from(shift)) as u8 % 16
+            })
+            .collect();
+        let command = [Command {
+            insert: 1024,
+            ..Command::default()
+        }];
+        // Level 3 has the same prefix codes, but no blocks.
+        let [plain, blocks] = [3, 4].map(|number| {
+            let mut out = Vec::new();
+            let mut writer = Writer::new();
+            writer.meta_block(&data, 0..1024, &command, level(number), false, &mut out);
+            8 * out.len() as u64 + u64::from(writer.bits.bit_offset())
+        });
+        assert!(blocks <= plain, "{seed}: {blocks} {plain}");
+    }
+}
+
+#[test]
 fn as_many_types_as_possible_come_back() {
     // Each part has two literals that no other part has together.
     const PART: usize = 1024;
@@ -343,4 +371,50 @@ fn the_longest_distances_come_back() {
     let decoded = decode(&out);
     assert!(decoded.data == data);
     assert_eq!(decoded.blocks[1].commands, second);
+}
+
+#[test]
+fn as_many_prefix_codes_as_possible_come_back() {
+    // In each part, the distances of each context are others, and the first
+    // context does not occur in the first part.
+    let mut random = Random(9);
+    let mut data = random.bytes(70_000);
+    let start = data.len();
+    let mut commands = Vec::new();
+    for part in 0..90 {
+        let distances: [[usize; 3]; 4] = core::array::from_fn(|_| {
+            core::array::from_fn(|_| 1 << random.below(16) | 1 << random.below(12))
+        });
+        let inserts: [usize; 3] = core::array::from_fn(|_| random.below(6));
+        for _ in 0..600 {
+            let insert = inserts[random.below(3)];
+            data.extend((0..insert).map(|_| random.next() as u8 & 63));
+            let context = random.below(4).max(usize::from(part == 0));
+            let distance = distances[context][random.below(3)];
+            let copy = context + 2;
+            for _ in 0..copy {
+                data.push(data[data.len() - distance]);
+            }
+            commands.push(Command {
+                insert: insert as u32,
+                copy: copy as u32,
+                output: copy as u32,
+                distance: distance as u32 + SHORT_CODES - 1,
+            });
+        }
+    }
+    let literals = [Command {
+        insert: start as u32,
+        ..Command::default()
+    }];
+    for level in [4, 9].map(level) {
+        let mut out = Vec::new();
+        let mut writer = Writer::new();
+        writer.stream_header(WINDOW_BITS, &mut out);
+        writer.meta_block(&data, 0..start, &literals, level, false, &mut out);
+        writer.meta_block(&data, start..data.len(), &commands, level, true, &mut out);
+        let decoded = decode(&out);
+        assert!(decoded.data == data);
+        assert_eq!(decoded.blocks[1].trees[1], 256);
+    }
 }

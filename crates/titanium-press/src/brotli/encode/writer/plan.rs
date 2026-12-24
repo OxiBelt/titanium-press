@@ -1,5 +1,6 @@
 //! Plans a category: its blocks, its prefix codes and its context map.
 
+use alloc::vec;
 use alloc::vec::Vec;
 use core::mem::swap;
 
@@ -138,25 +139,30 @@ impl Planner {
         self.trees.counts.extend_from_slice(&types.counts);
         self.trees.stats.extend_from_slice(&types.stats);
         self.clusters.run(&mut self.trees, 8 * BIT, 256);
-        // The prefix codes are numbered in the order of the map.
-        let mut order: Vec<u16> = Vec::new();
+        let items = (0..kinds).flat_map(|kind| {
+            groups
+                .iter()
+                .map(move |&group| kind * rows + usize::from(group))
+        });
+        let occurs = |&item: &usize| types.stats[item].total != 0;
+        // The prefix codes are numbered in the order of the map. A context
+        // that does not occur can have any of them. It must not add one:
+        // there may be 256 already.
+        let first = items.clone().find(occurs).unwrap_or(0);
+        let mut order = vec![self.clusters.names[first]];
         let mut last = 0;
         self.tree_of.clear();
         self.tree_of.resize(kinds * rows, 0);
-        for kind in 0..kinds {
-            for &group in groups {
-                let item = kind * rows + usize::from(group);
-                // A context that does not occur can have any code.
-                if self.types.stats[item].total != 0 || order.is_empty() {
-                    let name = self.clusters.names[item];
-                    last = order.iter().position(|&n| n == name).unwrap_or(order.len());
-                    if last == order.len() {
-                        order.push(name);
-                    }
+        for item in items {
+            if occurs(&item) {
+                let name = self.clusters.names[item];
+                last = order.iter().position(|&n| n == name).unwrap_or(order.len());
+                if last == order.len() {
+                    order.push(name);
                 }
-                map.push(last as u8);
-                self.tree_of[item] = order[last];
             }
+            map.push(last as u8);
+            self.tree_of[item] = order[last];
         }
         self.clusters.left = order;
     }
