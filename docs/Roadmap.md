@@ -69,7 +69,8 @@ The order is not fixed yet:
   `zstd_parallel` fuzz targets.
 - Brotli (RFC 7932). Landed: `brotli` in `titanium-press`, also on several
   threads for one call, with the `brotli_decode`, `brotli_roundtrip` and
-  `brotli_parallel` fuzz targets.
+  `brotli_parallel` fuzz targets and the capabilities `compress:brotli` and
+  `decompress:brotli` of the end-to-end peer.
 - xz and LZMA2.
 - bzip2. The decoder and the encoder have landed (`titanium_press::bzip2`),
   both also for one call on several threads, with the `bzip2_decode`,

@@ -3,6 +3,7 @@
 //! or decode a stream for each, and keep what they get. The difference is
 //! what it costs to give one stream or to split one.
 
+mod brotli;
 mod bzip2;
 mod gzip;
 mod zstd;
@@ -18,7 +19,7 @@ use std::{env, fs, iter, process, thread};
 use crate::load;
 
 const USAGE: &str = "usage: titanium-press-bench --threads N[,N]... \
-    [--format gzip|zstd|bzip2] [--levels L[,L]...] [--rounds N] PATH...";
+    [--format gzip|zstd|brotli|bzip2] [--levels L[,L]...] [--rounds N] PATH...";
 
 /// The functions of a format that are measured, and what a thread keeps
 /// from unit to unit.
@@ -96,6 +97,7 @@ pub(crate) fn run() {
     match format.as_deref() {
         None | Some("gzip") => plan.run::<gzip::Gzip>(),
         Some("zstd") => plan.run::<zstd::Zstd>(),
+        Some("brotli") => plan.run::<brotli::Brotli>(),
         Some("bzip2") => plan.run::<bzip2::Bzip2>(),
         Some(_) => usage(),
     }
