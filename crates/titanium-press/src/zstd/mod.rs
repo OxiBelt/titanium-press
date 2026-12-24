@@ -8,6 +8,12 @@
 mod codes;
 mod decode;
 mod dictionary;
+#[allow(
+    dead_code,
+    unused_imports,
+    reason = "the match finders and the frame come later"
+)]
+mod encode;
 mod error;
 mod frame;
 
