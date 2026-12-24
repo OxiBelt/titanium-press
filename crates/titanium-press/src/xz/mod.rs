@@ -36,10 +36,33 @@ mod header;
 mod index;
 
 #[cfg(feature = "std")]
+use alloc::{vec, vec::Vec};
+
+#[cfg(feature = "std")]
 pub use decode::decompress_parallel;
 pub use decode::{DecodeOptions, Decoder, decompress};
 pub use encode::{EncodeOptions, Encoder, Level, compress, compress_with};
+#[cfg(feature = "std")]
+pub use encode::{compress_parallel, compress_parallel_with};
 pub use error::FormatError;
+
+/// A zeroed vector for the output of `threads` threads, or `None` if there
+/// is not enough memory for it and them. Nothing is written here where the
+/// system hands out zeroed pages on demand.
+#[cfg(feature = "std")]
+fn zeroed(size: usize, threads: usize) -> Option<Vec<u8>> {
+    // A failed allocation of `vec!` would end the program, and `size` can be
+    // far more than what is needed in the end.
+    if size > 1 << 20 {
+        let mut probe = Vec::<u8>::new();
+        let besides = threads.saturating_mul(1 << 22);
+        let result = probe.try_reserve_exact(size.saturating_add(besides));
+        // Keeps the compiler from leaving the allocation out.
+        core::hint::black_box(&probe);
+        result.ok()?;
+    }
+    Some(vec![0; size])
+}
 
 /// The integrity check that a stream keeps of the data of each block.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

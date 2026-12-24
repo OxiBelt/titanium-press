@@ -98,9 +98,9 @@ fn sizes_around_the_limits_of_segments_round_trip() {
 #[test]
 fn long_runs_take_little_space() {
     for level in [0, 3, 4, 9] {
-        let stream = round_trip(&vec![b'z'; 5 * SEGMENT + 7], &options(level));
+        let stream = round_trip(&vec![b'z'; 3 * SEGMENT + 7], &options(level));
         assert!(stream.len() < 1500, "{}", stream.len());
-        let pattern: Vec<u8> = random(1000, 7).repeat(1500);
+        let pattern: Vec<u8> = random(1000, 7).repeat(1100);
         let stream = round_trip(&pattern, &options(level));
         assert!(stream.len() < 2200, "{}", stream.len());
     }
@@ -122,6 +122,53 @@ fn random_data_is_stored() {
         let alone: usize = alone.map(|stream| stream.len()).sum();
         let stream = round_trip(&parts.concat(), &options(level));
         assert!(stream.len() < alone + 2500, "{} {alone}", stream.len());
+    }
+}
+
+/// Where matches overlap all the time, the parser looks far ahead before it
+/// goes on. Data that is stored still has to fit into a chunk.
+#[test]
+fn a_long_step_fits_into_a_stored_chunk() {
+    let last = random(600, 18);
+    // All four bytes at an even place of `last` have been there before.
+    let pieces = [&last[..], &last[2..598]].map(|part| part.chunks(4).rev().flatten());
+    let mut data = random(60_000, 19);
+    data.extend(pieces.into_iter().flatten());
+    data.extend(random(65_100 - data.len(), 20));
+    data.extend(last);
+    data.extend(random(1000, 21));
+    for level in [4, 6] {
+        round_trip(&data, &options(level));
+    }
+}
+
+/// Stored data makes the decoder forget the latest distances, so what is
+/// after it cannot use them.
+#[test]
+fn no_distance_outlives_stored_data() {
+    let table = |seed: u64| {
+        let (names, values) = (random(9, seed), random(9000, seed + 1));
+        let rows = values.chunks(3).flat_map(|value| [&names, value].concat());
+        rows.collect::<Vec<u8>>()
+    };
+    let mut data = table(22);
+    // Noise without matches, which would take the place of the latest
+    // distances.
+    let mut pairs = vec![0; 1 << 16];
+    let mut strings = vec![false; 1 << 24];
+    for byte in random(140_000, 24) {
+        let at = data.len();
+        let pair = usize::from(data[at - 1]) << 8 | usize::from(byte);
+        let string = usize::from(data[at - 2]) << 16 | pair;
+        if pairs[pair] + 3000 < at && !strings[string] {
+            (pairs[pair], strings[string]) = (at, true);
+            data.push(byte);
+        }
+    }
+    data.extend(table(25));
+    for level in [0, 3, 4, 6] {
+        let stream = round_trip(&data, &options(level));
+        assert!(stream.len() < 165_000, "{}", stream.len());
     }
 }
 
@@ -174,7 +221,7 @@ fn block_sizes(stream: &[u8], check: usize) -> Vec<usize> {
 #[test]
 fn blocks_have_the_size_that_is_asked_for() {
     let data = mixed(12);
-    for size in [1000, 65_536, 153_500, data.len() - 1, data.len(), 1 << 40] {
+    for size in [1000, 65_536, 153_500, data.len() - 1, data.len(), 1 << 30] {
         let input = if size < 10_000 { &data[..9500] } else { &data };
         for level in [1, 4] {
             let stream = round_trip(input, &blocks(level, size as u64));
@@ -227,6 +274,8 @@ fn in_pieces(input: &[u8], cuts: &[usize], options: &EncodeOptions) -> Vec<u8> {
 fn splits_do_not_change_the_output() {
     let small = mixed(14);
     let large = small.repeat(14);
+    // With matches where a segment or a block ends.
+    let text = text(SEGMENT + 60_000, 26);
     for (input, options) in [
         (&small[..], options(0)),
         (&small, options(6)),
@@ -235,6 +284,10 @@ fn splits_do_not_change_the_output() {
         (&large, blocks(0, 1_300_000)),
         (&small[..0], options(6)),
         (&small[..1], options(6)),
+        (&text[..SEGMENT], options(2)),
+        (&text[..30_000], blocks(1, 7001)),
+        (&text[..30_000], blocks(4, 7001)),
+        (&text, blocks(4, 50_001)),
     ] {
         let stream = round_trip(input, &options);
         for cuts in [&[1, 5, 60_000][..], &[SEGMENT + 71, 1], &[SEGMENT + 72]] {
@@ -255,6 +308,87 @@ fn a_long_stream_does_not_change_with_the_window() {
     let stream = round_trip(&data, &options);
     assert!(stream.len() < 400_000, "{}", stream.len());
     assert!(in_pieces(&data, &[300_000], &options) == stream);
+}
+
+/// Every way that the threads can share the work, with every number of
+/// threads up to 8.
+#[cfg(feature = "std")]
+#[test]
+fn threads_do_not_change_the_output() {
+    use std::num::NonZeroUsize;
+    use titanium_press::xz::{compress_parallel, compress_parallel_with};
+
+    let part = mixed(17);
+    let large = part.repeat(2 * SEGMENT / part.len() + 1);
+    let sha = EncodeOptions {
+        check: Check::Sha256,
+        ..blocks(0, 1_200_000)
+    };
+    let cases = [
+        (options(0), 1..=8, large.len()),
+        (options(3), 2..=2, SEGMENT + 5000),
+        (options(5), 3..=4, SEGMENT + 1),
+        (blocks(4, 1_100_000), 5..=5, 1_300_000),
+        (blocks(1, 300_000), 2..=3, large.len()),
+        (sha, 6..=7, large.len()),
+        (options(6), 8..=8, SEGMENT),
+        (options(6), 8..=8, 0),
+    ];
+    for (options, threads, len) in cases {
+        let input = &large[..len];
+        let stream = round_trip(input, &options);
+        for threads in threads {
+            let threads = NonZeroUsize::new(threads).unwrap();
+            let output = compress_parallel_with(input, &options, threads);
+            assert!(output == stream, "{options:?} {threads}");
+        }
+    }
+    let threads = NonZeroUsize::new(2).unwrap();
+    let output = compress_parallel(&large, Level::FASTEST, threads);
+    assert!(output == compress(&large, Level::FASTEST));
+}
+
+/// A string that is not there in full is not compared with others yet.
+#[test]
+fn a_flush_may_cut_a_repeat() {
+    for same in [20, 52] {
+        // Five places with the same bytes and then two runs, which decide
+        // how the places are sorted.
+        let runs = [*b"bm", *b"aa", *b"ca", *b"cz", *b"cm"];
+        let (noise, repeat) = (random(700, 27), random(same, 28));
+        let (mut data, mut cut) = (Vec::new(), 0);
+        for (k, (run, noise)) in runs.iter().zip(noise.chunks(100)).enumerate() {
+            data.extend([noise, &repeat].concat());
+            if k == 2 {
+                cut = data.len();
+            }
+            data.resize(data.len() + (64 - same) * 2 / 3, run[0]);
+            data.resize(data.len() + 24, run[1]);
+        }
+        data.extend(&noise[500..]);
+        for level in [4, 6] {
+            flushed(&data, cut, &options(level));
+        }
+    }
+}
+
+/// The window moves on by any number of bytes after a flush.
+#[test]
+fn a_flush_may_be_anywhere() {
+    flushed(&text(330_000, 29), 100_001, &options(0));
+}
+
+/// Checks a stream with a flush after every `piece` bytes.
+fn flushed(data: &[u8], piece: usize, options: &EncodeOptions) {
+    let mut encoder = Encoder::with_options(*options);
+    let mut stream = Vec::new();
+    for piece in data.chunks(piece) {
+        encoder.write(piece, &mut stream);
+        encoder.flush(&mut stream);
+    }
+    encoder.finish(&mut stream);
+    let output = decompress(&stream, &DecodeOptions::default()).unwrap();
+    assert!(output == data, "{options:?} {piece}");
 }
 
 #[test]

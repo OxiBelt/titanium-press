@@ -26,6 +26,10 @@ published crate of the workspace (docs/Maintenance.md#releases).
   `xz::compress` and in pieces with `xz::Encoder`, whose output does not
   depend on the pieces. `xz::EncodeOptions` chooses the check, and a block
   size for streams that others decode on several threads.
+- `titanium-press`: `xz::compress_parallel` and
+  `xz::compress_parallel_with` compress one input on several threads. The
+  output is that of the serial functions, byte for byte, and the stream is
+  not divided into blocks for the threads. They need the `std` feature.
 - `titanium-press`: `checksum::Crc64` and `checksum::Sha256`, the larger
   checks of xz files. Both are incremental, and `Crc64::append` joins the
   checksums of parts of a stream that were computed apart.

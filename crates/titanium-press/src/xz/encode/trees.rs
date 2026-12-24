@@ -97,13 +97,23 @@ impl Layout {
         }
     }
 
+    /// With enough parts for so many threads to work at the same time.
+    #[cfg(feature = "std")]
+    pub(super) fn for_threads(self, threads: usize) -> Self {
+        let log = threads.saturating_mul(4).ilog2().min(MAX_PARTS_LOG);
+        Self {
+            parts_log: self.parts_log.max(log).min(self.class_log),
+            ..self
+        }
+    }
+
     pub(super) fn parts(self) -> usize {
         1 << self.parts_log
     }
 }
 
 /// The positions of a segment, sorted by the part that has them.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Order {
     /// The first position.
     first: u32,
@@ -579,6 +589,20 @@ mod tests {
             for (at, matches) in found.iter().enumerate() {
                 let exact = naive(&data, at, dictionary as usize, TREE_MATCH, nice);
                 assert_eq!(*matches, exact, "{at} of {dictionary} {nice}");
+            }
+        }
+    }
+
+    /// With many short segments, the nodes that are gone make room for new
+    /// ones at every position of the ring.
+    #[test]
+    fn no_search_reads_a_node_that_is_gone() {
+        let ends: Vec<_> = (1..=60).map(|k| k * 100).collect();
+        for seed in 1..=8 {
+            let data = sample(6000, seed);
+            let found = find(&data, &ends, settings(900, u32::MAX, 64), 10, 0);
+            for (at, matches) in found.iter().enumerate() {
+                assert_eq!(*matches, naive(&data, at, 900, TREE_MATCH, 64), "{at}");
             }
         }
     }

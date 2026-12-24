@@ -45,26 +45,11 @@ impl Settings {
 }
 
 /// Appends the chunks for what the parser made of the segment at `at`.
-pub(super) fn code(
-    carry: &mut Carry,
-    block: &[u8],
-    mut at: usize,
-    parsed: &Parsed,
-    out: &mut Vec<u8>,
-) {
-    let mut tokens = &parsed.tokens[..];
-    for &run in &parsed.runs {
+pub(super) fn code(carry: &mut Carry, block: &[u8], at: usize, parsed: &Parsed, out: &mut Vec<u8>) {
+    for (at, run, tokens) in parsed.runs_from(at) {
         match run {
-            Run::Stored(len) => {
-                store(carry, &block[at..at + len], out);
-                at += len;
-            }
-            Run::Tokens(count) => {
-                let (run, rest) = tokens.split_at(count);
-                tokens = rest;
-                code_tokens(carry, block, at, run, out);
-                at += run.iter().map(|token| token.len as usize).sum::<usize>();
-            }
+            Run::Stored(len) => store(carry, &block[at..at + len], out),
+            Run::Tokens(_) => code_tokens(carry, block, at, tokens, out),
         }
     }
 }
@@ -223,15 +208,17 @@ impl Lists {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::Level;
+    use super::super::maps::{HIGHEST, LOWEST, Map};
     use super::super::matches::REACH;
     use super::super::matches::tests::sample;
     use super::super::model::{Model, Place, Token};
+    use super::super::range::Reset;
     use super::*;
 
     /// Data with stretches that cannot be compressed.
-    fn noisy(len: usize) -> Vec<u8> {
+    pub(in super::super) fn noisy(len: usize) -> Vec<u8> {
         let mut data = sample(len, 21);
         for (k, byte) in data.iter_mut().enumerate() {
             if k / 9000 % 2 == 1 {
@@ -281,21 +268,79 @@ mod tests {
     }
 
     /// Lets a state learn from what the parser made of a segment.
-    fn replay(carry: &mut Carry, data: &[u8], mut at: usize, parsed: &Parsed) {
-        let mut tokens = parsed.tokens.iter();
-        for &run in &parsed.runs {
-            match run {
-                Run::Tokens(count) => {
-                    for &token in tokens.by_ref().take(count) {
-                        carry.place.code(&mut carry.model, data, at, token);
-                        at += token.len as usize;
+    fn replay(carry: &mut Carry, data: &[u8], at: usize, parsed: &Parsed) {
+        for (mut at, run, tokens) in parsed.runs_from(at) {
+            if matches!(run, Run::Stored(_)) {
+                carry.pass_stored();
+            }
+            for &token in tokens {
+                carry.place.code(&mut carry.model, data, at, token);
+                at += token.len as usize;
+            }
+        }
+    }
+
+    /// The maps give what coding a segment leaves, whatever was before it.
+    /// Short segments may have too few tokens to forget all of that, and the
+    /// last one has several runs of stored data.
+    #[test]
+    fn maps_hold_for_every_state_before() {
+        let mut seed = 1_u32;
+        let mut below = |end: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed >> 8) as usize % end
+        };
+        let mut data = sample(30_000, 21);
+        for text in [40_000, 5000] {
+            data.extend((0..150_000).map(|_| below(256) as u8));
+            data.extend(sample(text, 21));
+        }
+        let mut ends = vec![1];
+        for most in [3, 30, 3000].into_iter().cycle() {
+            match ends[ends.len() - 1] {
+                last if last < 30_000 => ends.push(last + 1 + below(most)),
+                _ => break,
+            }
+        }
+        ends.push(data.len());
+        for level in [1, 4] {
+            let mut serial = Serial::new();
+            serial.start_block(Level::new(level).unwrap().settings());
+            let source = Data {
+                bytes: &data,
+                base: 0,
+                last: true,
+            };
+            serial.segment(source, 0, 1, &mut Vec::new());
+            let mut few = 0;
+            for (start, end) in ends.iter().copied().zip(ends[1..].iter().copied()) {
+                serial.segment(source, start as u32, end as u32, &mut Vec::new());
+                let parsed = &serial.parsed;
+                few += usize::from(parsed.tokens.len() < 3);
+                let map = Map::new(&data, start, parsed);
+                for kind in 0..4 {
+                    let mut coded = Carry::new();
+                    if kind != 0 {
+                        coded.reset = Reset::Nothing;
+                        coded.place.state = below(12) as u8;
+                        coded.place.reps = [9, 7, 5, 3].map(|most| below(start.min(most)) as u32);
+                        coded.model.table.fill_with(|| match kind {
+                            1 => LOWEST,
+                            2 => HIGHEST,
+                            _ => LOWEST + below(usize::from(HIGHEST - LOWEST) + 1) as u16,
+                        });
                     }
-                }
-                Run::Stored(len) => {
-                    at += len;
-                    carry.pass_stored();
+                    let mut mapped = coded.clone();
+                    code(&mut coded, &data, start, parsed, &mut Vec::new());
+                    map.apply(&mut mapped, &data, start, parsed);
+                    assert!(mapped == coded, "{level} {start} {end}");
                 }
             }
+            let runs = serial.parsed.runs.iter();
+            let stored = runs.filter(|run| matches!(run, Run::Stored(_))).count();
+            assert!(few > 5 && stored > 1, "{few} {stored}");
         }
     }
 
@@ -307,7 +352,7 @@ mod tests {
             settings.dictionary = 20_000;
             let mut serial = Serial::new();
             serial.start_block(settings);
-            let mut carry = Carry::new();
+            let (mut carry, mut mapped) = (Carry::new(), Carry::new());
             let mut stored = 0;
             let ends = [1, 2, 3000, 3001, 9000, 18_000, 40_000, 60_000];
             for (start, end) in core::iter::once(0).chain(ends).zip(ends) {
@@ -318,12 +363,45 @@ mod tests {
                 };
                 serial.segment(source, start as u32, end as u32, &mut Vec::new());
                 check(&data, start, end, &serial.parsed);
+                let map = Map::new(&data, start, &serial.parsed);
+                map.apply(&mut mapped, &data, start, &serial.parsed);
+                assert!(serial.carry == mapped, "{level} {start}");
                 replay(&mut carry, &data, start, &serial.parsed);
-                assert!(serial.carry.model == carry.model && serial.carry.place == carry.place);
+                assert!(mapped.model == carry.model && mapped.place == carry.place);
                 let runs = serial.parsed.runs.iter();
                 stored += runs.filter(|run| matches!(run, Run::Stored(_))).count();
             }
             assert!(stored > 0, "{level}");
+        }
+    }
+
+    /// A thread parses any segments one after the other, so what a parser
+    /// makes of one must not depend on what it has seen in another.
+    #[test]
+    fn a_used_parser_is_as_good_as_a_new_one() {
+        let mut data = noisy(18_000).split_off(9000).repeat(4);
+        for (at, byte) in data.iter_mut().enumerate() {
+            let twist = (at / 9000 * 77) as u8;
+            *byte = (*byte ^ twist) & !24 | if at < 34_000 { 0 } else { 24 };
+        }
+        let source = Data {
+            bytes: &data,
+            base: 0,
+            last: true,
+        };
+        for level in [0, 4] {
+            let [used, new] = [false, true].map(|new| {
+                let mut serial = Serial::new();
+                serial.start_block(Level::new(level).unwrap().settings());
+                serial.segment(source, 0, 34_000, &mut Vec::new());
+                if new {
+                    serial.parser = Parser::new();
+                }
+                serial.segment(source, 34_000, 36_000, &mut Vec::new());
+                serial.parsed
+            });
+            assert!(used.runs == new.runs && used.tokens == new.tokens);
+            assert!(matches!(new.runs[..], [Run::Tokens(_)]));
         }
     }
 

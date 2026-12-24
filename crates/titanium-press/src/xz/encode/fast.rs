@@ -155,14 +155,14 @@ impl Fast {
                 || (next == len + 1 && !much_farther(distance, next_distance))
                 || next > len + 1
                 || (next + 1 >= len && len >= 3 && much_farther(next_distance, distance)));
+        // `len` and 3 are at most `limit`, so this stays before the end.
         let enough = (len - 1).max(MIN_MATCH);
         let better = better
-            || (at + 1 + enough <= source.end
-                && self
-                    .place
-                    .reps
-                    .iter()
-                    .any(|&rep| repeats(block, at + 1, rep, enough) == enough));
+            || self
+                .place
+                .reps
+                .iter()
+                .any(|&rep| repeats(block, at + 1, rep, enough) == enough);
         if better {
             self.take(Token::LITERAL, emit);
             return at + 1;

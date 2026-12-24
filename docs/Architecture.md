@@ -906,7 +906,7 @@ which divide the work in other ways: into [segments](#segments) and
 [blocks](#blocks-on-several-threads). For bzip2 see
 [its own section](#bzip2-on-several-threads).
 
-Compression:
+Compression to DEFLATE:
 
 - A job is a segment of the input: the encoder starts over there anyway,
   so an encoder that knows only the 32 KiB before it writes the bytes of
@@ -926,7 +926,7 @@ Compression:
 - The checksums of the jobs are computed apart and joined with
   `Crc32::append` and `Adler32::append`.
 
-Decompression:
+Decompression of DEFLATE:
 
 - A thread can start at a sync marker, the bytes `00 00 FF FF` of an empty
   stored block, which an encoder writes when it flushes: this one after
@@ -1040,7 +1040,49 @@ Brotli, in `brotli/encode/parallel.rs` and `brotli/decode/parallel.rs`.
 
 ### xz on several threads
 
-`xz::decompress_parallel` does the same for xz files, in
+`xz -T` gives each thread a block of its own, which has to be large, since
+no block can use the data of another: with a dictionary of 8 MiB the blocks
+have 24 MiB, a short input keeps few threads busy, and the output is 0.5%
+to 1% larger. `xz::compress_parallel` shares the work on one block and
+writes what `xz::compress` does. The steps of the
+[encoder](#xz-encoder) are tasks for the threads:
+
+- The trees of a part only need that their positions come in order. So
+  each part of a segment waits for the same part of the segment before
+  and for nothing else, and up to 256 threads can search at the same time.
+- A segment can be parsed as soon as its matches are there, whatever has
+  become of the segments before it. For the levels with hash chains the
+  indexes of the segments in reach are enough.
+- The state that a segment is coded with comes from the segment before.
+  The thread that codes that one also gets the state at its end, and it is
+  1% to 2% of the work of the higher levels, but a quarter at level 0. When
+  threads have nothing else to do they work out what a segment does to a
+  state that they do not know (`encode/maps.rs`). Each probability moves by
+  a function that never reverses the order of two values. Mostly, the
+  lowest and the highest possible value have met after a few hundred bits,
+  so all others have as well. Where they have not, as with fewer bits or
+  with a pattern that repeats, the map keeps the bits. The first three
+  tokens of a segment wait for the real state: after them the 12 kinds of
+  latest tokens that LZMA distinguishes have become one, since a segment
+  starts with a literal or a match with a new distance. Taking a state
+  through such a map is all that is left to do in order.
+- The output of a segment is copied to its place when the sizes before it
+  are known, by any thread, while the others go on. CRCs are joined from
+  those of the segments. A SHA-256 cannot be joined, so one thread at a
+  time continues it, which limits that check to its speed.
+
+The scheduler (`encode/parallel/mod.rs`) has one lock, which the threads
+hold only to choose a task and to hand in its result. A thread takes the
+task that brings the oldest open segment forward and starts a new segment
+if there is none. The lists or the index of a segment, mostly up to 45 MB
+and up to 100 MB for data with very many matches, are used again as soon as
+no parser needs them, and up to three more segments than there are threads
+wait for their parser. Four times as many can be open, so the threads stay
+busy when a segment takes longer than those after it, and their tokens wait
+for the state to code them with. Blocks with a size below 1 MiB are divided
+among the threads as whole blocks.
+
+`xz::decompress_parallel` decodes one file on several threads, in
 `xz/decode/parallel.rs`:
 
 - A thread can start only where LZMA2 resets the dictionary. That is at
