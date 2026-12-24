@@ -11,10 +11,10 @@ use crate::xz::header::{self, BlockHeader, MAGIC, STREAM_HEADER_SIZE};
 use crate::xz::index::{self, Index};
 use crate::xz::{Check, FormatError};
 
-/// More bytes than a byte of LZMA data can decode to. A match of the
-/// greatest length, 273, takes 14 binary decisions, and none of them costs
-/// less than 0.022 bits: a model never gets surer than 2017 to 31.
-const MAX_RATIO: usize = 7100;
+/// More bytes than one byte of LZMA data can decode to. The most are 273
+/// from 14 decisions, and a decision takes at least 0.022 bits, since no
+/// model gets surer than 2017 in 2048: that makes 7090.
+pub(super) const MAX_RATIO: usize = 7100;
 
 /// What the decoder reads next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,172 +100,225 @@ impl Machine {
         sink: &mut impl Sink,
     ) -> Result<Status, DecodeError> {
         loop {
-            match self.stage {
-                Stage::StreamHeader => {
-                    let Some(header) = self.held.take(input, STREAM_HEADER_SIZE) else {
-                        // The first bytes tell other data, however few there
-                        // are.
-                        let start = &self.held.bytes;
-                        if !MAGIC.starts_with(&start[..start.len().min(MAGIC.len())]) {
-                            return Err(self.not_xz());
-                        }
-                        return Ok(Status::NeedsInput);
-                    };
-                    if !header.starts_with(&MAGIC) {
+            if let Some(status) = self.step(input, sink)? {
+                return Ok(status);
+            }
+        }
+    }
+
+    /// Reads the next part of the stream, such as a header or the data of a
+    /// chunk. Returns why [`run`](Self::run) stops if it does.
+    pub(super) fn step(
+        &mut self,
+        input: &mut &[u8],
+        sink: &mut impl Sink,
+    ) -> Result<Option<Status>, DecodeError> {
+        match self.stage {
+            Stage::StreamHeader => {
+                let Some(header) = self.held.take(input, STREAM_HEADER_SIZE) else {
+                    // The first bytes tell other data, however few there
+                    // are.
+                    let start = &self.held.bytes;
+                    if !MAGIC.starts_with(&start[..start.len().min(MAGIC.len())]) {
                         return Err(self.not_xz());
                     }
-                    self.check = header::stream_header(header)?;
-                    self.index = Index::default();
-                    self.stage = Stage::Block;
+                    return Ok(Some(Status::NeedsInput));
+                };
+                if !header.starts_with(&MAGIC) {
+                    return Err(self.not_xz());
                 }
-                Stage::Block => {
-                    let Some(first) = next(input) else {
-                        return Ok(Status::NeedsInput);
-                    };
-                    self.stage = if first == 0 {
-                        self.index.start();
-                        Stage::Index
-                    } else {
-                        self.held.start(first);
-                        Stage::BlockHeader(BlockHeader::len(first))
-                    };
+                self.check = header::stream_header(header)?;
+                self.index = Index::default();
+                self.stage = Stage::Block;
+            }
+            Stage::Block => {
+                let Some(first) = next(input) else {
+                    return Ok(Some(Status::NeedsInput));
+                };
+                self.stage = if first == 0 {
+                    self.index.start();
+                    Stage::Index
+                } else {
+                    self.held.start(first);
+                    Stage::BlockHeader(BlockHeader::len(first))
+                };
+            }
+            Stage::BlockHeader(size) => {
+                let Some(header) = self.held.take(input, size) else {
+                    return Ok(Some(Status::NeedsInput));
+                };
+                let header = BlockHeader::parse(header, self.check)?;
+                let max = self.options.max_dictionary;
+                if max.is_some_and(|max| header.dictionary > max) {
+                    return Err(FormatError::DictionaryTooLarge(header.dictionary).into());
                 }
-                Stage::BlockHeader(size) => {
-                    let Some(header) = self.held.take(input, size) else {
-                        return Ok(Status::NeedsInput);
-                    };
-                    let header = BlockHeader::parse(header, self.check)?;
-                    let max = self.options.max_dictionary;
-                    if max.is_some_and(|max| header.dictionary > max) {
-                        return Err(FormatError::DictionaryTooLarge(header.dictionary).into());
-                    }
-                    self.sizes = Sizes::new(size, &header);
-                    self.missing = Missing::Dictionary;
-                    sink.start(header, self.check);
-                    self.stage = Stage::Control;
+                self.sizes = Sizes::new(size, &header);
+                self.missing = Missing::Dictionary;
+                sink.start(header, self.check);
+                self.stage = Stage::Control;
+            }
+            Stage::Control => {
+                let Some(control) = next(input) else {
+                    return Ok(Some(Status::NeedsInput));
+                };
+                self.missing = self.missing.after(control)?;
+                self.stage = if control == chunk::END {
+                    self.sizes.end()?;
+                    Stage::BlockEnd
+                } else {
+                    Stage::ChunkHeader(control)
+                };
+            }
+            Stage::ChunkHeader(control) => {
+                let size = chunk::header_len(control);
+                let Some(header) = self.held.take(input, size) else {
+                    return Ok(Some(Status::NeedsInput));
+                };
+                let chunk = Chunk::parse(control, header).ok_or(FormatError::InvalidChunk)?;
+                self.sizes.add(1 + size, &chunk)?;
+                if chunk::resets_dictionary(control) {
+                    sink.reset();
                 }
-                Stage::Control => {
-                    let Some(control) = next(input) else {
-                        return Ok(Status::NeedsInput);
-                    };
-                    self.missing = self.missing.after(control)?;
-                    self.stage = if control == chunk::END {
-                        self.sizes.end()?;
-                        Stage::BlockEnd
-                    } else {
-                        Stage::ChunkHeader(control)
-                    };
+                self.chunks.start(&chunk)?;
+                self.stage = match chunk.kind {
+                    Kind::Stored => Stage::Stored,
+                    Kind::Lzma { packed, .. } => Stage::Packed(packed),
+                };
+            }
+            Stage::Stored => {
+                let status = self.chunks.copy(input, sink)?;
+                if status.is_some() {
+                    return Ok(status);
                 }
-                Stage::ChunkHeader(control) => {
-                    let size = chunk::header_len(control);
-                    let Some(header) = self.held.take(input, size) else {
-                        return Ok(Status::NeedsInput);
-                    };
-                    let chunk = Chunk::parse(control, header).ok_or(FormatError::InvalidChunk)?;
-                    self.sizes.add(1 + size, &chunk)?;
-                    if chunk::resets_dictionary(control) {
-                        sink.reset();
-                    }
-                    self.chunks.start(&chunk)?;
-                    self.stage = match chunk.kind {
-                        Kind::Stored => Stage::Stored,
-                        Kind::Lzma { packed, .. } => Stage::Packed(packed),
-                    };
-                }
-                Stage::Stored => {
-                    if let Some(status) = self.chunks.copy(input, sink)? {
-                        return Ok(status);
-                    }
-                    self.stage = Stage::Control;
-                }
-                Stage::Packed(size) => {
-                    // Before it waits for data that it must not decode.
-                    self.chunks.allowed()?;
-                    let before = *input;
-                    let Some(data) = self.held.take(input, size) else {
-                        return Ok(Status::NeedsInput);
-                    };
-                    self.chunks.start_data(data)?;
-                    if self.chunks.decode(data, sink)? {
-                        self.stage = Stage::Control;
-                        continue;
-                    }
+                self.stage = Stage::Control;
+            }
+            Stage::Packed(size) => {
+                // Before it waits for data that it must not decode.
+                self.chunks.allowed()?;
+                let before = *input;
+                let Some(data) = self.held.take(input, size) else {
+                    return Ok(Some(Status::NeedsInput));
+                };
+                self.chunks.start_data(data)?;
+                if !self.chunks.decode(data, sink)? {
                     if !self.held.taken {
                         self.held.hold(&before[..size]);
                     }
                     self.stage = Stage::Lzma;
-                    return Ok(Status::NeedsOutput);
+                    return Ok(Some(Status::NeedsOutput));
                 }
-                Stage::Lzma => {
-                    if !self.chunks.decode(&self.held.bytes, sink)? {
-                        return Ok(Status::NeedsOutput);
-                    }
-                    self.stage = Stage::Control;
+                self.stage = Stage::Control;
+            }
+            Stage::Lzma => {
+                if !self.chunks.decode(&self.held.bytes, sink)? {
+                    return Ok(Some(Status::NeedsOutput));
                 }
-                Stage::BlockEnd => {
-                    if !sink.finish() {
-                        return Ok(Status::NeedsOutput);
-                    }
-                    self.stage = Stage::BlockCheck;
+                self.stage = Stage::Control;
+            }
+            Stage::BlockEnd => {
+                if !sink.finish() {
+                    return Ok(Some(Status::NeedsOutput));
                 }
-                Stage::BlockCheck => {
-                    let padding = index::padding(self.sizes.packed);
-                    let size = padding + self.check.size();
-                    let Some(end) = self.held.take(input, size) else {
-                        return Ok(Status::NeedsInput);
-                    };
-                    let (padding, check) = end.split_at(padding);
-                    if padding.iter().any(|&byte| byte != 0) {
-                        return Err(FormatError::InvalidPadding.into());
-                    }
-                    if !sink.matches(check) {
-                        return Err(FormatError::CheckMismatch.into());
-                    }
-                    let unpadded = self.sizes.header + self.sizes.packed + check.len() as u64;
-                    self.index.add_block(unpadded, self.sizes.size);
-                    self.stage = Stage::Block;
+                self.stage = Stage::BlockCheck;
+            }
+            Stage::BlockCheck => {
+                let padding = index::padding(self.sizes.packed);
+                let size = padding + self.check.size();
+                let Some(end) = self.held.take(input, size) else {
+                    return Ok(Some(Status::NeedsInput));
+                };
+                let (padding, check) = end.split_at(padding);
+                if padding.iter().any(|&byte| byte != 0) {
+                    return Err(FormatError::InvalidPadding.into());
                 }
-                Stage::Index => {
-                    if !self.index.read(input)? {
-                        return Ok(Status::NeedsInput);
-                    }
-                    self.stage = Stage::IndexEnd;
+                if !sink.matches(check) {
+                    return Err(FormatError::CheckMismatch.into());
                 }
-                Stage::IndexEnd => {
-                    let Some(end) = self.held.take(input, self.index.end_len()) else {
-                        return Ok(Status::NeedsInput);
-                    };
-                    self.stage = Stage::Footer(self.index.end(end)?);
+                let unpadded = self.sizes.header + self.sizes.packed + check.len() as u64;
+                self.index.add_block(unpadded, self.sizes.size);
+                self.stage = Stage::Block;
+            }
+            Stage::Index => {
+                if !self.index.read(input)? {
+                    return Ok(Some(Status::NeedsInput));
                 }
-                Stage::Footer(index) => {
-                    let Some(footer) = self.held.take(input, STREAM_HEADER_SIZE) else {
-                        return Ok(Status::NeedsInput);
-                    };
-                    header::stream_footer(footer, self.check, index)?;
-                    self.later = true;
-                    self.stage = Stage::StreamEnd(0);
+                self.stage = Stage::IndexEnd;
+            }
+            Stage::IndexEnd => {
+                let Some(end) = self.held.take(input, self.index.end_len()) else {
+                    return Ok(Some(Status::NeedsInput));
+                };
+                self.stage = Stage::Footer(self.index.end(end)?);
+            }
+            Stage::Footer(index) => {
+                let Some(footer) = self.held.take(input, STREAM_HEADER_SIZE) else {
+                    return Ok(Some(Status::NeedsInput));
+                };
+                header::stream_footer(footer, self.check, index)?;
+                self.later = true;
+                self.stage = Stage::StreamEnd(0);
+            }
+            Stage::StreamEnd(padding) => {
+                if !self.options.multi_stream {
+                    return Ok(Some(Status::Done));
                 }
-                Stage::StreamEnd(padding) => {
-                    if !self.options.multi_stream {
-                        return Ok(Status::Done);
-                    }
-                    let zeros = input.iter().take_while(|&&byte| byte == 0).count();
-                    *input = &input[zeros..];
-                    let padding = (padding + zeros) % 4;
-                    self.stage = match (input.is_empty(), padding) {
-                        (true, _) => Stage::StreamEnd(padding),
-                        (false, 0) => Stage::StreamHeader,
-                        (false, _) => return Err(FormatError::InvalidPadding.into()),
-                    };
-                    if input.is_empty() {
-                        return Ok(match padding {
-                            0 => Status::Done,
-                            _ => Status::NeedsInput,
-                        });
-                    }
+                let zeros = input.iter().take_while(|&&byte| byte == 0).count();
+                *input = &input[zeros..];
+                let padding = (padding + zeros) % 4;
+                self.stage = match (input.is_empty(), padding) {
+                    (true, _) => Stage::StreamEnd(padding),
+                    (false, 0) => Stage::StreamHeader,
+                    (false, _) => return Err(FormatError::InvalidPadding.into()),
+                };
+                if input.is_empty() {
+                    return Ok(Some(match padding {
+                        0 => Status::Done,
+                        _ => Status::NeedsInput,
+                    }));
                 }
             }
         }
+        Ok(None)
+    }
+
+    /// Goes past the data of a chunk instead of decoding it. Returns whether
+    /// that is possible: all of it is there, it can decode to as much as the
+    /// header claims, and that is within the limit.
+    #[cfg(feature = "std")]
+    pub(super) fn skip(&mut self, input: &mut &[u8]) -> bool {
+        let left = self.chunks.left;
+        let (size, most) = match self.stage {
+            Stage::Packed(size) => (size, size.saturating_mul(MAX_RATIO)),
+            _ => (left, left),
+        };
+        let Some((_, rest)) = input.split_at_checked(size) else {
+            return false;
+        };
+        if left > most || self.chunks.allowed() != Ok(left) {
+            return false;
+        }
+        *input = rest;
+        self.chunks.took(left);
+        self.stage = Stage::Control;
+        true
+    }
+
+    /// Starts over inside a stream with this check: at a block, or at a
+    /// chunk that resets the dictionary.
+    #[cfg(feature = "std")]
+    pub(super) fn start_at(&mut self, stage: Stage, check: Check) {
+        self.reset();
+        self.stage = stage;
+        self.check = check;
+        self.index = Index::default();
+        self.sizes = Sizes::default();
+        self.missing = Missing::Dictionary;
+    }
+
+    /// The output so far.
+    #[cfg(feature = "std")]
+    pub(super) fn total(&self) -> u64 {
+        self.chunks.total
     }
 
     /// The error for data that is not an xz stream.
@@ -389,6 +442,8 @@ impl Sizes {
 /// Decodes the data of the chunks.
 struct Chunks {
     lzma: Lzma,
+    /// Whether the chunk resets the LZMA state.
+    reset: bool,
     /// How much of the output of the chunk is still to come.
     left: usize,
     /// The output of all chunks so far, and the most there may be.
@@ -400,6 +455,7 @@ impl Chunks {
     fn new(max_output: Option<u64>) -> Self {
         Self {
             lzma: Lzma::new(),
+            reset: false,
             left: 0,
             total: 0,
             max: max_output.unwrap_or(u64::MAX),
@@ -415,15 +471,17 @@ impl Chunks {
             if let Some(properties) = properties {
                 self.lzma.set_properties(properties)?;
             }
-            if reset {
-                self.lzma.reset();
-            }
+            self.reset = reset;
         }
         Ok(())
     }
 
-    /// Starts to decode the LZMA data of the chunk.
+    /// Starts to decode the LZMA data of the chunk. Only this resets the
+    /// state, which takes longer than all that is done with a header.
     fn start_data(&mut self, data: &[u8]) -> Result<(), FormatError> {
+        if self.reset {
+            self.lzma.reset();
+        }
         self.lzma.start(data, self.left)
     }
 

@@ -2,6 +2,7 @@
 //! slices. Both also undo the filters and sum up the integrity check.
 
 use alloc::vec::Vec;
+use core::ops::DerefMut;
 
 use super::lzma::{COPY_ROOM, Window};
 use crate::checksum::{Crc32, Crc64, Sha256};
@@ -42,7 +43,7 @@ pub(super) trait Sink {
 
 /// The integrity check of a block as the data goes by.
 #[derive(Clone, Debug, Default)]
-enum Sum {
+pub(super) enum Sum {
     #[default]
     None,
     Crc32(Crc32),
@@ -51,7 +52,7 @@ enum Sum {
 }
 
 impl Sum {
-    fn new(check: Check) -> Self {
+    pub(super) fn new(check: Check) -> Self {
         match check {
             Check::None => Self::None,
             Check::Crc32 => Self::Crc32(Crc32::new()),
@@ -60,7 +61,7 @@ impl Sum {
         }
     }
 
-    fn update(&mut self, data: &[u8]) {
+    pub(super) fn update(&mut self, data: &[u8]) {
         match self {
             Self::None => {}
             Self::Crc32(crc) => crc.update(data),
@@ -69,7 +70,18 @@ impl Sum {
         }
     }
 
-    fn matches(&self, check: &[u8]) -> bool {
+    /// Adds `len` bytes of which only the sum is known. SHA-256 cannot do
+    /// that.
+    #[cfg(feature = "std")]
+    pub(super) fn append(&mut self, next: &Self, len: u64) {
+        match (self, next) {
+            (Self::Crc32(crc), Self::Crc32(next)) => crc.append(*next, len),
+            (Self::Crc64(crc), Self::Crc64(next)) => crc.append(*next, len),
+            _ => {}
+        }
+    }
+
+    pub(super) fn matches(&self, check: &[u8]) -> bool {
         match self {
             Self::None => check.is_empty(),
             Self::Crc32(crc) => check == crc.value().to_le_bytes(),
@@ -79,11 +91,35 @@ impl Sum {
     }
 }
 
-/// Collects the output in one vector, which is also the dictionary.
+/// What [`Whole`] collects the output in.
+pub(super) trait Buffer: DerefMut<Target = [u8]> {
+    /// Makes it at least `len` bytes long, with zeros. Returns whether it
+    /// is.
+    fn reach(&mut self, len: usize) -> bool;
+}
+
+impl Buffer for Vec<u8> {
+    fn reach(&mut self, len: usize) -> bool {
+        if self.len() < len {
+            self.resize(len, 0);
+        }
+        true
+    }
+}
+
+/// The place for a part of the output whose size is known.
+#[cfg(feature = "std")]
+impl Buffer for &mut [u8] {
+    fn reach(&mut self, len: usize) -> bool {
+        len <= self.len()
+    }
+}
+
+/// Collects the output in one piece, which is also the dictionary.
 #[derive(Debug, Default)]
-pub(super) struct Whole {
+pub(super) struct Whole<B = Vec<u8>> {
     /// The output, then zeroed room.
-    out: Vec<u8>,
+    out: B,
     len: usize,
     /// Where the block starts, and where its dictionary does.
     block: usize,
@@ -100,7 +136,22 @@ impl Whole {
     }
 }
 
-impl Sink for Whole {
+#[cfg(feature = "std")]
+impl<'o> Whole<&'o mut [u8]> {
+    pub(super) fn new(out: &'o mut [u8]) -> Self {
+        Self {
+            out,
+            ..Self::default()
+        }
+    }
+
+    /// The output and the sum of the last block, if the output is complete.
+    pub(super) fn into_full(self) -> Option<(&'o mut [u8], Sum)> {
+        (self.len == self.out.len()).then_some((self.out, self.sum))
+    }
+}
+
+impl<B: Buffer> Sink for Whole<B> {
     fn start(&mut self, header: BlockHeader, check: Check) {
         self.block = self.len;
         self.start = self.len;
@@ -116,9 +167,8 @@ impl Sink for Whole {
     fn room(&mut self, want: usize) -> Result<Option<(Window<'_>, usize)>, FormatError> {
         // A chunk header may claim up to 2 MiB that its data does not hold.
         // More room is only made once that data is there.
-        let end = self.len + want;
-        if self.out.len() < end {
-            self.out.resize(end, 0);
+        if !self.out.reach(self.len + want) {
+            return Ok(None);
         }
         let window = Window {
             buffer: &mut self.out[self.start..],

@@ -552,7 +552,8 @@ it; the encoder does not exist yet. The parts of the decoder:
   and chunks and finds every error. The streaming decoder and the one-shot
   function both run it. They differ only in the sink that takes the output
   (`decode/sink.rs`), so they agree about data, errors and limits however
-  the input is split.
+  the input is split. `decode/parallel.rs` runs it on [several
+  threads](#several-threads).
 - `decode/lzma.rs` and `decode/range.rs` decode the LZMA data of a chunk.
   A chunk has at most 64 KiB of it and is decoded only when all of it is
   there. So the inner loop does not have to stop for input, only for
@@ -986,6 +987,59 @@ Brotli, in `brotli/encode/parallel.rs` and `brotli/decode/parallel.rs`.
   The speed-up is at most the number of stripes. Other methods were tried or
   worked out, among them a decoder that starts anywhere if the encoder does
   not use contexts (2.4% larger), and copies that are filled in later.
+
+### xz on several threads
+
+`xz::decompress_parallel` does the same for xz files, in
+`xz/decode/parallel.rs`:
+
+- A thread can start only where LZMA2 resets the dictionary. That is at
+  every block, such as those of `xz -T0` and `xz --block-size`, and at the
+  chunks inside a block where the encoder chose to, as 7-Zip and
+  fast-lzma2 can. Two planes as for DEFLATE are no help at other places:
+  the byte before a literal selects the models that decode it, so without
+  the window it is not even known where the next symbol starts. A block
+  without resets is therefore decoded on one thread.
+- A scan finds these places before any data is decoded. It runs the state
+  machine of the serial decoder over all streams of the file, but goes
+  past the data of the chunks, whose headers say how long it is and how
+  much it decodes to. So the container is checked by the same rules. It
+  takes one short step for each chunk, far less than 1 ms for 50 MB of
+  input if the chunks are as long as usual.
+- A job is a run of whole blocks or a part of a block, with at least
+  about 0.1 ms of work if possible. For each one a thread runs the same
+  state machine again, which decodes straight into the job's place in the
+  output. So there is nothing to join at the end, and all that the threads
+  do one after the other is to count up the number of the next job.
+- The CRCs of the parts of a block are joined with `append`. SHA-256 and
+  the filters go over the whole block. The thread that decodes the last
+  part of it does that, one piece after the other, and stops if another
+  thread has found an error. So that it can, a block of more than 1 MiB
+  with filters is treated as one of parts even if it has only one.
+- The jobs start in the order of the stream, but one that takes longer
+  than a thread's share of all that is left goes ahead, just in time to
+  end with the others. Any job has fewer of those ahead of it than there
+  are threads. So with a processor for each thread, an error is found no
+  later than on one thread, and yet no long job is left over at the end.
+- All of this is for valid files. After an error in the container, in a
+  job or in a check, all threads stop at the end of the chunk that they
+  decode, and the serial decoder starts over and reports what it finds.
+  With a processor for each thread, a damaged file therefore takes at most
+  about twice as long as on one thread, and the time of the scan and of one
+  chunk, which has up to 2 MiB of data. All threads together work longer
+  than that.
+- The output is allocated before it is decoded, with the size that the
+  chunk headers claim. If that is more than the output limit or than the
+  system has, or if a chunk claims more than 7100 times the length of its
+  data, the serial decoder does the work. No valid data decodes to more
+  than that: at best, 14 decisions of at least 0.022 bits make a match of
+  273 bytes. So a false claim reserves no more than a valid file of that
+  length could fill, and where the system hands out memory on demand it
+  takes none.
+- Besides the output, a thread needs about 40 KiB for its decoder. The list
+  of the jobs is short, since jobs get longer with the input. The serial
+  decoder does the work if there would be more than 131,072 of them and
+  more than one for each KiB of input, as in a file of many tiny streams.
 
 ## bzip2 on several threads
 

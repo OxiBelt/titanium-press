@@ -412,6 +412,8 @@ pub(crate) struct Block {
     pub(crate) dictionary: u8,
     /// Whether the header has the sizes.
     pub(crate) sizes: bool,
+    /// How much more output the index claims than there is.
+    pub(crate) claimed: u64,
 }
 
 impl Block {
@@ -510,7 +512,7 @@ pub(crate) fn stream(check: Check, blocks: &[Block]) -> Stream {
         let sum = check_of(check, &chunks.output);
         out.extend_from_slice(&sum);
         number(&mut index, (header + packed + sum.len()) as u64);
-        number(&mut index, chunks.output.len() as u64);
+        number(&mut index, chunks.output.len() as u64 + block.claimed);
     }
     stream.index = out.len();
     pad(&mut index);
