@@ -14,7 +14,7 @@ use crate::zstd::decode::execute::SLACK;
 
 /// The most runs of missing bytes that a thread looks for at a time. Fuzzing
 /// uses few, so that small groups need several threads.
-const RUNS: usize = if cfg!(fuzzing) { 8 } else { 1 << 10 };
+pub(super) const RUNS: usize = if cfg!(fuzzing) { 8 } else { 1 << 10 };
 
 /// What does not change.
 #[derive(Clone, Copy)]
@@ -35,6 +35,7 @@ pub(super) struct Plan {
     pub(super) set: usize,
     /// Threads look for the missing bytes of so many groups at the same time.
     pub(super) early: usize,
+    pub(super) runs: usize,
 }
 
 /// What a thread does next.
@@ -421,7 +422,7 @@ impl<'i, 'o> State<'i, 'o> {
             drafts.filter_map(move |(index, pending)| {
                 let runs = pending.draft.unknown(known)..pending.left;
                 // A few of them wait until there are more, or the last ones.
-                let enough = runs.start == 0 || runs.len() >= RUNS;
+                let enough = runs.start == 0 || runs.len() >= self.plan.runs;
                 (enough && !runs.is_empty()).then_some((number, index, runs))
             })
         })
@@ -462,7 +463,9 @@ impl<'i, 'o> State<'i, 'o> {
         if self.panicked {
             return (0, false);
         }
-        let searches = self.searches().map(|(.., runs)| runs.len().div_ceil(RUNS));
+        let searches = self
+            .searches()
+            .map(|(.., runs)| runs.len().div_ceil(self.plan.runs));
         let urgent = searches.sum::<usize>() + usize::from(self.may_write());
         let others = usize::from(self.may_end()) + usize::from(self.may_hash());
         let others = others + self.links.len() + self.tasks.len();
@@ -527,7 +530,7 @@ impl<'i, 'o> State<'i, 'o> {
             return None;
         };
         let pending = drafts.get_mut(index)?;
-        pending.left = runs.start.max(runs.end.saturating_sub(RUNS));
+        pending.left = runs.start.max(runs.end.saturating_sub(self.plan.runs));
         pending.busy += 1;
         Some(Urgent::Find(Search {
             group,

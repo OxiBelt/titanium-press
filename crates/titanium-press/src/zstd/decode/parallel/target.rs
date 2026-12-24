@@ -28,7 +28,7 @@ pub(super) const PIECE: usize = if cfg!(fuzzing) { 1 << 10 } else { 1 << 16 };
 const LIST: usize = if cfg!(fuzzing) { 1 << 10 } else { 1 << 16 };
 
 /// The bytes that stand for themselves.
-const BYTES: usize = 1 << 8;
+pub(super) const BYTES: usize = 1 << 8;
 
 /// The longest match that fits in every draft without another one.
 pub(super) const LONGEST: usize = LIST / 2;
@@ -151,6 +151,15 @@ pub(super) struct Missing {
 }
 
 impl Missing {
+    #[cfg(test)]
+    pub(super) const fn parts(self) -> (usize, usize, usize) {
+        (
+            self.offset as usize,
+            self.number as usize,
+            self.len as usize,
+        )
+    }
+
     /// The page that they end in: how many whole pages of `bits` bits are
     /// between them and the draft, or `shift` bytes after its start.
     const fn page(self, shift: usize, bits: u32) -> usize {
@@ -176,6 +185,11 @@ fn store<T: Copy>(to: &mut [T], at: usize, chunk: [T; CHUNK]) {
 }
 
 impl Draft {
+    #[cfg(test)]
+    pub(super) fn parts(&self) -> (&[u16], &[Missing]) {
+        (&self.numbers[..self.end - self.start], &self.missing)
+    }
+
     /// Starts a new draft of up to `size` bytes at `start` in the output.
     pub(super) fn reset(&mut self, start: usize, size: usize) {
         self.start = start;

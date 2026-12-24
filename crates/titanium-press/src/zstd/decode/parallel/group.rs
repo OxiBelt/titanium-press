@@ -114,7 +114,8 @@ impl Worker {
                 BlockKind::Rle => group.add(Part::Rle(*content.first()?, block.size), block.size),
                 BlockKind::Compressed => {
                     let start = &blocks.start;
-                    self.block(content, start.block_max, &start.sources, &mut group)?;
+                    let sources = &start.sources;
+                    self.block(content, start.block_max, sources, &mut group, &mut pause)?;
                 }
             }
         }
@@ -129,6 +130,7 @@ impl Worker {
         block_max: usize,
         sources: &Sources<'_>,
         group: &mut Group<'_>,
+        mut pause: impl FnMut(),
     ) -> Option<()> {
         let header = LiteralsHeader::read(block).ok()?;
         let (payload, section) = header.split(block).ok()?;
@@ -141,6 +143,7 @@ impl Worker {
         let (count, mut size) = (header.size, header.size);
         let literals = group.literals(count);
         self.code.decode_to(&header, payload, literals).ok()?;
+        pause();
 
         let header = SequencesHeader::read(section).ok()?;
         if header.count > 0 {
@@ -258,6 +261,7 @@ pub(super) fn draft<'o>(
     window: usize,
     before: &mut Before<'o>,
     refresh: impl Fn(&mut Before<'o>),
+    (every, pause): (usize, impl Fn(&mut Before<'o>)),
     new: impl Fn() -> Draft,
 ) -> Option<Vec<Draft>> {
     let end = place.start + group.size;
@@ -286,7 +290,16 @@ pub(super) fn draft<'o>(
         (block, sequences) = sequences.split_at(count);
         copy.end += literals;
         loop {
-            block = copy.sequences(block, before, &mut target)?;
+            let (now, later) = block.split_at(block.len().min(every));
+            let left = copy.sequences(now, before, &mut target)?;
+            block = &block[now.len() - left.len()..];
+            if left.is_empty() {
+                if later.is_empty() {
+                    break;
+                }
+                pause(before);
+                continue;
+            }
             let Some((&long, rest)) = block.split_first() else {
                 break;
             };

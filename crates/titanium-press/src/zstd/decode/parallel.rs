@@ -28,18 +28,22 @@
 //! on from there.
 
 mod group;
+mod knobs;
 mod state;
+#[cfg(test)]
+mod stats;
 mod target;
 mod walk;
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 use core::{hint, mem};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::Instant;
 
 use group::{Before, Worker, draft, write};
-use state::{Plan, State, Urgent, Work};
+use knobs::{Held, Kind, Timer, env, lock};
+use state::{Plan, RUNS, State, Urgent, Work};
 use target::{Earlier, PIECE, link};
 
 pub(super) use group::Place;
@@ -49,7 +53,7 @@ use super::block::Start;
 use super::literals::Code;
 use super::sequences::{FIRST_OFFSETS, Tables};
 use crate::checksum::Xxh64;
-use crate::deflate::parallel::{lock, on_threads};
+use crate::deflate::parallel::on_threads;
 use crate::zstd::FormatError;
 
 /// About how many bytes a portion decodes to, at least: a full block. What a
@@ -140,20 +144,32 @@ pub(super) fn decode(
     limits: Limits,
     threads: usize,
 ) -> Option<usize> {
+    let start = Instant::now();
+    let sets = threads >= env("TP_FROM", 0);
+    let set = if sets { env("TP_SET", SET) } else { 1 };
     let plan = Plan {
         size: limits.size,
         room: out.len(),
-        portion: PORTION,
+        portion: env("TP_PORTION", PORTION),
         // Some more than there are threads, so that none has to wait for the
         // group before its own.
-        ahead: threads + threads / 4 + 2,
+        ahead: threads * env("TP_AHEAD", 125) / 100 + env("TP_MORE", 2),
         leave: threads <= FEW,
-        set: SET,
-        early: 2 * SET,
+        set,
+        early: env("TP_EARLY", (2 * set).max(4)),
+        runs: env("TP_RUNS", RUNS),
     };
     let state = State::new(plan, *front, *checksum, out);
     let run = Run::new(state, limits.window, plan.portion);
-    on_threads(threads, || run.work());
+    on_threads(threads, || {
+        let timer = Timer::new(Kind::All);
+        run.work();
+        drop(timer);
+        knobs::flush();
+    });
+    if env("TP_TIMES", 0) > 0 {
+        knobs::print(threads, start);
+    }
 
     let state = run.state.into_inner();
     let state = state.unwrap_or_else(PoisonError::into_inner);
@@ -174,10 +190,14 @@ struct Run<'i, 'o> {
     urgent: AtomicBool,
     /// Whether there is any work that no thread has taken.
     ready: AtomicBool,
+    looking: usize,
+    look: Duration,
+    /// The sequences that a thread copies until it looks for other work.
+    every: usize,
 }
 
 impl<'i, 'o> Run<'i, 'o> {
-    const fn new(state: State<'i, 'o>, window: usize, portion: usize) -> Self {
+    fn new(state: State<'i, 'o>, window: usize, portion: usize) -> Self {
         Self {
             window,
             portion,
@@ -185,6 +205,9 @@ impl<'i, 'o> Run<'i, 'o> {
             wake: Condvar::new(),
             urgent: AtomicBool::new(false),
             ready: AtomicBool::new(true),
+            looking: env("TP_LOOKING", LOOKING),
+            look: Duration::from_micros(env("TP_LOOK", LOOK.as_micros() as usize) as u64),
+            every: env("TP_EVERY", 1 << 20),
         }
     }
 
@@ -199,26 +222,31 @@ impl<'i, 'o> Run<'i, 'o> {
             if let Some(work) = state.next() {
                 before.update(&state.pieces);
                 self.release(state);
-                state = self.step(work, &mut worker, &mut before);
+                let timer = Timer::of(&work);
+                let new = self.step(work, &mut worker, &mut before);
+                drop(timer);
+                state = new;
                 looked = false;
             } else if state.is_done() {
                 break;
-            } else if state.looking < LOOKING && !looked {
+            } else if state.looking < self.looking && !looked {
                 // There is often new work before a thread could sleep and
                 // wake up.
                 state.looking += 1;
                 self.ready.store(false, Ordering::Relaxed);
                 drop(state);
+                let timer = Timer::new(Kind::Look);
                 let start = Instant::now();
-                while !self.ready.load(Ordering::Relaxed) && start.elapsed() < LOOK {
+                while !self.ready.load(Ordering::Relaxed) && start.elapsed() < self.look {
                     hint::spin_loop();
                 }
+                drop(timer);
                 state = lock(&self.state);
                 state.looking -= 1;
                 looked = !self.ready.load(Ordering::Relaxed);
             } else {
                 state.sleep();
-                state = (self.wake.wait(state)).unwrap_or_else(PoisonError::into_inner);
+                state = state.wait(&self.wake);
                 state.wake_up();
                 looked = false;
             }
@@ -230,7 +258,7 @@ impl<'i, 'o> Run<'i, 'o> {
     }
 
     /// Gives the state back, and calls threads for the work that is left.
-    fn release(&self, mut state: MutexGuard<'_, State<'i, 'o>>) {
+    fn release(&self, mut state: Held<'_, State<'i, 'o>>) {
         let (count, urgent) = state.count();
         self.urgent.store(urgent, Ordering::Relaxed);
         self.ready.store(count > 0, Ordering::Relaxed);
@@ -250,7 +278,14 @@ impl<'i, 'o> Run<'i, 'o> {
         while let Some(work) = state.next_urgent() {
             before.update(&state.pieces);
             self.release(state);
-            state = self.step_urgent(work, before);
+            let work = Work::Urgent(work);
+            let timer = Timer::of(&work);
+            let Work::Urgent(work) = work else {
+                return;
+            };
+            let new = self.step_urgent(work, before);
+            drop(timer);
+            state = new;
         }
         self.release(state);
     }
@@ -261,7 +296,7 @@ impl<'i, 'o> Run<'i, 'o> {
         work: Work<'i, 'o>,
         worker: &mut Worker,
         before: &mut Before<'o>,
-    ) -> MutexGuard<'_, State<'i, 'o>> {
+    ) -> Held<'_, State<'i, 'o>> {
         match work {
             Work::Decode(number, blocks, memory) => {
                 let size = 2 * self.portion;
@@ -275,8 +310,9 @@ impl<'i, 'o> Run<'i, 'o> {
                     self.help(before);
                     before.update(&lock(&self.state).pieces);
                 };
+                let every = (self.every, |before: &mut Before<'o>| self.help(before));
                 let new = || lock(&self.state).spare();
-                let drafts = draft(&group, place, self.window, before, refresh, new);
+                let drafts = draft(&group, place, self.window, before, refresh, every, new);
                 let mut state = lock(&self.state);
                 state.drafted(number, drafts);
                 state.copied(group);
@@ -317,7 +353,7 @@ impl<'i, 'o> Run<'i, 'o> {
         &self,
         work: Urgent<'i, 'o>,
         before: &mut Before<'o>,
-    ) -> MutexGuard<'_, State<'i, 'o>> {
+    ) -> Held<'_, State<'i, 'o>> {
         match work {
             Urgent::Write(group, place, mut end) => {
                 let drafts = end.fill();
@@ -468,6 +504,7 @@ mod tests {
                 leave: below(4) == 0,
                 set: 1 + below(5),
                 early: 1 + below(8),
+                runs: RUNS,
             };
             loop {
                 plan.room = room;
