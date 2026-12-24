@@ -12,10 +12,11 @@ mod chain;
 mod fast;
 mod level;
 mod optimal;
-mod sequence;
+pub(super) mod sequence;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
+use alloc::vec;
 use alloc::vec::Vec;
 
 use super::decode::STORED;
@@ -27,8 +28,9 @@ pub use level::Level;
 use optimal::Optimal;
 use sequence::{Sequences, bound, put_run};
 
-/// The input after which the parser starts over.
-pub(super) const SEGMENT_LEN: usize = 1 << 20;
+/// The input after which the parser starts over. `cargo fuzz` builds with
+/// `--cfg fuzzing`: then small inputs have several segments, too.
+pub(super) const SEGMENT_LEN: usize = if cfg!(fuzzing) { 1 << 14 } else { 1 << 20 };
 /// The history that the parser takes up then.
 pub(super) const HISTORY_LEN: usize = 1 << 16;
 
@@ -205,13 +207,36 @@ impl BlockEncoder {
         if start == segment || start == block && !self.linked {
             parser.restart(data, &span);
         }
-        let room = bound(end - block);
+        let room = self.len + bound(end - self.anchor);
         if self.sequences.len() < room {
-            self.sequences.resize(room, 0);
+            if self.len == 0 {
+                self.sequences = vec![0; room];
+            } else {
+                self.sequences.resize(room, 0);
+            }
         }
         let mut sequences = Sequences::new(data, self.anchor, &mut self.sequences, self.len);
         parser.parse(data, &span, &mut sequences);
         (self.anchor, self.len) = (sequences.anchor, sequences.len);
+    }
+
+    /// Writes the sequences of the segment `data[start..end]`, which is a
+    /// part of the block at `block`, as if it was a block of its own. They
+    /// are in `bytes`, which grows if it has to, up to the length that this
+    /// returns, together with the number of literals after the last match.
+    #[cfg(feature = "std")]
+    pub(super) fn segment(
+        &mut self,
+        data: &[u8],
+        block: usize,
+        (start, end): (usize, usize),
+        bytes: &mut Vec<u8>,
+    ) -> (usize, usize) {
+        core::mem::swap(bytes, &mut self.sequences);
+        (self.len, self.anchor) = (0, start);
+        self.parse(data, (block, start), (start, end));
+        core::mem::swap(bytes, &mut self.sequences);
+        (self.len, end - self.anchor)
     }
 
     /// Ends the block `data[block..end]` and appends it to `output`.

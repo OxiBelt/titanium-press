@@ -198,6 +198,7 @@ topic = "lz4"
 sources = [
   "crates/titanium-press/src/lz4/**",
   "crates/titanium-press/src/checksum/xxh32.rs",
+  "crates/titanium-press/src/deflate/parallel/mod.rs",
 ]
 
 # Encoders and decoders that a pool uses for one stream after another: what

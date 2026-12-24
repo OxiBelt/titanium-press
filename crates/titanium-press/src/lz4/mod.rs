@@ -33,6 +33,11 @@
 //! assert!(decoder.header().is_some_and(|h| h.content_checksum));
 //! ```
 //!
+//! # Several threads
+//!
+//! With the `std` feature, `compress_parallel` compresses one input on
+//! several threads, to the bytes of [`compress`].
+//!
 //! # Memory and untrusted input
 //!
 //! The streaming encoder holds the input of a block, or of 1 MiB if the
@@ -51,11 +56,15 @@ mod decode;
 mod encode;
 mod error;
 mod header;
+#[cfg(feature = "std")]
+mod parallel;
 
 pub use decode::{DecodeOptions, Decoder, decompress};
 pub use encode::{EncodeOptions, Encoder, Level, compress};
 pub use error::FormatError;
 pub use header::Header;
+#[cfg(feature = "std")]
+pub use parallel::compress_parallel;
 
 /// The most bytes that a block of a frame decodes to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
