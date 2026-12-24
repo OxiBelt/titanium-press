@@ -162,6 +162,7 @@ pub(super) fn decode(
         own_memory: env("TP_OWN", 0) & 1 > 0,
         own_groups: env("TP_OWN", 0) & 2 > 0,
         own_drafts: env("TP_OWN", 0) & 4 > 0,
+        free: env("TP_FREE", 1) > 0,
     };
     let state = State::new(plan, *front, *checksum, out);
     let run = Run::new(state, limits.window, plan.portion);
@@ -171,14 +172,16 @@ pub(super) fn decode(
         drop(timer);
         knobs::flush();
     });
-    if env("TP_TIMES", 0) > 0 {
-        knobs::print(threads, start);
-    }
-
+    let done = start.elapsed();
     let state = run.state.into_inner();
     *front = state.front;
     *checksum = state.checksum;
-    state.needed
+    let needed = state.needed;
+    drop(state);
+    if env("TP_TIMES", 0) > 0 {
+        knobs::print(threads, done, start.elapsed() - done);
+    }
+    needed
 }
 
 /// The decoding of the blocks.
@@ -198,6 +201,8 @@ struct Run<'i, 'o> {
     look: Duration,
     /// The sequences that a thread copies until it looks for other work.
     every: usize,
+    /// Whether threads do urgent work in the middle of other work.
+    helps: bool,
 }
 
 impl<'i, 'o> Run<'i, 'o> {
@@ -213,6 +218,7 @@ impl<'i, 'o> Run<'i, 'o> {
             looking: env("TP_LOOKING", LOOKING),
             look: Duration::from_micros(env("TP_LOOK", LOOK.as_micros() as usize) as u64),
             every: env("TP_EVERY", 1 << 20),
+            helps: env("TP_HELP", 1) > 0,
         }
     }
 
@@ -277,7 +283,7 @@ impl<'i, 'o> Run<'i, 'o> {
 
     /// Does the work that others wait for, if there is any.
     fn help(&self, before: &mut Before<'o>, me: usize) {
-        if !self.urgent.load(Ordering::Relaxed) {
+        if !self.helps || !self.urgent.load(Ordering::Relaxed) {
             return;
         }
         let mut state = lock(&self.state);
@@ -335,6 +341,10 @@ impl<'i, 'o> Run<'i, 'o> {
                     state.recycle(draft);
                 }
                 state
+            }
+            Work::Free(draft, memory) => {
+                drop((draft, memory));
+                lock(&self.state)
             }
             Work::Hash(mut checksum) => {
                 for piece in before.pieces[checksum.len / PIECE..].iter().take(HASH) {
@@ -519,6 +529,7 @@ mod tests {
                 own_memory: below(2) > 0,
                 own_groups: below(2) > 0,
                 own_drafts: below(2) > 0,
+                free: below(2) > 0,
             };
             loop {
                 plan.room = room;

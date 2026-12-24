@@ -8,7 +8,7 @@ use core::hint::spin_loop;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::Work;
 
@@ -27,6 +27,7 @@ pub(super) enum Kind {
     Decode,
     Draft,
     Link,
+    Free,
     /// Asleep.
     Wait,
     /// Looking for work.
@@ -39,8 +40,8 @@ pub(super) enum Kind {
 
 const KINDS: usize = Kind::All as usize + 1;
 const NAMES: [&str; KINDS] = [
-    "write", "find", "fill", "hash", "decode", "draft", "link", "wait", "look", "lock", "held",
-    "all",
+    "write", "find", "fill", "hash", "decode", "draft", "link", "free", "wait", "look", "lock",
+    "held", "all",
 ];
 
 static TIMES: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
@@ -78,6 +79,7 @@ impl Timer {
             Work::Decode(..) => Kind::Decode,
             Work::Draft(..) => Kind::Draft,
             Work::Link(_) => Kind::Link,
+            Work::Free(..) => Kind::Free,
         })
     }
 }
@@ -109,10 +111,11 @@ pub(super) fn flush() {
 }
 
 /// Prints the times of all threads, in thread-ms, and the counts.
-pub(super) fn print(threads: usize, start: Instant) {
+pub(super) fn print(threads: usize, wall: Duration, free: Duration) {
     let mut line = String::new();
-    let wall = start.elapsed().as_secs_f64() * 1e3;
-    let _ = write!(line, "T{threads} wall {wall:.1}:");
+    let wall = wall.as_secs_f64() * 1e3;
+    let free = free.as_secs_f64() * 1e3;
+    let _ = write!(line, "T{threads} wall {wall:.1}: free {free:.1}");
     for (index, name) in NAMES.iter().enumerate() {
         let time = TIMES[index].swap(0, Ordering::Relaxed) as f64 / 1e6;
         let count = COUNTS[index].swap(0, Ordering::Relaxed);

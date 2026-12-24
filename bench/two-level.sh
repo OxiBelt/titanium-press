@@ -2,7 +2,7 @@
 # Only for the experiment: measures `zstd::decompress_parallel` with other
 # settings, against another build of the benchmark tool.
 #
-#   two-level.sh DIR explore|times|scale|table
+#   two-level.sh DIR explore|times|scale|machine|table
 #
 # DIR has `bench-main` and `bench-two` (builds of the tool from `main` and
 # from here), `test-two` (the unit tests from here, built with `--release`)
@@ -61,31 +61,33 @@ explore)
       m() { measure "$1" 8,12,16,20,24,30 5 "$file" "${@:2}"; }
       m main
       m 1 TP_SET=1
-      m 1-own1 TP_SET=1 TP_OWN=1
+      m 1-nofree TP_SET=1 TP_FREE=0
       m 1-own3 TP_SET=1 TP_OWN=3
-      m 1-own7 TP_SET=1 TP_OWN=7
-      m 1-own3-ahead175 TP_SET=1 TP_OWN=3 TP_AHEAD=175
-      m 2 TP_SET=2
-      m 2-own3 TP_SET=2 TP_OWN=3
-      m 3 TP_SET=3
+      m 1-block TP_SET=1 TP_PORTION=1
+      m 1-block-own3 TP_SET=1 TP_PORTION=1 TP_OWN=3
+      m 1-block-own3-ahead175 TP_SET=1 TP_PORTION=1 TP_OWN=3 TP_AHEAD=175
       m 4 TP_SET=4
-      m 4-own1 TP_SET=4 TP_OWN=1
+      m 4-nohelp TP_SET=4 TP_HELP=0
       m 4-own3 TP_SET=4 TP_OWN=3
-      m 4-own7 TP_SET=4 TP_OWN=7
-      m 4-own3-ahead175 TP_SET=4 TP_OWN=3 TP_AHEAD=175
-      m 4-own7-ahead175 TP_SET=4 TP_OWN=7 TP_AHEAD=175
-      m 6 TP_SET=6
-      m 6-own3-ahead175 TP_SET=6 TP_OWN=3 TP_AHEAD=175
+      m 4-block TP_SET=4 TP_PORTION=1
+      m 4-block-own3 TP_SET=4 TP_PORTION=1 TP_OWN=3
+      m 4-block-own3-ahead175 TP_SET=4 TP_PORTION=1 TP_OWN=3 TP_AHEAD=175
+      m 8-block TP_SET=8 TP_PORTION=1
+      m 8-block-own3 TP_SET=8 TP_PORTION=1 TP_OWN=3
+      m 8-block-own3-ahead175 TP_SET=8 TP_PORTION=1 TP_OWN=3 TP_AHEAD=175
+      m 8-block-own3-ahead250 TP_SET=8 TP_PORTION=1 TP_OWN=3 TP_AHEAD=250
     done
   done
   table
   ;;
 times)
-  for set in "1 0" "1 3" "1 7" "4 0" "4 3" "4 7"; do
+  for setting in "TP_SET=1 TP_OWN=3" "TP_SET=2 TP_OWN=3" \
+    "TP_SET=1 TP_PORTION=1 TP_OWN=3" "TP_SET=4 TP_PORTION=1 TP_OWN=3" \
+    "TP_SET=8 TP_PORTION=1 TP_OWN=3 TP_AHEAD=175"; do
     for threads in 8 16 24 30; do
-      echo "== set and own $set, silesia.3.zst"
+      echo "== $setting, silesia.3.zst"
       # shellcheck disable=SC2086
-      flock "$lock" env TP_TIMES=1 TP_SET=${set% *} TP_OWN=${set#* } ./bench-two \
+      flock "$lock" env TP_TIMES=1 $setting ./bench-two \
         --threads "$threads" --format zstd --rounds 7 silesia.3.zst \
         2>&1 >/dev/null | sort -t' ' -k3,3n | sed -n 4p
     done
@@ -112,6 +114,18 @@ scale)
         --rounds "$rounds" silesia.3.zst >/dev/null
     done
   done 2>&1
+  ;;
+machine)
+  # What the processors share, and what the calls do on them.
+  cc -O2 -pthread "$(dirname "$0")/latency.c" -o latency
+  flock "$lock" ./latency
+  for threads in 1 8 16 30; do
+    echo "$threads threads, 21 rounds"
+    flock "$lock" perf stat -e task-clock,cycles,instructions \
+      -e cache-references,cache-misses,context-switches,cpu-migrations \
+      -e page-faults ./bench-main --threads "$threads" --format zstd \
+      --rounds 21 silesia.3.zst 2>&1 >/dev/null | sed '/^$/d' || true
+  done
   ;;
 table)
   for _ in 1 2 3; do

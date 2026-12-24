@@ -42,6 +42,8 @@ pub(super) struct Plan {
     pub(super) own_memory: bool,
     pub(super) own_groups: bool,
     pub(super) own_drafts: bool,
+    /// Whether threads that are done give memory back.
+    pub(super) free: bool,
 }
 
 /// What a thread does next.
@@ -57,6 +59,8 @@ pub(super) enum Work<'i, 'o> {
     Draft(usize, Group<'i>, Place),
     /// Complete the drafts of a group with those before it in its set.
     Link(Link),
+    /// Give memory back that is not needed any longer.
+    Free(Option<Draft>, Option<Memory>),
 }
 
 /// The drafts of a group, for one thread to link.
@@ -625,7 +629,19 @@ impl<'i, 'o> State<'i, 'o> {
         if let Some(task) = self.tasks.pop_front() {
             return Some(Work::Fill(task));
         }
-        self.next_draft(None)
+        if let Some(work) = self.next_draft(None) {
+            return Some(work);
+        }
+        // Nothing is left to copy, so others only fill the output now.
+        let copied = self.walk.ended && self.portions.is_empty() && self.waits == 0;
+        if self.plan.free && copied {
+            let draft = self.spare.iter_mut().find_map(Vec::pop);
+            let memory = self.memories.iter_mut().find_map(Vec::pop);
+            if draft.is_some() || memory.is_some() {
+                return Some(Work::Free(draft, memory));
+            }
+        }
+        None
     }
 
     /// Takes the next group to copy to drafts, if there is one, or the next
