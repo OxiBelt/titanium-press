@@ -72,6 +72,7 @@ impl Level {
             8 => (25, Search::Tree, 48, 64),
             _ => (26, Search::Tree, 48, 64),
         };
+        let dictionary = if cfg!(fuzzing) { 12 } else { dictionary };
         Settings {
             dictionary: 1 << dictionary,
             search,

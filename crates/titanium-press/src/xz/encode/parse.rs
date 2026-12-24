@@ -28,7 +28,7 @@ use super::range::MAX_STORED;
 use super::trees::{Lists, Reader};
 
 /// How far before a segment the dry run starts.
-pub(super) const WARM_UP: usize = 1 << 15;
+pub(super) const WARM_UP: usize = if cfg!(fuzzing) { 1 << 9 } else { 1 << 15 };
 
 /// More than the most bytes that a parser goes on at once.
 const MAX_STEP: usize = if optimal::MAX_STEP > fast::MAX_STEP {

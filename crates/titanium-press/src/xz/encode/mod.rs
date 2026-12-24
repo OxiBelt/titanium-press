@@ -36,8 +36,8 @@ const MAX_BLOCK: u32 = 1 << 31;
 /// A block for which the options give no size ends after this many times
 /// the dictionary size, and not before [`LEAST_BLOCK`] bytes. So the data
 /// that the next one cannot refer to makes it up to 0.1% larger.
-const DICTIONARIES: u32 = 48;
-const LEAST_BLOCK: u32 = 24 << 20;
+const DICTIONARIES: u32 = if cfg!(fuzzing) { 2 } else { 48 };
+const LEAST_BLOCK: u32 = if cfg!(fuzzing) { 0 } else { 24 << 20 };
 
 /// Options of the encoders.
 ///

@@ -20,7 +20,9 @@ published crate of the workspace (docs/Maintenance.md#releases).
   the `std` feature.
 - Fuzzing: the `xz_decode` target checks that the xz decoders agree, also on
   several threads, over any bytes and over files that it makes itself, whose
-  headers and checks are right.
+  headers and checks are right. The `xz_encode` target checks that what the
+  xz encoders make of any data decodes back to it, and that it does not
+  depend on the number of threads or on how the input is split.
 - `titanium-press`: the `xz` module also encodes, at levels 0 to 9 with
   the dictionary sizes of the `xz` program: whole inputs with
   `xz::compress` and in pieces with `xz::Encoder`, whose output does not
