@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::xz::random::{Rng, random_chunks};
+use common::xz::random::{Rng, random_chunks, symbols};
 use common::xz::writer::{
     Block, Chunks, Literal, Match, Repeat, Reset, START, Short, Symbol, one, stream,
 };
@@ -21,6 +21,17 @@ fn hex(digits: &str) -> Vec<u8> {
     let digit = |d: u8| char::from(d).to_digit(16).unwrap() as u8;
     let pairs = digits.chunks(2);
     pairs.map(|d| digit(d[0]) << 4 | digit(d[1])).collect()
+}
+
+/// Stored chunks of `len` random bytes, the first of which resets the
+/// dictionary.
+fn noise(rng: &mut Rng, len: usize) -> Chunks {
+    let noise: Vec<u8> = (0..len).map(|_| rng.below(256) as u8).collect();
+    let mut chunks = Chunks::new();
+    for (i, part) in noise.chunks(1 << 16).enumerate() {
+        chunks.stored(i == 0, part);
+    }
+    chunks
 }
 
 /// Machine code that calls the same function sixteen times, for the filter
@@ -234,20 +245,30 @@ fn matches_reach_to_the_start_of_the_dictionary() {
         let chunks = block(symbols);
         decodes(&one(&chunks).bytes, &chunks.output);
     }
-    // The dictionary starts anew after a reset.
-    for (distance, valid) in [(1, true), (2, true), (3, false)] {
-        for stored in [false, true] {
-            let mut chunks = block(&[Literal(1), Literal(2)]);
-            if stored {
-                chunks.stored(true, &[3, 4]);
-                chunks.lzma(Reset::Properties(3, 0, 2), &[Match(distance, 9)]);
-            } else {
-                let symbols = [Literal(3), Literal(4), Match(distance, 9)];
-                chunks.lzma(START, &symbols);
-            }
-            match valid {
-                true => decodes(&one(&chunks).bytes, &chunks.output),
-                false => fails(&one(&chunks).bytes, far.clone()),
+    // The dictionary starts anew after a reset and in another block. What the
+    // window still has of the data before does not count, not even once it
+    // has gone around in the streaming decoder.
+    let mut rng = Rng(4);
+    for before in [2, 70_000] {
+        let long = noise(&mut rng, before);
+        for (distance, valid) in [(1, true), (2, true), (3, false)] {
+            let mut stored = long.clone();
+            stored.stored(true, &[3, 4]);
+            stored.lzma(Reset::Properties(3, 0, 2), &[Match(distance, 9)]);
+            let symbols = [Literal(3), Literal(4), Match(distance, 9)];
+            let mut lzma = long.clone();
+            lzma.lzma(START, &symbols);
+            let blocks = [&long, &block(&symbols)].map(Block::new);
+            let output = [&long.output[..], &blocks[1].chunks.output].concat();
+            for (bytes, output) in [
+                (one(&stored).bytes, stored.output),
+                (one(&lzma).bytes, lzma.output),
+                (stream(Check::None, &blocks).bytes, output),
+            ] {
+                match valid {
+                    true => decodes(&bytes, &output),
+                    false => fails(&bytes, far.clone()),
+                }
             }
         }
     }
@@ -256,24 +277,32 @@ fn matches_reach_to_the_start_of_the_dictionary() {
 #[test]
 fn matches_reach_as_far_as_the_dictionary_size() {
     let mut rng = Rng(5);
-    for (dictionary, size) in [(0, 4096), (8, 1 << 16), (9, 3 << 15)] {
-        for before in [size - 1, size, size + 1, 3 * size + 77, 9 * size + 4095] {
-            let noise: Vec<u8> = (0..before).map(|_| rng.below(256) as u8).collect();
-            let mut chunks = Chunks::new();
-            for (i, part) in noise.chunks(1 << 16).enumerate() {
-                chunks.stored(i == 0, part);
-            }
-            let farthest = size.min(before) as u32;
+    // 128 KiB, so the window gets longer than the other dictionaries need.
+    let mut larger = Block::new(&noise(&mut rng, 200_000));
+    larger.dictionary = 10;
+    for (first, dictionary, size) in [
+        (None, 0, 4096),
+        (None, 8, 1 << 16),
+        (None, 9, 3 << 15),
+        (Some(&larger), 0, 4096),
+    ] {
+        // More than the window that the larger dictionary leaves.
+        let long = 150_000.max(9 * size) + 4095;
+        for before in [size - 1, size, size + 1, 3 * size + 77, long] {
+            let before = noise(&mut rng, before);
+            let farthest = size.min(before.output.len()) as u32;
             for (distance, valid) in [(farthest, true), (farthest + 1, false)] {
-                let mut chunks = chunks.clone();
+                let mut chunks = before.clone();
                 let symbols = [Match(distance, 273), Literal(1), Repeat(0, 100)];
                 chunks.lzma(Reset::Properties(3, 0, 2), &symbols);
                 let mut block = Block::new(&chunks);
                 block.dictionary = dictionary;
-                let stream = stream(Check::Crc32, &[block]);
+                let blocks: Vec<Block> = first.cloned().into_iter().chain([block]).collect();
+                let output: Vec<&[u8]> = blocks.iter().map(|b| &b.chunks.output[..]).collect();
+                let bytes = stream(Check::Crc32, &blocks).bytes;
                 match valid {
-                    true => decodes(&stream.bytes, &chunks.output),
-                    false => fails(&stream.bytes, FormatError::DistanceTooFarBack),
+                    true => decodes(&bytes, &output.concat()),
+                    false => fails(&bytes, FormatError::DistanceTooFarBack),
                 }
             }
         }
@@ -282,9 +311,9 @@ fn matches_reach_as_far_as_the_dictionary_size() {
 
 #[test]
 fn chunks_end_where_their_data_ends() {
-    let symbols = [Literal(b'a'), Literal(b'b'), Match(1, 40), Literal(b'c')];
+    let some = [Literal(b'a'), Literal(b'b'), Match(1, 40), Literal(b'c')];
     let mut packer = Chunks::new();
-    let packed = packer.pack(START, &symbols);
+    let packed = packer.pack(START, &some);
     let size = packer.output.len();
     let chunk = |size: usize, packed: &[u8]| {
         let mut chunks = Chunks::new();
@@ -293,6 +322,7 @@ fn chunks_end_where_their_data_ends() {
         one(&chunks).bytes
     };
     decodes(&chunk(size, &packed), &packer.output);
+    let match_last = Chunks::new().pack(START, &some[..3]);
     let longer = [&packed[..], &[0]].concat();
     let mut marked = packed.clone();
     marked[0] = 1;
@@ -306,9 +336,38 @@ fn chunks_end_where_their_data_ends() {
         chunk(size - 1, &packed),
         chunk(size - 2, &packed),
         chunk(size + 500, &packed),
+        // The data ends with a match, but the chunk does before.
+        chunk(41, &match_last),
+        chunk(3, &match_last),
     ] {
         fails(&bytes, FormatError::InvalidData);
     }
+    // The last bytes say nothing more, but there is only one way to write
+    // them.
+    for back in 1..=4 {
+        let mut other = packed.clone();
+        other[packed.len() - back] ^= 1;
+        fails(&chunk(size, &other), FormatError::InvalidData);
+    }
+    // Nothing is made up where data is missing: neither a distance nor, for
+    // long, bytes that the caller gets before the end of the chunk.
+    let mut rng = Rng(6);
+    let mut long = Chunks::new();
+    let packed = long.pack(START, &symbols(&mut rng, 4096, 0, 5000));
+    let size = long.output.len();
+    for end in 5..packed.len() {
+        fails(&chunk(size, &packed[..end]), FormatError::InvalidData);
+    }
+    let bytes = chunk(1 << 21, &packed);
+    let mut decoder = Decoder::new();
+    let (mut at, mut buffer, mut output) = (0, [0; 16], Vec::new());
+    while let Ok(p) = decoder.decompress(&bytes[at..], &mut buffer) {
+        at += p.consumed;
+        output.extend_from_slice(&buffer[..p.produced]);
+    }
+    let known = output.len().min(size);
+    assert!(output[..known] == long.output[..known]);
+    assert!((size - 16..size + 32).contains(&output.len()));
 }
 
 #[test]
@@ -322,9 +381,20 @@ fn chunks_reset_what_they_need() {
     let nothing = lzma(Reset::Nothing);
     let state = lzma(Reset::State);
     let properties = lzma(Reset::Properties(3, 0, 2));
+    // The block before leaves nothing that would do.
+    let mut before = Chunks::new();
+    before.lzma(START, &[Literal(1)]);
+    let before = Block::new(&before);
+    let refused = |chunks: &Chunks| {
+        let block = Block::new(chunks);
+        for blocks in [vec![block.clone()], vec![before.clone(), block]] {
+            let bytes = stream(Check::Crc32, &blocks).bytes;
+            fails(&bytes, FormatError::InvalidChunk);
+        }
+    };
     let mut chunks = Chunks::new();
     chunks.stored(false, b"a");
-    fails(&one(&chunks).bytes, FormatError::InvalidChunk);
+    refused(&chunks);
     for first in [None, Some(true)] {
         for (chunk, valid) in [
             (&nothing as &dyn Fn(&mut Chunks, &[u8]), false),
@@ -339,7 +409,7 @@ fn chunks_reset_what_they_need() {
             chunks.output.push(1);
             match valid {
                 true => decodes(&one(&chunks).bytes, &chunks.output),
-                false => fails(&one(&chunks).bytes, FormatError::InvalidChunk),
+                false => refused(&chunks),
             }
         }
     }
@@ -423,6 +493,12 @@ fn the_output_limit_is_exact() {
     check_with(&bytes, limit(5), &error);
     let far = Err(FormatError::DistanceTooFarBack.into());
     check_with(&bytes, limit(6), &far);
+    // The header of a chunk is enough for it. It is behind that of the block
+    // and a stored chunk of four bytes.
+    let end = one(&chunks).blocks[0] + 12 + 7 + 6;
+    check_with(&bytes[..end], limit(4), &error);
+    check_with(&bytes[..end - 1], limit(4), &Err(DecodeError::Truncated));
+    check_with(&bytes[..end], limit(5), &Err(DecodeError::Truncated));
     let empty = stream(Check::Crc32, &[Block::stored(b"")]).bytes;
     check_with(&empty, limit(0), &Ok(Vec::new()));
 }
@@ -435,7 +511,7 @@ fn filters_do_not_depend_on_the_split() {
         0xe8, 0xe9, 0, 0xff, 0x48, 1, 0xeb, 0xf0, 0xf8, 0x40, 0x7f, 0x94, 0x90, 0x17, 0x31, 0xef,
     ];
     for part in 0..5 {
-        let code: Vec<u8> = (0..1 + 5000 * part)
+        let code: Vec<u8> = (0..1 + 2500 * part)
             .map(|_| match rng.below(4) {
                 0 => rng.below(256) as u8,
                 _ => opcodes[rng.below(opcodes.len())],
@@ -453,10 +529,12 @@ fn filters_do_not_depend_on_the_split() {
             ] {
                 block.filters = others.to_vec();
                 block.filters.push((filter, start.to_vec()));
-                let bytes = stream(Check::None, &[block.clone()]).bytes;
+                // Every block starts anew, and ends with all its bytes.
+                let bytes = stream(Check::None, &[block.clone(), block.clone()]).bytes;
                 let data = decompress(&bytes, &opts()).unwrap();
-                assert_eq!(data.len(), chunks.output.len());
-                assert!(data != chunks.output, "{filter} changed nothing");
+                let (first, second) = data.split_at(chunks.output.len());
+                assert!(first == second);
+                assert!(first != chunks.output, "{filter} changed nothing");
                 decodes(&bytes, &data);
             }
         }
@@ -490,6 +568,42 @@ fn errors_stay_and_reset_clears_them() {
         decoder.reset();
     }
     assert!(format!("{decoder:?}").contains("StreamHeader"));
+}
+
+#[test]
+fn a_reset_decoder_is_like_a_new_one() {
+    let mut chunks = Chunks::new();
+    chunks.lzma(START, &[Literal(0xe8), Literal(0), Match(1, 30)]);
+    chunks.stored(false, b"stored");
+    let mut filtered = Block::new(&chunks);
+    filtered.filters = vec![(0x04, vec![])];
+    let used = stream(Check::None, &[filtered, Block::new(&chunks)]).bytes;
+    let data = decompress(&used, &opts()).unwrap();
+    // The limit is for each stream, not for all of them.
+    let mut decoder = Decoder::with_options(DecodeOptions {
+        max_output: Some(data.len() as u64),
+        ..opts()
+    });
+    let plain = one(&chunks).bytes;
+    let mut out = vec![0; data.len()];
+    for end in 0..=used.len() {
+        // With no room for more, the decoder may stop in a match or keep
+        // what the filter has done.
+        for room in 0..=data.len() {
+            for (next, expected) in [
+                (&used[..], Ok(&data)),
+                (&plain, Ok(&chunks.output)),
+                (b"hello", Err(FormatError::NotXz.into())),
+            ] {
+                let result = decoder.decompress(&used[..end], &mut out[..room]);
+                assert!(result.is_ok());
+                decoder.reset();
+                let got = drive(&mut decoder, next, &[1, 1000], &[1000]);
+                assert_eq!(got.as_ref(), expected.as_ref().copied(), "{end} {room}");
+                decoder.reset();
+            }
+        }
+    }
 }
 
 #[test]

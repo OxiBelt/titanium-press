@@ -3,10 +3,12 @@
 
 #![allow(clippy::unwrap_used)]
 
+use core::num::NonZeroU64;
+
 use super::*;
 use crate::checksum::{Crc32, Crc64, Sha256};
-use crate::xz::decompress;
 use crate::xz::filter::{Bcj, Filter};
+use crate::xz::{EncodeOptions, Level, compress_with, decompress};
 
 struct Rng(u32);
 
@@ -240,6 +242,21 @@ fn valid_files_decode_on_any_number_of_threads() {
         }
         assert_eq!(decode(&file, &OPTIONS, 1, 1), None);
         assert_eq!(decode(&file, &OPTIONS, 2, 1 << 20), None);
+    }
+}
+
+#[test]
+fn the_blocks_of_the_encoder_are_jobs() {
+    let data = b"a text for several blocks; ".repeat(2000);
+    let options = EncodeOptions {
+        level: Level::FASTEST,
+        block_size: NonZeroU64::new(10_000),
+        ..EncodeOptions::default()
+    };
+    let file = compress_with(&data, &options);
+    assert_eq!(scan(&file, &OPTIONS, 1).unwrap().jobs.len(), 6);
+    for threads in 2..=7 {
+        assert!(decode(&file, &OPTIONS, threads, 1).as_ref() == Some(&data));
     }
 }
 

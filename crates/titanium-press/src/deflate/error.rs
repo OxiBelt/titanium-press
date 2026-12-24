@@ -45,8 +45,8 @@ pub enum DecodeError {
     /// The input of a one-shot decoder ended before the end of the stream.
     Truncated,
     /// A one-shot decoder found bytes after the end of the stream, or a
-    /// decoder that reads several gzip members, Zstandard frames or bzip2
-    /// streams found bytes that do not start another one.
+    /// decoder that reads several gzip members, Zstandard frames, or xz or
+    /// bzip2 streams found bytes that do not start another one.
     TrailingData,
     /// The container names a compression method other than DEFLATE (8).
     UnsupportedMethod,

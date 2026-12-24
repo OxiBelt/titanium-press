@@ -349,9 +349,58 @@ impl Sink for Slice<'_> {
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec;
+
     use super::super::DecodeOptions;
     use super::super::machine::Machine;
     use super::*;
+    use crate::xz::filter::Filter;
+
+    /// See [`Window::period`]. Only the largest dictionary is not a multiple
+    /// of 16 itself.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn the_ring_is_longer_than_the_dictionary() {
+        for dictionary in [4096, 6144, 1 << 16, 3 << 20, u32::MAX] {
+            let period = Kept {
+                dictionary,
+                ..Kept::default()
+            }
+            .period();
+            assert_eq!(period % 16, 0);
+            let more = period - (dictionary as usize).max(MIN_WINDOW);
+            assert!((COPY_ROOM..COPY_ROOM + 16).contains(&more), "{more}");
+        }
+    }
+
+    #[test]
+    fn the_streaming_decoder_holds_no_more_than_it_needs() {
+        let mut filters = Chain::default();
+        filters.push(Filter::delta(0));
+        let header = BlockHeader {
+            packed: None,
+            size: None,
+            dictionary: 3 << 17,
+            filters,
+        };
+        let mut output = vec![0; 1 << 20];
+        let mut sink = Slice {
+            kept: &mut Kept::default(),
+            output: &mut output,
+            produced: 0,
+        };
+        sink.start(header, Check::None);
+        let mut size = 0;
+        while let Some((window, room)) = sink.room(usize::MAX).unwrap() {
+            // Twice as much as there is, up to the dictionary and the room
+            // for two matches. The filters get a piece at a time.
+            let most = (2 * size).clamp(MIN_WINDOW, (3 << 17) + 2 * COPY_ROOM);
+            assert!(window.buffer.len() <= most && room <= MAX_PIECE);
+            sink.take(room);
+            size += room;
+        }
+        assert_eq!((size, sink.produced), (1 << 20, 1 << 20));
+    }
 
     #[test]
     fn a_chunk_gets_no_more_room_than_its_data_can_fill() {
