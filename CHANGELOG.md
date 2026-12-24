@@ -6,6 +6,12 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: `lz4::compress` and the streaming `lz4::Encoder` write
+  LZ4 frames at two fast levels. `lz4::EncodeOptions` chooses the level, the
+  block size, linked blocks and the checksums.
+- `titanium-press-e2e`: the peer compresses and decompresses `lz4`, so the
+  Docker matrix runs its scenarios against the `lz4` tool.
+- Fuzzing: the `lz4_roundtrip` target checks the LZ4 encoders over any data.
 - `titanium-press`: `lz4::decompress` and the streaming `lz4::Decoder` decode
   LZ4 frames, with independent or linked blocks, and check every checksum.
   `DecodeError::Lz4` holds the errors that only this format has.

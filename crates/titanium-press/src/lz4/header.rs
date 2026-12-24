@@ -1,5 +1,7 @@
 //! The headers of LZ4 frames and of skippable frames.
 
+use alloc::vec::Vec;
+
 use super::{BlockSize, FormatError};
 use crate::checksum::Xxh32;
 use crate::deflate::DecodeError;
@@ -38,6 +40,27 @@ pub struct Header {
     pub content_checksum: bool,
     /// The size of the decoded data, if the frame stores it.
     pub content_size: Option<u64>,
+}
+
+impl Header {
+    /// Appends the header with its magic number and checksum.
+    pub(super) fn write(&self, output: &mut Vec<u8>) {
+        output.extend_from_slice(&MAGIC);
+        let start = output.len();
+        let flag = |set: bool, bit: u8| if set { bit } else { 0 };
+        output.push(
+            VERSION
+                | flag(!self.linked_blocks, INDEPENDENT_BLOCKS)
+                | flag(self.block_checksums, BLOCK_CHECKSUMS)
+                | flag(self.content_size.is_some(), CONTENT_SIZE)
+                | flag(self.content_checksum, CONTENT_CHECKSUM),
+        );
+        output.push(self.block_size.code() << 4);
+        if let Some(size) = self.content_size {
+            output.extend_from_slice(&size.to_le_bytes());
+        }
+        output.push(checksum(&output[start..]));
+    }
 }
 
 /// The checksum of a frame descriptor, from its FLG byte on.

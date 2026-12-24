@@ -14,7 +14,7 @@
 //! | Zstandard | [`zstd::Decoder`] | [`zstd::Encoder`] |
 //! | Brotli | [`brotli::Decoder`] | [`brotli::Encoder`] |
 //! | bzip2 | [`bzip2::Decoder`] | [`bzip2::Encoder`] |
-//! | LZ4 frames | [`lz4::Decoder`] | |
+//! | LZ4 frames | [`lz4::Decoder`] | [`lz4::Encoder`] |
 //!
 //! With the `tokio` feature, so do the decoders and encoders of a
 //! `pool::ContextPool`, for raw DEFLATE, zlib and gzip.
@@ -186,6 +186,7 @@ encode!(gzip::Encoder);
 encode!(zstd::Encoder);
 encode!(brotli::Encoder);
 encode!(bzip2::Encoder);
+encode!(lz4::Encoder);
 #[cfg(feature = "tokio")]
 encode!(pool::ContextEncoder);
 
@@ -247,6 +248,14 @@ mod tests {
         );
         let level = brotli::Level::DEFAULT;
         check(brotli::Encoder::new(level), brotli::Decoder::new());
+        let one_frame = lz4::DecodeOptions {
+            multi_frame: false,
+            ..lz4::DecodeOptions::default()
+        };
+        check(
+            lz4::Encoder::new(lz4::Level::DEFAULT),
+            lz4::Decoder::with_options(one_frame),
+        );
     }
 
     #[test]
