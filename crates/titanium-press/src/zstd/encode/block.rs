@@ -21,6 +21,8 @@ enum Kind {
 pub(crate) struct BlockWriter {
     literals: Literals,
     sequences: Sequences,
+    /// The next block is the first one of a frame.
+    first: bool,
 }
 
 impl BlockWriter {
@@ -28,14 +30,16 @@ impl BlockWriter {
         Self {
             literals: Literals::new(),
             sequences: Sequences::new(),
+            first: true,
         }
     }
 
-    /// Forgets the tables of earlier blocks: at the start of a frame, or
-    /// where an encoder starts over.
-    pub(crate) fn reset(&mut self) {
+    /// Forgets the tables of earlier blocks: at the start of a frame, which
+    /// `first` says it is, or where an encoder starts over.
+    pub(crate) fn reset(&mut self, first: bool) {
         self.literals.reset();
         self.sequences.reset();
+        self.first = first;
     }
 
     /// Appends a block with its header.
@@ -59,7 +63,10 @@ impl BlockWriter {
         debug_assert!(block.len() <= BLOCK_MAX);
         debug_assert!(is_parse(block.len(), literals.len(), sequences));
         let start = out.len();
-        if block.len() > 1 && block[1..] == block[..block.len() - 1] {
+        let first = core::mem::take(&mut self.first);
+        // Versions of the reference implementation up to 1.4.3 refuse a frame
+        // that starts with a repeated byte in this form.
+        if !first && block.len() > 1 && block[1..] == block[..block.len() - 1] {
             header(out, Kind::Rle, block.len(), last);
             out.push(block[0]);
             return false;
@@ -252,7 +259,7 @@ mod tests {
                 assert!(spec::blocks(&out) == data, "{shift}");
 
                 // The result depends on the arguments only.
-                writer.reset();
+                writer.reset(true);
                 let mut lens = Random(shift + 1);
                 let len = || 1 + lens.below(1 << shift) as usize;
                 assert!(encode(&mut writer, &data, len, effort) == out);
@@ -279,7 +286,7 @@ mod tests {
         let data = mixed(&mut Random(4), 300_000);
         let mut writer = BlockWriter::new();
         let expected = encode(&mut writer, &data, || BLOCK_MAX, Effort::Normal);
-        writer.reset();
+        writer.reset(true);
         // This memory is zero already, so only its end is really used.
         let start = (1 << 32) + 5;
         let mut out = vec![0; start + data.len()];
@@ -291,9 +298,9 @@ mod tests {
     #[test]
     fn each_type_of_block() {
         let write = |block: &[u8], last| {
-            let mut out = Vec::new();
-            let compressed =
-                BlockWriter::new().write(&mut out, block, block, &[], last, Effort::Fast);
+            let (mut writer, mut out) = (BlockWriter::new(), Vec::new());
+            writer.reset(false);
+            let compressed = writer.write(&mut out, block, block, &[], last, Effort::Fast);
             (compressed, out)
         };
         assert_eq!(write(b"", true), (false, vec![1, 0, 0]));
@@ -308,6 +315,10 @@ mod tests {
         );
         let zeros = write(&[0; BLOCK_MAX], false);
         assert_eq!(zeros, (false, vec![1 << 1, 0, 0x10, 0]));
+        // Not as the first block of a frame.
+        let mut out = Vec::new();
+        assert!(BlockWriter::new().write(&mut out, &[7; 99], &[7; 99], &[], true, Effort::Fast));
+        assert!(out.len() < 12 && spec::blocks(&out) == [7; 99]);
         let random: Vec<u8> = {
             let mut random = Random(3);
             (0..BLOCK_MAX).map(|_| random.below(256) as u8).collect()

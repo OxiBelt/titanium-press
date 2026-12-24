@@ -11,7 +11,7 @@
 //! | raw DEFLATE | [`deflate::Inflater`] | [`deflate::Deflater`] |
 //! | zlib | [`zlib::Decoder`] | [`zlib::Encoder`] |
 //! | gzip | [`gzip::Decoder`] | [`gzip::Encoder`] |
-//! | Zstandard | [`zstd::Decoder`] | |
+//! | Zstandard | [`zstd::Decoder`] | [`zstd::Encoder`] |
 //!
 //! With the `tokio` feature, so do the decoders and encoders of a
 //! `pool::ContextPool`, for raw DEFLATE, zlib and gzip.
@@ -176,6 +176,7 @@ macro_rules! encode {
 encode!(deflate::Deflater);
 encode!(zlib::Encoder);
 encode!(gzip::Encoder);
+encode!(zstd::Encoder);
 #[cfg(feature = "tokio")]
 encode!(pool::ContextEncoder);
 
@@ -226,6 +227,14 @@ mod tests {
         check(
             gzip::Encoder::new(level),
             gzip::Decoder::with_gzip_options(options, one_member),
+        );
+        let one_frame = zstd::DecodeOptions {
+            multi_frame: false,
+            ..zstd::DecodeOptions::default()
+        };
+        check(
+            zstd::Encoder::new(zstd::Level::DEFAULT),
+            zstd::Decoder::with_options(one_frame),
         );
     }
 

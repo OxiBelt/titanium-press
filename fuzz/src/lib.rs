@@ -32,6 +32,7 @@ mod pool_contexts;
 mod stream;
 mod zlib_decode;
 mod zstd_decode;
+mod zstd_roundtrip;
 
 pub use deflate_accel::deflate_accel;
 pub use deflate_roundtrip::deflate_roundtrip;
@@ -45,6 +46,7 @@ pub use io_adapters::io_adapters;
 pub use pool_contexts::pool_contexts;
 pub use zlib_decode::zlib_decode;
 pub use zstd_decode::zstd_decode;
+pub use zstd_roundtrip::zstd_roundtrip;
 
 /// The pieces `data` is split into: the next byte of `sizes` gives the
 /// length of each piece (0 stands for 256), and once `sizes` runs out the

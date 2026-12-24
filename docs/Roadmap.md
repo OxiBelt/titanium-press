@@ -64,8 +64,8 @@ the peer.
 
 The order is not fixed yet:
 
-- Zstandard (RFC 8878). The decoders have landed, with the `zstd_decode`
-  fuzz target.
+- Zstandard (RFC 8878). The decoders and encoders have landed, with the
+  `zstd_decode` and `zstd_roundtrip` fuzz targets.
 - Brotli (RFC 7932).
 - xz and LZMA2.
 - bzip2.
