@@ -81,8 +81,8 @@ the order in which they note their start is not exact and not checked.
 
 The capability names are `compress:<format>`, `decompress:<format>` and,
 for both operations of the pools, `pool:<format>`. The peer reports all
-three for `gzip` and `zlib`, the first two for `zstd`, and
-`decompress:bzip2`; the other scenarios are pending.
+three for `gzip` and `zlib`, and the first two for `zstd` and `bzip2`; the
+other scenarios are pending.
 The peer's commands are `compress <format>` and `decompress <format>`, from
 standard input to standard output. They stream through the crate's
 encoders and decoders with fixed-size buffers and compress at the default
@@ -91,8 +91,7 @@ stream and fails on truncated input and on bytes after the stream. When an
 operation lands, add it to `CAPABILITIES` and to the command in the same
 change; the harness unit tests check that every capability is one a
 scenario needs, and the peer's unit tests
-(`cargo test -p titanium-press-e2e`) round-trip every format that has both
-operations.
+(`cargo test -p titanium-press-e2e`) round-trip every capability.
 
 The command `pool <high | low> <descending | ascending> <running>` runs a
 batch of such operations through `titanium_press::pool`, at most `running`

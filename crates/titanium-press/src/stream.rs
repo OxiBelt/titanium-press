@@ -12,7 +12,7 @@
 //! | zlib | [`zlib::Decoder`] | [`zlib::Encoder`] |
 //! | gzip | [`gzip::Decoder`] | [`gzip::Encoder`] |
 //! | Zstandard | [`zstd::Decoder`] | [`zstd::Encoder`] |
-//! | bzip2 | [`bzip2::Decoder`] | none yet |
+//! | bzip2 | [`bzip2::Decoder`] | [`bzip2::Encoder`] |
 //!
 //! With the `tokio` feature, so do the decoders and encoders of a
 //! `pool::ContextPool`, for raw DEFLATE, zlib and gzip.
@@ -180,6 +180,7 @@ encode!(deflate::Deflater);
 encode!(zlib::Encoder);
 encode!(gzip::Encoder);
 encode!(zstd::Encoder);
+encode!(bzip2::Encoder);
 #[cfg(feature = "tokio")]
 encode!(pool::ContextEncoder);
 
@@ -239,6 +240,18 @@ mod tests {
             zstd::Encoder::new(zstd::Level::DEFAULT),
             zstd::Decoder::with_options(one_frame),
         );
+    }
+
+    #[test]
+    fn a_bzip2_encoder_flushes_by_ending_the_stream() {
+        let level = bzip2::Level::DEFAULT;
+        let parts = [&b"hello, "[..], b"world"];
+        let stream = encode(bzip2::Encoder::new(level), parts);
+        let streams = parts.map(|part| bzip2::compress(part, level));
+        assert_eq!(stream, streams.concat());
+        let options = bzip2::DecodeOptions::default();
+        let data = bzip2::decompress(&stream, &options);
+        assert_eq!(data.unwrap(), b"hello, world");
     }
 
     #[test]

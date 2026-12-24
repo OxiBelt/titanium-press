@@ -42,6 +42,7 @@ pub const TARGETS: &[Target] = &[
     ("zstd_parallel", crate::zstd_parallel, zstd_parallel),
     ("bzip2_decode", crate::bzip2_decode, bzip2_decode),
     ("bzip2_parallel", crate::bzip2_parallel, bzip2_parallel),
+    ("bzip2_roundtrip", crate::bzip2_roundtrip, bzip2_roundtrip),
     ("io_adapters", crate::io_adapters, io_adapters),
     ("pool_contexts", crate::pool_contexts, pool_contexts),
 ];
@@ -580,6 +581,41 @@ fn bzip2_parallel() -> Vec<Vec<u8>> {
             seed.extend_from_slice(stream);
             seeds.push(seed);
         }
+    }
+    seeds
+}
+
+fn bzip2_roundtrip() -> Vec<Vec<u8>> {
+    /// The level, the form of the data and how often it is repeated, then the
+    /// piece sizes, the flushes and the data.
+    type Case<'a> = ([u8; 3], &'a [u8], &'a [u8], Vec<u8>);
+    let runs = [
+        (b'a', 3),
+        (b'b', 4),
+        (b'a', 5),
+        (b'c', 255),
+        (b'b', 1),
+        (b'c', 255),
+        (b'c', 1),
+        (b'a', 254),
+        (b'a', 200),
+    ];
+    let all: Vec<u8> = (0..=255).collect();
+    let cases: [Case<'_>; 6] = [
+        ([9, 0, 1], &[], &[], Vec::new()),
+        ([6, 0, 4], &[1, 4, 0], &[0b101], b"abracadabra".to_vec()),
+        ([1, 1, 6], &[], &[], runs.map(|(b, len)| [b, len]).concat()),
+        ([1, 1, 4], &[7, 255, 0], &[0b10], vec![b'x', 255]),
+        ([1, 0, 2], &[200, 0], &[], sample(3000)),
+        ([2, 0, 1], &[], &[], [all, digits(2000)].concat()),
+    ];
+    let mut seeds = Vec::new();
+    for ([level, form, repeat], sizes, flushes, data) in cases {
+        let mut seed = vec![level - 1, form, repeat - 1];
+        put_short_field(&mut seed, sizes);
+        put_short_field(&mut seed, flushes);
+        seed.extend_from_slice(&data);
+        seeds.push(seed);
     }
     seeds
 }
