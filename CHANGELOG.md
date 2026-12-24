@@ -6,6 +6,10 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: `zstd::Decoder` decodes Zstandard frames as a stream,
+  also through `stream::Decode` and `io::DecodeReader`.
+- Fuzzing: the `zstd_decode` target checks that the Zstandard decoders
+  agree however the input is split.
 - `titanium-press`: `zstd::decompress` decodes Zstandard frames, and
   `zstd::decompress_with_dictionary` those that need a dictionary. Limits
   for the output and the window are in `zstd::DecodeOptions`. Errors are

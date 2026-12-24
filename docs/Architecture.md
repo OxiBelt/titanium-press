@@ -252,6 +252,14 @@ headers of the blocks allow, and no more than 64 MiB or 16 times the input.
 That is a guess: if the system does not have as much, the call takes less,
 and the output grows with the blocks.
 
+The streaming `Decoder` (`decode/stream`) decodes whole blocks into its own
+memory, from the caller's input if a block is complete there, and hands out
+the output from it. That memory grows with the output up to a window and
+two blocks. Then the output goes on at its start, and the end of the older
+output stays in reach until a whole window is after it. The input of a
+block that came in pieces, its literals and its sequences take about 1 MiB
+more at most.
+
 Blocks decode to at most 128 KiB, or the window if that is smaller; both
 decoders refuse larger ones, matches that reach farther back than the
 window, and streams of bits that do not end exactly with their last symbol.

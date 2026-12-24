@@ -3,8 +3,8 @@
 A [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) project for the
 untrusted-input surfaces of titanium-press: the format detection of
 `titanium_press::Format`, the DEFLATE, zlib and gzip decoders and encoders,
-the I/O adapters over them, the pool that uses them for one stream after
-another, and the other formats as they land
+the Zstandard decoders, the I/O adapters over them, the pool that uses them
+for one stream after another, and the other formats as they land
 ([Roadmap](../docs/Roadmap.md)).
 
 The project is not a member of the workspace (the root `Cargo.toml`
@@ -23,6 +23,7 @@ returns without panicking.
 | `inflate` | deflate | decoder options, input and output split sizes, a level, then a raw DEFLATE stream | `deflate::inflate` and an `Inflater` with the fuzzed `HistoryPolicy`, `WindowTransfer` and output limit, fed in fuzzed input pieces and output slices, give the same output or the same error; the streaming contract holds on every call; the output limit is exact; decoded data round-trips through `deflate::deflate` |
 | `zlib_decode` | deflate | as `inflate`, with an optional preset dictionary, then a zlib stream | the same agreement between `zlib::decompress` (or `decompress_with_dictionary`) and `zlib::Decoder`; decoded data round-trips through `zlib::Encoder` with the same dictionary, which matches `zlib::compress` without one |
 | `gzip_decode` | deflate | as `inflate`, with `GzipOptions` (multi-member, field limits), then a gzip stream | the same agreement between `gzip::decompress_with` (and `gzip::decompress` for the default options) and `gzip::Decoder`; header fields stay within their limits; decoded data round-trips through `gzip::Encoder` with the first member's header fields, which read back unchanged |
+| `zstd_decode` | zstd | limits of the output and the window, one frame or several, a dictionary of either kind, input and output split sizes, then Zstandard frames | `zstd::decompress` (or `decompress_with_dictionary`) and a `zstd::Decoder`, new and after a reset, fed in fuzzed input pieces and output slices, give the same output or the same error; the streaming contract holds on every call; the output limit is exact |
 | `deflate_roundtrip` | deflate | a container (raw, zlib, gzip), a level, a repeat count, piece sizes and sync flush points, a zlib dictionary or gzip header fields, then data | the output decodes back to the data, one-shot and streaming; after each `flush` the output so far decodes to all the data so far; without flushes the output equals one write of the whole data and the one-shot function; gzip header fields read back unchanged and a name or comment with a zero byte is refused at that byte |
 | `deflate_segments` | deflate | a level from 1 to 9, a repeat count and piece sizes, then the end of the first segment of the input (`Deflater::SEGMENT_LEN`) and the data after it | one encoder, however its input is split, gives the joined output of an encoder for each segment, the second of which only knows the 32 KiB before its own; the output decodes back to the data |
 | `inflate_accel` | deflate | a container (raw, zlib, gzip), decoder options, a mode, a level, a zlib dictionary, input and output split sizes, per-call policy choices, corruptions and a truncation length, then a stream or data to compress into one | under every `accel::Policy` (portable, all kinds, no SIMD, no dedicated instructions) the one-shot functions give the portable code's output or error, and a streaming decoder fed fuzzed input pieces and exact-size output buffers gives the portable code's progress or error on every call and its output, also with the policy changed on every call; nothing is written past the output limit |

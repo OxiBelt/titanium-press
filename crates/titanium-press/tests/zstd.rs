@@ -1,15 +1,15 @@
 //! Zstandard decoder tests: frames of the reference library, frames made by
-//! hand, limits and dictionaries.
+//! hand, limits, dictionaries and split invariance.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod common;
 
-use common::text;
+use common::{Stream, drive, text};
 use titanium_press::checksum::Xxh64;
-use titanium_press::deflate::DecodeError;
+use titanium_press::deflate::{DecodeError, Progress};
 use titanium_press::zstd::{
-    DecodeOptions, Dictionary, FormatError, decompress, decompress_with_dictionary,
+    DecodeOptions, Decoder, Dictionary, FormatError, decompress, decompress_with_dictionary,
 };
 
 const FAST: &[u8] = include_bytes!("data/zstd/fast.zst");
@@ -21,11 +21,41 @@ const DICTIONARY: &[u8] = include_bytes!("data/zstd/dictionary");
 
 type Output = Result<Vec<u8>, DecodeError>;
 
+impl Stream for Decoder {
+    fn step(&mut self, input: &[u8], output: &mut [u8]) -> Result<Progress, DecodeError> {
+        self.decompress(input, output)
+    }
+}
+
+/// The result of the one-shot decoder, which the streaming decoder must
+/// have for every split.
 fn decode(input: &[u8], options: DecodeOptions, dictionary: Option<&Dictionary>) -> Output {
-    match dictionary {
+    let result = match dictionary {
         Some(dictionary) => decompress_with_dictionary(input, &options, dictionary),
         None => decompress(input, &options),
+    };
+    let mut decoder = match dictionary {
+        Some(dictionary) => Decoder::with_dictionary(options, dictionary.clone()),
+        None => Decoder::with_options(options),
+    };
+    for (cuts, outs) in [
+        (&[1_usize][..], &[7_usize][..]),
+        (&[2, 9, 300], &[3, 40_000]),
+        (&[input.len().max(1)], &[1 << 20]),
+    ] {
+        // The memory of an earlier stream does not matter.
+        decoder.reset();
+        assert_eq!(drive(&mut decoder, input, cuts, outs), result, "{cuts:?}");
+        if let Err(error) = &result
+            && *error != DecodeError::Truncated
+            && *error != DecodeError::TrailingData
+        {
+            // It is reported again.
+            let again = decoder.decompress(&[], &mut []);
+            assert_eq!(again.as_ref(), Err(error));
+        }
     }
+    result
 }
 
 fn check(input: &[u8]) -> Output {
@@ -240,6 +270,11 @@ fn several_frames() {
     assert_eq!(first, Ok(text(20_000, 7)));
     let input = [FAST, BEST].concat();
     assert_eq!(decompress(&input, &options), Err(DecodeError::TrailingData));
+    let mut decoder = Decoder::with_options(options);
+    let mut output = vec![0; 30_000];
+    let progress = decoder.decompress(&input, &mut output).unwrap();
+    assert_eq!((progress.consumed, progress.produced), (FAST.len(), 20_000));
+    assert!(decoder.is_done() && !decoder.accepts_input());
 }
 
 #[test]
@@ -344,7 +379,7 @@ fn truncated_frames() {
 }
 
 #[test]
-fn changed_frames_are_no_panic() {
+fn changed_frames_have_the_same_result_in_any_way() {
     let mut state = 1_u64;
     let mut next = |below: usize| {
         state = state
