@@ -113,6 +113,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "brotli_decode"
+path = "fuzz_targets/brotli_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "bzip2_decode"
 path = "fuzz_targets/bzip2_decode.rs"
 test = false

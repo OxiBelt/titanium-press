@@ -58,7 +58,9 @@ pub use inflate::Status;
 use inflate::Core;
 
 pub(crate) use fast::backend as inflate_backend;
-use window::Window;
+pub(crate) use fast::{copy_chunked, copy_from_window};
+pub(crate) use inflate::copy_any;
+pub(crate) use window::Window;
 
 /// The DEFLATE window: the farthest a match may reach.
 pub(crate) const WINDOW_SIZE: usize = 32 * 1024;

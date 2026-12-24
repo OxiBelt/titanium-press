@@ -3,9 +3,9 @@
 A [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) project for the
 untrusted-input surfaces of titanium-press: the format detection of
 `titanium_press::Format`, the DEFLATE, zlib and gzip decoders and encoders,
-the Zstandard and bzip2 decoders and encoders, the I/O adapters over them,
-the pool that uses them for one stream after another, and the other formats
-as they land ([Roadmap](../docs/Roadmap.md)).
+the Zstandard and bzip2 decoders and encoders, the Brotli decoder, the I/O
+adapters over them, the pool that uses them for one stream after another, and
+the other formats as they land ([Roadmap](../docs/Roadmap.md)).
 
 The project is not a member of the workspace (the root `Cargo.toml`
 excludes it). It has its own `Cargo.toml` and `Cargo.lock`, depends on the
@@ -31,6 +31,7 @@ returns without panicking.
 | `deflate_accel` | deflate | a container (raw, zlib, gzip), a level, a repeat count, piece sizes and sync flush points, per-step policy choices and a zlib dictionary, then data | under every `accel::Policy`, and with the policy changed on every write and flush, the encoder gives exactly the portable code's output, as do the one-shot functions; the output decodes back to the data |
 | `inflate_parallel` | deflate | a container (raw, zlib, gzip), a number of threads, an output limit, a mode, a level, a zlib window size, a repeat count, the bytes between flushes, corruptions and a truncation length, then a stream or data to compress into one | `inflate_parallel` and `decompress_parallel` give the output or the error of the serial functions |
 | `zstd_parallel` | zstd | a number of threads, an output limit, a mode, a level, a repeat count, the bytes between flushes, corruptions and a truncation length, then frames or data to compress into one | `zstd::decompress_parallel` gives the output or the error of `zstd::decompress` |
+| `brotli_decode` | brotli | an output limit, how much the decoder takes before its reset, input and output split sizes, then a Brotli stream | `brotli::decompress` and a `brotli::Decoder` that was used and reset, fed in fuzzed input pieces and output slices, give the same output or the same error; the streaming contract holds on every call; the output limit is exact |
 | `bzip2_decode` | bzip2 | a mode, an output limit, input and output split sizes, then bzip2 streams | `bzip2::decompress` and a `bzip2::Decoder` with the same options, fed in fuzzed input pieces and output slices, give the same output or the same error; the streaming contract holds on every call; the output limit is exact; a decoder that was used and reset does what a new one does. Unless the mode says otherwise, wrong checksums are put right first, so that changed streams get past them |
 | `bzip2_parallel` | bzip2 | a number of threads, a mode, an output limit, a number of copies, changes and a length to cut off, then a bzip2 stream | `bzip2::decompress_parallel` gives the output or the error of `bzip2::decompress` for copies of the stream that are changed and cut |
 | `bzip2_roundtrip` | bzip2 | a level, a number of threads, a repeat count, piece sizes and flush points, then data, as it is or as runs of a byte with their lengths | the output decodes back to the data, one-shot and streaming; after each `flush` the output so far decodes to all the data so far; without flushes the output equals that of `bzip2::compress` and `bzip2::compress_parallel` |
@@ -42,12 +43,12 @@ a program (every read succeeds, so any input is valid), and `split` cuts
 bytes into fuzzed pieces, for decoders that must give the same result
 however their input is split. `src/stream.rs` serves the DEFLATE family:
 the encoders of the three containers behind one type, decoder options read
-from the input and a driver that runs a streaming decoder over fuzzed input
-pieces and output slices, checks the streaming contract on every call and
-reports the result a one-shot decoder gives. `src/policies.rs` serves the
-`_accel` targets: the backend policies they compare (`accel::set_policy`
-is process-wide; libFuzzer runs one input at a time, and each harness
-restores the policy it found).
+from the input and a driver, also for Brotli, that runs a streaming decoder
+over fuzzed input pieces and output slices, checks the streaming contract on
+every call and reports the result a one-shot decoder gives.
+`src/policies.rs` serves the `_accel` targets: the backend policies they
+compare (`accel::set_policy` is process-wide; libFuzzer runs one input at a
+time, and each harness restores the policy it found).
 
 The harnesses bound their work so that every run stays fast. They decode
 streams of at most 64 KiB with an output limit of at most 1 MiB, or none

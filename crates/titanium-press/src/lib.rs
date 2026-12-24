@@ -4,9 +4,10 @@
 //! the project plans to support ([`Format`]), recognizes their encoded
 //! streams by their leading magic bytes ([`Format::detect`]), and decodes
 //! and encodes raw DEFLATE ([`deflate`]) and its [`zlib`] and [`gzip`]
-//! containers, Zstandard ([`zstd`]) and [`bzip2`]. The [`stream`] traits
-//! cover the streaming decoders and encoders of every format, and `io` has
-//! `std::io` adapters over them. See the
+//! containers, Zstandard ([`zstd`]) and [`bzip2`]. It also decodes Brotli
+//! ([`brotli`]). The [`stream`] traits cover the streaming decoders and
+//! encoders of every format, and `io` has `std::io` adapters over them. See
+//! the
 //! [roadmap](https://github.com/OxiBelt/titanium-press/blob/main/docs/Roadmap.md).
 //!
 //! # `no_std`
@@ -31,7 +32,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod accel;
-mod brotli;
+pub mod brotli;
 pub mod bzip2;
 pub mod checksum;
 pub mod deflate;

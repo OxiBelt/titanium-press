@@ -59,6 +59,7 @@ class PlanTests(unittest.TestCase):
                 "gzip_decode",
                 "deflate_roundtrip",
                 "inflate_parallel",
+                "brotli_decode",
                 "pool_contexts",
             },
         )

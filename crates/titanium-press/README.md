@@ -12,8 +12,9 @@ levels 0 to 9 (`deflate::deflate`, `zlib::compress`, `gzip::compress` and
 the streaming `Deflater` and `Encoder`s). It decodes Zstandard
 (`zstd::decompress` and the streaming `zstd::Decoder`) and encodes it at
 levels 1 to 12 (`zstd::compress` and the streaming `zstd::Encoder`). It
-decodes bzip2 (`bzip2::decompress` and the streaming `bzip2::Decoder`) and
-encodes it at levels 1 to 9 (`bzip2::compress` and the streaming
+decodes Brotli (`brotli::decompress` and the streaming `brotli::Decoder`).
+It decodes bzip2 (`bzip2::decompress` and the streaming `bzip2::Decoder`)
+and encodes it at levels 1 to 9 (`bzip2::compress` and the streaming
 `bzip2::Encoder`). It has no dependencies unless the `tokio` feature is on.
 See the
 [project README](https://github.com/OxiBelt/titanium-press#readme).
@@ -21,7 +22,8 @@ See the
 ## Decoding untrusted input
 
 DEFLATE can expand its input about a thousandfold, so a megabyte of
-compressed data can decode to a gigabyte. The decoders do not limit the
+compressed data can decode to a gigabyte, and Brotli has no such bound: a few
+bytes can stand for many megabytes. The decoders do not limit the
 decoded size by default: `InflateOptions::default()` has
 `max_output: None`. Set `max_output` to the most bytes the application
 accepts whenever the input is not trusted. A stream that decodes to more
@@ -41,14 +43,14 @@ let result = gzip::decompress(&stream, &options);
 assert_eq!(result, Err(DecodeError::OutputLimit));
 ```
 
-The limit works the same for raw DEFLATE, zlib and gzip, and in the
-streaming decoders (`with_options`). For gzip it counts the output of all
-members together. Zstandard frames and bzip2 streams can expand their input
-more than ten thousandfold; `zstd::DecodeOptions` and
-`bzip2::DecodeOptions` have the same limit for all frames or streams
-together. The one-shot functions keep the whole output in memory.
-A streaming decoder writes into the caller's buffer, so its own memory
-stays bounded without a limit, but the total output does not.
+The limit works the same for raw DEFLATE, zlib and gzip, for Brotli
+(`brotli::DecodeOptions`), and in the streaming decoders (`with_options`).
+For gzip it counts the output of all members together. Zstandard frames and
+bzip2 streams can expand their input more than ten thousandfold;
+`zstd::DecodeOptions` and `bzip2::DecodeOptions` have the same limit for all
+frames or streams together. The one-shot functions keep the whole output in
+memory. A streaming decoder writes into the caller's buffer, so its own
+memory stays bounded without a limit, but the total output does not.
 
 ## Reading and writing streams
 

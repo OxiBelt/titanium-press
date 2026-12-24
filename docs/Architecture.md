@@ -8,7 +8,7 @@ it.
 
 | Crate | Published | Status |
 |---|---|---|
-| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection, the DEFLATE, zlib, gzip, Zstandard and bzip2 decoders and encoders implemented; other codecs planned |
+| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection, the DEFLATE, zlib, gzip, Zstandard and bzip2 decoders and encoders and the Brotli decoder implemented; other codecs planned |
 | `titanium-press-e2e` | No (test tooling) | The [Docker end-to-end](../tests/e2e/README.md) peer; compresses and decompresses gzip, zlib, Zstandard and bzip2, the first two also through the pools |
 
 The project starts with a single published crate. Splitting a format into
@@ -459,6 +459,39 @@ caller output. Raw one-shot compression at levels 2 to 9 uses 8,192
 links for messages up to 8 KiB. All inserted positions fit that table,
 so the choices are identical to streaming with 32,768 links.
 See the [encoder measurements](../bench/research/deflate.md).
+
+## Brotli decoder
+
+`titanium_press::brotli` decodes Brotli (RFC 7932); it is implemented, in
+`brotli/decode/`. Windows of more than 24 bits, an extension of the format,
+are an error. The parts:
+
+- `header` reads the header of a meta-block, `prefix` the prefix codes in it,
+  and `huffman` makes the tables to decode with. The codes of Brotli are
+  complete, so every table entry has a meaning. An entry holds the bits to
+  take, extra bits included, so a symbol takes one lookup, or two if its code
+  is long. The tables stay in vectors that later meta-blocks use again.
+- `block`: what the commands of a meta-block are decoded with. It knows
+  nothing of the output, so all loops share it.
+- `core`: the state machine. As in the DEFLATE decoder, each step either
+  completes or leaves the state untouched, so input and output can be split
+  anywhere.
+- `fast`: the loop for the middle of the stream. It takes eight bytes of
+  input at a time, copies in chunks that may write past the end of a copy,
+  and stops before anything that needs the state machine: the end of a block
+  or of the input, or the last bytes of the output.
+- `dictionary`: the words of the format's static dictionary, as the file
+  `dictionary.bin`, and their 121 transforms.
+
+The output and the errors have the types of the DEFLATE family: `Progress`,
+`Status` and `DecodeError`, whose variant `Brotli` has the reason
+(`brotli::FormatError`). The streaming `Decoder` keeps its history in the
+`Window` of the DEFLATE decoder. It grows in powers of two up to the size
+that the stream asks for, but not beyond twice the output so far, so a
+header alone cannot make the decoder take 16 MiB. The one-shot `decompress`
+decodes into a growing vector that is its own history. It grows in steps of
+at most 256 KiB of zeros, so a short stream that claims a long output cannot
+make it take much more memory than it writes.
 
 ## bzip2 decoder
 
