@@ -3,6 +3,8 @@
 
 #![allow(dead_code)]
 
+pub(crate) mod xz;
+
 use titanium_press::checksum::{Adler32, Crc32};
 use titanium_press::deflate::{DecodeError, Inflater, Progress, Status};
 use titanium_press::{gzip, zlib};
@@ -165,6 +167,12 @@ impl Stream for zlib::Decoder {
 }
 
 impl Stream for gzip::Decoder {
+    fn step(&mut self, input: &[u8], output: &mut [u8]) -> Result<Progress, DecodeError> {
+        self.decompress(input, output)
+    }
+}
+
+impl Stream for titanium_press::xz::Decoder {
     fn step(&mut self, input: &[u8], output: &mut [u8]) -> Result<Progress, DecodeError> {
         self.decompress(input, output)
     }

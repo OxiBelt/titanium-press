@@ -6,6 +6,13 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: the `xz` module decodes xz files, whole ones with
+  `xz::decompress` and in pieces with `xz::Decoder`, which works with the
+  I/O adapters like the other decoders. It knows every integrity check
+  that the `xz` program writes, the Delta filter and all BCJ filters, and
+  files of several blocks and streams, and it verifies all sizes, checks
+  and the index. `xz::DecodeOptions` limits the output and the dictionary.
+  `DecodeError` has the new variant `Xz` for the errors of the format.
 - `titanium-press`: `checksum::Crc64` and `checksum::Sha256`, the larger
   checks of xz files. Both are incremental, and `Crc64::append` joins the
   checksums of parts of a stream that were computed apart.

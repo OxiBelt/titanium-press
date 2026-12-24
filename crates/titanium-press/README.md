@@ -14,7 +14,8 @@ the streaming `Deflater` and `Encoder`s). It decodes Zstandard
 levels 1 to 12 (`zstd::compress` and the streaming `zstd::Encoder`). It
 decodes and encodes Brotli, at levels 0 to 11 (`brotli::decompress`,
 `brotli::compress` and the streaming `brotli::Decoder` and
-`brotli::Encoder`). It decodes bzip2 (`bzip2::decompress` and the streaming
+`brotli::Encoder`). It decodes xz files (`xz::decompress` and the streaming
+`xz::Decoder`). It decodes bzip2 (`bzip2::decompress` and the streaming
 `bzip2::Decoder`) and encodes it at levels 1 to 9 (`bzip2::compress` and the
 streaming `bzip2::Encoder`). It decodes LZ4 frames (`lz4::decompress` and
 the streaming `lz4::Decoder`) and encodes them at levels 1 to 12
@@ -49,12 +50,14 @@ assert_eq!(result, Err(DecodeError::OutputLimit));
 The limit works the same for raw DEFLATE, zlib and gzip, for Brotli
 (`brotli::DecodeOptions`), and in the streaming decoders (`with_options`).
 For gzip it counts the output of all members together. Zstandard frames and
-bzip2 streams can expand their input more than ten thousandfold, LZ4 frames
-up to 255 times; `zstd::DecodeOptions`, `bzip2::DecodeOptions` and
-`lz4::DecodeOptions` have the same limit for all frames or streams together.
-The one-shot functions keep the whole output in memory. A streaming decoder
-writes into the caller's buffer, so its own memory stays bounded without a
-limit, but the total output does not.
+bzip2 streams can expand their input more than ten thousandfold, xz streams
+about 7,000 times and LZ4 frames up to 255 times; `zstd::DecodeOptions`,
+`xz::DecodeOptions`, `bzip2::DecodeOptions` and `lz4::DecodeOptions` have the
+same limit for all frames or streams together. The one-shot functions keep
+the whole output in memory. A streaming decoder writes into the caller's
+buffer, so its own memory stays bounded without a limit, but the total output
+does not. That of xz keeps as much of its latest output as the file says that
+it needs, up to 4 GiB; `xz::DecodeOptions::max_dictionary` limits this.
 
 ## Reading and writing streams
 

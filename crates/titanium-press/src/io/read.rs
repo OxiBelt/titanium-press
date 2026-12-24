@@ -15,16 +15,17 @@ use crate::stream::Decode;
 ///
 /// Reading returns 0 bytes at the end of the stream; a source that ends
 /// earlier is an error. The decoder verifies the checksum of a stream that
-/// has one when it reaches the end, so data is only known to be intact
-/// once a read has returned 0 bytes. After a gzip member, a Zstandard
-/// frame or a bzip2 stream the reader looks for another one and ends where
-/// the source ends, unless
+/// has one when it reaches the end, and that of a block of an xz stream at
+/// the end of the block, so data is only known to be intact once a read has
+/// returned 0 bytes. After a gzip member, a Zstandard frame or an xz or
+/// bzip2 stream the reader looks for another one and ends where the source
+/// ends, unless
 /// [`GzipOptions::multi_member`](crate::gzip::GzipOptions::multi_member),
 /// [`DecodeOptions::multi_frame`](crate::zstd::DecodeOptions::multi_frame) or
-/// [`DecodeOptions::multi_stream`](crate::bzip2::DecodeOptions::multi_stream)
-/// is off; bytes that do not start one are then an error. Such a reader
-/// asks the source again if it is read after the end, and goes on if the
-/// source does.
+/// `DecodeOptions::multi_stream` ([xz](crate::xz::DecodeOptions::multi_stream),
+/// [bzip2](crate::bzip2::DecodeOptions::multi_stream)) is off; bytes that do
+/// not start one are then an error. Such a reader asks the source again if it
+/// is read after the end, and goes on if the source does.
 ///
 /// The size of the data is not limited unless the decoder has a
 /// [`max_output`](crate::deflate::InflateOptions::max_output): set one, or
