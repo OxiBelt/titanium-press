@@ -518,7 +518,8 @@ Brotli, in `brotli/encode/parallel.rs` and `brotli/decode/parallel.rs`.
 - A marker is untrusted. A thread decodes a stripe straight to its place in
   the output, and it fails if a copy goes back before the stripe, if one of
   the last distances is used before the stripe has set it, if the output does
-  not fill the place exactly, or if input is left. In the end the two bytes
+  not fill the place exactly, if input is left, or if the stream ends with
+  another stripe than the last one or not at all. In the end the two bytes
   of each marker are compared with the output. If any of this fails, the
   serial decoder decodes the whole stream. So a forged marker cannot change
   the result, only cost up to about the time of one more decoding.

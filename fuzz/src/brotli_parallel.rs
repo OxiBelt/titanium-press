@@ -28,9 +28,9 @@ const MAX_SOURCE: usize = 1 << 17;
 /// of a stripe; bit 5: let the stream end at one; bit 6: leave its end
 /// open), the level (byte modulo 12), a repeat count (byte, plus one), three
 /// corruptions, each a 24-bit position from the end and a byte to XOR, a
-/// 24-bit truncation length, then the stream or the data. The end of a
-/// stripe is that of the first one, or the number of the highest 8 bits of
-/// the position.
+/// 24-bit truncation length, then the stream or the data. The highest 8 bits
+/// of a position choose the stripe for bit 4, the truncation length the one
+/// for bit 5.
 pub fn brotli_parallel(data: &[u8]) {
     let mut input = Input::new(data);
     let threads = NonZeroUsize::MIN.saturating_add(input.choose(4) + 1);
