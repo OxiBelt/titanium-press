@@ -42,6 +42,7 @@ mod codes;
 mod context;
 mod decode;
 mod dictionary;
+mod encode;
 mod error;
 
 pub use decode::{DecodeOptions, Decoder, decompress};
