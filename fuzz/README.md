@@ -2,10 +2,9 @@
 
 A [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) project for the
 untrusted-input surfaces of titanium-press: the format detection of
-`titanium_press::Format`, the DEFLATE, zlib and gzip decoders and encoders,
-those of Zstandard, Brotli, bzip2 and LZ4, the xz decoders, the I/O adapters
-over the first three, the pool that uses them for one stream after another,
-and the other formats as they land ([Roadmap](../docs/Roadmap.md)).
+`titanium_press::Format`, the decoders and encoders of all formats, the I/O
+adapters over those of the DEFLATE family, and the pool that uses these for
+one stream after another.
 
 The project is not a member of the workspace (the root `Cargo.toml`
 excludes it). It has its own `Cargo.toml` and `Cargo.lock`, depends on the
@@ -35,6 +34,7 @@ returns without panicking.
 | `brotli_roundtrip` | brotli | a level, a repeat count, a number of threads, piece sizes and flush points, then data | the output decodes back to the data, one-shot, streaming and on several threads; after each `flush` the output so far decodes to all the data so far; without flushes the output equals that of `compress` and `compress_parallel` |
 | `brotli_parallel` | brotli | a number of threads, an output limit, a mode, a level, a repeat count, corruptions and a truncation length, then a stream or data to compress into one | `decompress_parallel` gives the output or the error of `decompress` |
 | `xz_decode` | xz | the multi-stream bit, a dictionary limit, an output limit, a number of threads, input and output split sizes, then an xz file or the description of one: streams, blocks with filters, chunks of stored bytes, of LZMA symbols or of raw LZMA data, zeros after a stream, and bytes that replace some | `xz::decompress`, `xz::decompress_parallel` and an `xz::Decoder`, new and reset, fed in fuzzed input pieces and output slices, give the same output or the same error; the streaming contract holds on every call, and when a decoder asks for input, it holds no output back; the output limit is exact; a described file decodes to what it is made of, or fails if something is wrong in it |
+| `xz_encode` | xz | a level, an integrity check, a block size, a number of threads, piece sizes and flush points, then the steps that make the data: bytes of the input, copies from any distance before, also changed ones, noise and numbers | the output of `xz::compress_with` decodes back to the data with `xz::decompress` and `xz::decompress_parallel`; `xz::compress_parallel_with` gives the same output, and so does an `xz::Encoder` without flushes; after each `flush` its output so far decodes to all the data so far |
 | `bzip2_decode` | bzip2 | a mode, an output limit, input and output split sizes, then bzip2 streams | `bzip2::decompress` and a `bzip2::Decoder` with the same options, fed in fuzzed input pieces and output slices, give the same output or the same error; the streaming contract holds on every call; the output limit is exact; a decoder that was used and reset does what a new one does. Unless the mode says otherwise, wrong checksums are put right first, so that changed streams get past them |
 | `bzip2_parallel` | bzip2 | a number of threads, a mode, an output limit, a number of copies, changes and a length to cut off, then a bzip2 stream | `bzip2::decompress_parallel` gives the output or the error of `bzip2::decompress` for copies of the stream that are changed and cut |
 | `bzip2_roundtrip` | bzip2 | a level, a number of threads, a repeat count, piece sizes and flush points, then data, as it is or as runs of a byte with their lengths | the output decodes back to the data, one-shot and streaming; after each `flush` the output so far decodes to all the data so far; without flushes the output equals that of `bzip2::compress` and `bzip2::compress_parallel` |
@@ -93,6 +93,14 @@ may be no output limit, since the format expands data up to about 7100
 times. Built with `--cfg fuzzing`, the library also decodes such short files
 on several threads, and the window of its streaming decoder goes around in
 them.
+
+`xz_encode` makes its data in steps that the input describes, such as a copy
+of any length in 7 bytes: up to 32 KiB at levels 0 to 3, up to 12 KiB at the
+slower ones, and at most 64 blocks if the input gives their size. Built with
+`--cfg fuzzing`, the encoders divide it into segments of 2 KiB instead of
+1 MiB and chunks of at most 512 compressed bytes, use dictionaries of 4 KiB,
+and start a new block after 8 KiB, so that such data reaches the places where
+all of these end.
 
 ## Adding a target
 

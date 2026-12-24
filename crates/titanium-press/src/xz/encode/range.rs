@@ -8,7 +8,7 @@ use super::model::{Model, PROPERTIES, Place, Sink, Token, adapt};
 const TOP: u32 = 1 << 24;
 
 /// The most compressed bytes of a chunk.
-const MAX_PACKED: usize = 1 << 16;
+const MAX_PACKED: usize = if cfg!(fuzzing) { 1 << 9 } else { 1 << 16 };
 
 /// More bytes than a token takes, with those that end the range coder. A
 /// token has at most 22 bits with a context, of at most 6.1 bits of output
@@ -16,7 +16,7 @@ const MAX_PACKED: usize = 1 << 16;
 const TOKEN_ROOM: usize = 32;
 
 /// The most bytes of a stored chunk.
-pub(super) const MAX_STORED: usize = 1 << 16;
+pub(super) const MAX_STORED: usize = if cfg!(fuzzing) { 1 << 12 } else { 1 << 16 };
 
 /// What the next LZMA chunk has to reset, which its control byte says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

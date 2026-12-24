@@ -158,6 +158,19 @@ sources = [
   "crates/titanium-press/tests/common/xz/writer.rs",
 ]
 
+# The xz encoders, also on several threads. The decoders that check their
+# output have the target above.
+[targets.xz_encode]
+topic = "xz"
+sources = [
+  "crates/titanium-press/src/xz/encode/**",
+  "crates/titanium-press/src/xz/header.rs",
+  "crates/titanium-press/src/xz/index.rs",
+  "crates/titanium-press/src/xz/mod.rs",
+  "crates/titanium-press/src/checksum/**",
+  "crates/titanium-press/src/deflate/parallel/mod.rs",
+]
+
 [targets.bzip2_decode]
 topic = "bzip2"
 sources = [

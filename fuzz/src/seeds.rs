@@ -48,6 +48,7 @@ pub const TARGETS: &[Target] = &[
     ),
     ("brotli_parallel", crate::brotli_parallel, brotli_parallel),
     ("xz_decode", crate::xz_decode, crate::xz_decode::seeds),
+    ("xz_encode", crate::xz_encode, crate::xz_encode::seeds),
     ("bzip2_decode", crate::bzip2_decode, bzip2_decode),
     ("bzip2_parallel", crate::bzip2_parallel, bzip2_parallel),
     ("bzip2_roundtrip", crate::bzip2_roundtrip, bzip2_roundtrip),

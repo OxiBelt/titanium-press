@@ -108,7 +108,7 @@ const TWO_REACH: u32 = 1 << 11;
 
 /// The largest distance of a match of 3 bytes. A dictionary that is smaller
 /// holds all of its block.
-pub(super) const REACH: u32 = 1 << 16;
+pub(super) const REACH: u32 = if cfg!(fuzzing) { 1 << 12 } else { 1 << 16 };
 
 /// Finds the nearest matches of 2 and 3 bytes.
 ///

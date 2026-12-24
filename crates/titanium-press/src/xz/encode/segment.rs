@@ -12,7 +12,12 @@ use super::trees::{Input, Layout, Lists, Order, Tree};
 
 /// A block is divided into segments of this size, which are parsed on their
 /// own.
-pub(super) const SEGMENT: usize = 1 << 20;
+///
+/// With `--cfg fuzzing`, as `cargo fuzz` builds it, the segments are so
+/// small that the short inputs of a fuzzer have several. For the same
+/// reason, the other sizes are smaller then: chunks, the dry run before a
+/// segment, dictionaries, and blocks for which the options give no size.
+pub(super) const SEGMENT: usize = if cfg!(fuzzing) { 1 << 11 } else { 1 << 20 };
 
 /// How many bytes behind a segment must be there before it is compressed,
 /// unless the input ends: those that the trees read.
