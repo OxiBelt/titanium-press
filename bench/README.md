@@ -2,7 +2,8 @@
 
 `titanium-press-bench` measures the DEFLATE, zlib and gzip codecs of
 titanium-press against [zlib-rs] (through flate2), [miniz_oxide] and
-[libdeflate] (C, through libdeflater). It also runs the history-window
+[libdeflate] (C, through libdeflater), and its LZ4 frames against [liblz4]
+(C, through lz4-sys) and [lz4_flex]. It also runs the history-window
 experiments that the Lean research proposed: the window growth policies
 (`HistoryPolicy`) and the compact window transfer (`WindowTransfer`).
 
@@ -11,7 +12,7 @@ the [fuzz targets](../fuzz/README.md). It is test tooling and never
 published. CI checks its dependencies with the workspace's `cargo deny`
 policy, and Dependabot proposes their updates, but no CI job builds it:
 build it locally before merging an update. It allows `unsafe` only for its
-counting allocator.
+counting allocator and the calls of liblz4.
 
 ## Running
 
@@ -52,6 +53,8 @@ the total requested from the allocator by one run (per message in
 [zlib-rs]: https://github.com/trifectatechfoundation/zlib-rs
 [miniz_oxide]: https://github.com/Frommi/miniz_oxide
 [libdeflate]: https://github.com/ebiggers/libdeflate
+[liblz4]: https://github.com/lz4/lz4
+[lz4_flex]: https://github.com/PSeitz/lz4_flex
 
 The summary on standard output has one Markdown table per experiment; the
 CSV has one row per measurement.
@@ -142,3 +145,23 @@ Brotli streams can be decoded on several threads only from one stripe to the
 next. The encoder starts one after every 16 MiB of input at levels 0 to 4, 32
 MiB at 5 to 9 and 64 MiB at 10 and 11, so an input has to have as many of
 them as there are threads.
+
+## LZ4
+
+`--lz4` measures `lz4::compress_parallel` and `lz4::decompress_parallel` in
+the same way:
+
+```sh
+cargo run --release --manifest-path bench/Cargo.toml -- \
+  --lz4 1,2,4,8,16 --levels 1,9 --frames 4M,64K-linked,4M-content \
+  --rounds 5 --peers /tmp/corpora/silesia > lz4.csv
+```
+
+A frame is named after the size of its blocks: `64K`, `256K`, `1M` or `4M`.
+With `-linked`, the blocks refer to the data before them; `-content` adds
+the checksum of the whole content. Blocks always have checksums. `apart_ms`
+is the same work without a joint: a frame for each 1 MiB of the input. With
+one thread, `call_ms` is the time of the serial functions.
+
+`--peers` also measures liblz4 with the same options and level, and lz4_flex
+at level 1, on one thread. All decoders get the frame of titanium-press.

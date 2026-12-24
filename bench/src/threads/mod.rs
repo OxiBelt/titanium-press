@@ -6,6 +6,7 @@
 mod brotli;
 mod bzip2;
 mod gzip;
+pub(crate) mod lz4;
 mod zstd;
 
 use std::any::Any;

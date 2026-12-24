@@ -86,6 +86,7 @@ fn main() {
     match env::args().nth(1).as_deref() {
         Some("--encode") => return encode::run(),
         Some("--threads") => return threads::run(),
+        Some("--lz4") => return threads::lz4::run(),
         _ => {}
     }
     let mut corpus: Vec<PathBuf> = Vec::new();
