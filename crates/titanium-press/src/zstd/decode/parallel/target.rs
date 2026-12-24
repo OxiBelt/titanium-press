@@ -46,6 +46,9 @@ const LONG: usize = 96;
 /// How many missing runs are on the way from the memory at the same time.
 const AHEAD: usize = 12;
 
+/// `1 << SHIFT` numbers share an entry of [`Draft::index`].
+const SHIFT: u32 = 5;
+
 /// The missing runs are sorted by pages of so many bits, or by larger ones if
 /// there would be more than so many pages.
 const PAGE_BITS: u32 = if cfg!(fuzzing) { 4 } else { 12 };
@@ -127,6 +130,14 @@ pub(super) struct Draft {
     /// The number of runs in nearer pages, for each page.
     nearer: Vec<u32>,
     page_bits: u32,
+    /// How many bytes a page of number 0 has less than others, so that a
+    /// page starts where the set of the draft does.
+    shift: usize,
+    /// The missing bytes in the order of their numbers, and the first run
+    /// that ends after each multiple of `1 << SHIFT` numbers. The numbers
+    /// that are in no run stand for bytes that are known.
+    ordered: Vec<Missing>,
+    index: Vec<u16>,
 }
 
 /// Missing bytes in a row.
@@ -141,9 +152,14 @@ pub(super) struct Missing {
 
 impl Missing {
     /// The page that they end in: how many whole pages of `bits` bits are
-    /// between them and the draft.
-    const fn page(self, bits: u32) -> usize {
-        (self.offset - self.len as u32) as usize >> bits
+    /// between them and the draft, or `shift` bytes after its start.
+    const fn page(self, shift: usize, bits: u32) -> usize {
+        ((self.offset - self.len as u32) as usize + shift) >> bits
+    }
+
+    /// The end of their numbers.
+    const fn end(self) -> usize {
+        self.number as usize + self.len as usize
     }
 }
 
@@ -210,22 +226,87 @@ impl Draft {
         }
     }
 
+    /// Follows the missing runs that are in `sources`: to the bytes, if
+    /// these are known, or to the runs there, which are before `sources`.
+    /// These are the drafts from `base` in the output up to this one, and
+    /// went through this before. The runs are in the order of their numbers
+    /// before that, and after it. `spare` is memory for that.
+    pub(super) fn link(&mut self, sources: &[Arc<Self>], base: usize, spare: &mut Vec<Missing>) {
+        let sources: Vec<_> = sources
+            .iter()
+            .filter_map(|draft| Source::new(draft))
+            .collect();
+        if sources.is_empty() {
+            return;
+        }
+        let mut link = Link {
+            start: self.start,
+            base,
+            sources: &sources,
+            list: &mut self.list,
+            missing: spare,
+        };
+        link.missing.clear();
+        // As in [`Self::find`], the runs go through some steps: get the
+        // numbers, the place of the run of the first one, and that run.
+        let mut places = [None; 4 * AHEAD];
+        let runs = self.missing.as_slice();
+        for index in 0..runs.len() + 3 * AHEAD {
+            if let Some(run) = runs.get(index) {
+                places[index % places.len()] = link.place(*run);
+            }
+            if let Some(index) = index.checked_sub(AHEAD)
+                && index < runs.len()
+                && let Some((source, at)) = places[index % places.len()]
+            {
+                sources[source].prefetch_index(at);
+            }
+            if let Some(index) = index.checked_sub(2 * AHEAD)
+                && index < runs.len()
+                && let Some((source, at)) = places[index % places.len()]
+            {
+                sources[source].prefetch_run(at);
+            }
+            if let Some(index) = index.checked_sub(3 * AHEAD) {
+                link.follow(runs[index]);
+            }
+        }
+        mem::swap(&mut self.missing, spare);
+    }
+
+    /// Keeps the missing runs in the order of their numbers, for the drafts
+    /// after this one.
+    fn keep_order(&mut self, spare: &mut Vec<Missing>) {
+        self.index.clear();
+        for (index, run) in spare.iter().enumerate() {
+            let end = (run.end() - BYTES).div_ceil(1 << SHIFT);
+            self.index.resize(end.max(self.index.len()), index as u16);
+        }
+        let end = (self.used - BYTES).div_ceil(1 << SHIFT);
+        self.index.resize(end, spare.len() as u16);
+        mem::swap(&mut self.ordered, spare);
+    }
+
     /// Sorts the missing runs, once all of them are there: by the page that
     /// they end in, from the draft on. So those that are known first are at
     /// the end, and runs next to each other mostly come from the same few
-    /// pages. `spare` is memory for that.
-    pub(super) fn sort(&mut self, spare: &mut Vec<Missing>) {
+    /// pages. A page starts at `base` in the output, so that all runs before
+    /// it are known as soon as the bytes up to there are. `spare` is memory
+    /// for that.
+    pub(super) fn sort(&mut self, base: usize, spare: &mut Vec<Missing>) {
         let mut bits = PAGE_BITS;
-        let most = self.missing.iter().map(|run| run.page(0)).max();
-        while most.unwrap_or(0) >> bits >= PAGES {
+        let most = self.missing.iter().map(|run| run.page(0, 0)).max();
+        while (most.unwrap_or(0) >> bits) + 1 >= PAGES {
             bits += 1;
         }
         self.page_bits = bits;
+        let shift = (base.wrapping_sub(self.start)) % (1 << bits);
+        self.shift = shift;
 
         // Where the runs of each page start.
         let mut places = [0_usize; PAGES];
         for run in &self.missing {
-            places[run.page(bits)] += 1;
+            places[run.page(shift, bits)] += 1;
         }
         let mut sum = 0;
         for place in &mut places {
@@ -236,11 +317,12 @@ impl Draft {
         spare.clear();
         spare.resize(self.missing.len(), Missing::default());
         for run in &self.missing {
-            let place = &mut places[run.page(bits)];
+            let place = &mut places[run.page(shift, bits)];
             spare[*place] = *run;
             *place += 1;
         }
         mem::swap(&mut self.missing, spare);
+        self.keep_order(spare);
     }
 
     /// The number of runs of missing bytes.
@@ -251,7 +333,10 @@ impl Draft {
     /// The number of missing runs, from the first one on, that may not be
     /// known if only the bytes before `end` in the output are.
     pub(super) fn unknown(&self, end: usize) -> usize {
-        let page = self.start.saturating_sub(end).div_ceil(1 << self.page_bits);
+        if end >= self.start {
+            return 0;
+        }
+        let page = (self.start - end + self.shift).div_ceil(1 << self.page_bits);
         let nearer = self.nearer.get(page);
         nearer.map_or(self.missing.len(), |runs| *runs as usize)
     }
@@ -363,6 +448,188 @@ impl Target for Draft {
             let numbers = array::from_fn(|index| first.wrapping_add(index as u16));
             store(&mut self.numbers, to + done, numbers);
             done += CHUNK;
+        }
+    }
+}
+
+/// Links the drafts of a group, which come after `sources`. These are the
+/// drafts from `base` in the output on, and went through this before.
+pub(super) fn link(
+    drafts: Vec<Draft>,
+    mut sources: Vec<Arc<Draft>>,
+    base: usize,
+    spare: &mut Vec<Missing>,
+) -> (Vec<Arc<Draft>>, Vec<Arc<Draft>>) {
+    let count = sources.len();
+    for mut draft in drafts {
+        draft.link(&sources, base, spare);
+        draft.sort(base, spare);
+        sources.push(Arc::new(draft));
+    }
+    let drafts = sources.split_off(count);
+    (drafts, sources)
+}
+
+/// A draft whose numbers stand for known bytes, or for ones before the first
+/// source.
+struct Source<'a> {
+    draft: Known<'a>,
+    runs: &'a [Missing],
+    index: &'a [u16],
+}
+
+impl<'a> Source<'a> {
+    fn new(draft: &'a Draft) -> Option<Self> {
+        Some(Self {
+            draft: Known {
+                start: draft.start,
+                end: draft.end,
+                numbers: &draft.numbers,
+                list: draft.list.first_chunk()?,
+            },
+            runs: &draft.ordered,
+            index: &draft.index,
+        })
+    }
+
+    /// The entry of the index for the number at `at`.
+    #[inline(always)]
+    fn entry(&self, at: usize) -> Option<&u16> {
+        let number = usize::from(self.draft.numbers[at]);
+        self.index.get(number.checked_sub(BYTES)? >> SHIFT)
+    }
+
+    /// Gets this entry to the cache.
+    #[inline(always)]
+    fn prefetch_index(&self, at: usize) {
+        if let Some(entry) = self.entry(at) {
+            prefetch(array::from_ref(entry));
+        }
+    }
+
+    /// Gets the run of the number at `at` to the cache, or one shortly before
+    /// it.
+    #[inline(always)]
+    fn prefetch_run(&self, at: usize) {
+        if let Some(entry) = self.entry(at) {
+            prefetch(&self.runs[usize::from(*entry)..]);
+        }
+    }
+
+    /// The run with this number. If there is none, its byte is known.
+    #[inline(always)]
+    fn run(&self, number: usize) -> Option<Missing> {
+        let entry = self.index.get((number - BYTES) >> SHIFT)?;
+        let mut runs = self.runs.get(usize::from(*entry)..)?.iter();
+        let run = runs.find(|run| run.end() > number)?;
+        (usize::from(run.number) <= number).then_some(*run)
+    }
+}
+
+/// The missing runs of a draft that are followed.
+struct Link<'a> {
+    /// The place of the draft in the output, and that of the first source.
+    start: usize,
+    base: usize,
+    sources: &'a [Source<'a>],
+    list: &'a mut [AtomicU8],
+    /// The runs that are left.
+    missing: &'a mut Vec<Missing>,
+}
+
+impl Link<'_> {
+    /// The source that has the byte at `from` in the output.
+    #[inline(always)]
+    fn source(&self, from: usize) -> usize {
+        let sources = self.sources.iter();
+        let later = sources.rev().take_while(|source| source.draft.start > from);
+        self.sources.len() - 1 - later.count()
+    }
+
+    /// Where the first bytes of `run` are that are not before the sources.
+    /// Gets their numbers to the cache.
+    #[inline(always)]
+    fn place(&self, run: Missing) -> Option<(usize, usize)> {
+        let from = self.start - run.offset as usize;
+        if from + usize::from(run.len) <= self.base {
+            return None;
+        }
+        let from = from.max(self.base);
+        let index = self.source(from);
+        let source = &self.sources[index];
+        let at = from - source.draft.start;
+        prefetch(&source.draft.numbers[at..]);
+        prefetch(source.draft.numbers.get(at + CHUNK..).unwrap_or_default());
+        Some((index, at))
+    }
+
+    /// Adds a run of `len` bytes from `from` in the output on.
+    #[inline(always)]
+    fn add(&mut self, from: usize, number: usize, len: usize) {
+        let offset = (self.start - from) as u32;
+        if let Some(last) = self.missing.last_mut()
+            && last.end() == number
+            && last.offset - u32::from(last.len) == offset
+        {
+            last.len += len as u16;
+            return;
+        }
+        self.missing.push(Missing {
+            offset,
+            number: number as u16,
+            len: len as u16,
+        });
+    }
+
+    /// Follows a run.
+    #[inline(always)]
+    fn follow(&mut self, run: Missing) {
+        let mut from = self.start - run.offset as usize;
+        let mut to = usize::from(run.number);
+        let end = run.end();
+        if from < self.base {
+            let count = (end - to).min(self.base - from);
+            self.add(from, to, count);
+            from += count;
+            to += count;
+        }
+        while to < end {
+            let sources = self.sources;
+            let source = &sources[self.source(from)];
+            let numbers = &source.draft.numbers[from - source.draft.start..];
+            let numbers = &numbers[..(end - to).min(source.draft.end - from)];
+            self.follow_in(source, numbers, to);
+            from += numbers.len();
+            to += numbers.len();
+        }
+    }
+
+    /// Follows the missing bytes from number `to` on, which are those that
+    /// `numbers` of `source` stand for.
+    #[inline(always)]
+    fn follow_in(&mut self, source: &Source<'_>, numbers: &[u16], to: usize) {
+        let mut at = 0;
+        while let Some(&number) = numbers.get(at) {
+            let number = usize::from(number);
+            if number < BYTES {
+                *self.list[to + at].get_mut() = number as u8;
+                at += 1;
+                continue;
+            }
+            let Some(run) = source.run(number) else {
+                let byte = source.draft.list[number].load(Ordering::Relaxed);
+                *self.list[to + at].get_mut() = byte;
+                at += 1;
+                continue;
+            };
+            let most = (run.end() - number).min(numbers.len() - at);
+            let same = numbers[at + 1..at + most].iter().zip(number + 1..);
+            let count = 1 + same
+                .take_while(|(have, number)| usize::from(**have) == *number)
+                .count();
+            let from = source.draft.start - run.offset as usize + number - usize::from(run.number);
+            self.add(from, to + at, count);
+            at += count;
         }
     }
 }
@@ -555,13 +822,15 @@ mod tests {
                     }
                 }
             }
-            draft.sort(&mut Vec::new());
+            draft.sort(before.len(), &mut Vec::new());
             let mut left = draft.missing();
             for end in [0, PIECE - 3, 2 * PIECE, before.len()] {
                 let unknown = draft.unknown(end);
                 // The small draft may have none in a part.
                 assert!(unknown < left || size == 1000 || end == 0);
-                let mut nearest = draft.missing[unknown..left].iter().map(|run| run.page(0));
+                let mut nearest = draft.missing[unknown..left]
+                    .iter()
+                    .map(|run| run.page(0, 0));
                 assert!(nearest.all(|bytes| before.len() - bytes <= end));
                 draft.find(&earlier, unknown..left);
                 left = unknown;

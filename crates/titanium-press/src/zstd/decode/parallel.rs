@@ -40,7 +40,7 @@ use std::time::Instant;
 
 use group::{Before, Worker, draft, write};
 use state::{Plan, State, Urgent, Work};
-use target::{Earlier, PIECE};
+use target::{Earlier, PIECE, link};
 
 pub(super) use group::Place;
 pub(super) use walk::Walk;
@@ -66,6 +66,9 @@ pub(super) const INPUT_PER_THREAD: usize = if cfg!(fuzzing) { 16 } else { 4 << 1
 /// Up to this many threads, the first group that waits is left for the
 /// output: with few threads that saves more than the others lose by waiting.
 const FEW: usize = 4;
+
+/// The groups of a set.
+const SET: usize = 4;
 
 /// So many threads look for new work for so long before they wait.
 const LOOKING: usize = 4;
@@ -145,6 +148,8 @@ pub(super) fn decode(
         // group before its own.
         ahead: threads + threads / 4 + 2,
         leave: threads <= FEW,
+        set: SET,
+        early: 2 * SET,
     };
     let state = State::new(plan, *front, *checksum, out);
     let run = Run::new(state, limits.window, plan.portion);
@@ -271,13 +276,20 @@ impl<'i, 'o> Run<'i, 'o> {
                     before.update(&lock(&self.state).pieces);
                 };
                 let new = || lock(&self.state).spare();
-                let mut drafts = draft(&group, place, self.window, before, refresh, new);
-                for draft in drafts.iter_mut().flatten() {
-                    draft.sort(&mut worker.missing);
-                }
+                let drafts = draft(&group, place, self.window, before, refresh, new);
                 let mut state = lock(&self.state);
                 state.drafted(number, drafts);
                 state.copied(group);
+                state
+            }
+            Work::Link(work) => {
+                let (drafts, sources, base) = (work.drafts, work.sources, work.base);
+                let (drafts, sources) = link(drafts, sources, base, &mut worker.missing);
+                let mut state = lock(&self.state);
+                state.linked(work.group, drafts);
+                for draft in sources {
+                    state.recycle(draft);
+                }
                 state
             }
             Work::Hash(mut checksum) => {
@@ -454,6 +466,8 @@ mod tests {
                 portion: [1000, 1000, 30_000][below(3)],
                 ahead: [1, 2, 1 + below(10)][below(3)],
                 leave: below(4) == 0,
+                set: 1 + below(5),
+                early: 1 + below(8),
             };
             loop {
                 plan.room = room;

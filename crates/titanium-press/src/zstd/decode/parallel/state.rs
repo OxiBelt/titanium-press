@@ -16,9 +16,6 @@ use crate::zstd::decode::execute::SLACK;
 /// uses few, so that small groups need several threads.
 const RUNS: usize = if cfg!(fuzzing) { 8 } else { 1 << 10 };
 
-/// Threads look for the missing bytes of so many groups at the same time.
-const EARLY: usize = 4;
-
 /// What does not change.
 #[derive(Clone, Copy)]
 pub(super) struct Plan {
@@ -33,6 +30,11 @@ pub(super) struct Plan {
     pub(super) ahead: usize,
     /// Whether the first group that waits is left for the output.
     pub(super) leave: bool,
+    /// So many groups in a row are a set. The drafts of a set complete each
+    /// other before the bytes that come before the set are known.
+    pub(super) set: usize,
+    /// Threads look for the missing bytes of so many groups at the same time.
+    pub(super) early: usize,
 }
 
 /// What a thread does next.
@@ -46,6 +48,18 @@ pub(super) enum Work<'i, 'o> {
     Decode(usize, Blocks<'i>, Memory),
     /// Copy the group of this number to drafts.
     Draft(usize, Group<'i>, Place),
+    /// Complete the drafts of a group with those before it in its set.
+    Link(Link),
+}
+
+/// The drafts of a group, for one thread to link.
+pub(super) struct Link {
+    /// The number of the group.
+    pub(super) group: usize,
+    pub(super) drafts: Vec<Draft>,
+    /// The drafts before it in the set, from `base` in the output on.
+    pub(super) sources: Vec<Arc<Draft>>,
+    pub(super) base: usize,
 }
 
 /// A step that others wait for.
@@ -213,6 +227,9 @@ pub(super) struct State<'i, 'o> {
     skipped: Option<usize>,
     /// The number of groups that are in drafts, or on the way there.
     drafted: usize,
+    /// The numbers of the groups whose drafts can be linked, as all those
+    /// before them in their sets are.
+    links: VecDeque<usize>,
 
     /// The pieces of the output that are final, from the first one on.
     pub(super) pieces: Vec<&'o [u8; PIECE]>,
@@ -267,6 +284,8 @@ enum Step<'i> {
     Waiting(Group<'i>),
     /// A thread works on it.
     Taken,
+    /// It is in drafts that are not linked yet.
+    Loose(Vec<Draft>),
     /// It is in drafts.
     Drafted(VecDeque<Pending>),
 }
@@ -342,6 +361,7 @@ impl<'i, 'o> State<'i, 'o> {
             later: 0,
             skipped: None,
             drafted: 0,
+            links: VecDeque::new(),
             pieces: full.as_chunks().0.iter().collect(),
             full: VecDeque::new(),
             end: Some(End {
@@ -389,11 +409,13 @@ impl<'i, 'o> State<'i, 'o> {
     /// its draft, and the runs.
     fn searches(&self) -> impl Iterator<Item = (usize, usize, Range<usize>)> {
         let known = self.known();
-        let groups = (self.groups.first..).zip(&self.groups.entries).take(EARLY);
+        let groups = (self.groups.first..)
+            .zip(&self.groups.entries)
+            .take(self.plan.early);
         groups.flat_map(move |(number, group)| {
             let drafts = match &group.step {
                 Step::Drafted(drafts) => Some(drafts),
-                Step::Waiting(_) | Step::Taken => None,
+                Step::Waiting(_) | Step::Taken | Step::Loose(_) => None,
             };
             let drafts = drafts.into_iter().flatten().enumerate();
             drafts.filter_map(move |(index, pending)| {
@@ -443,7 +465,8 @@ impl<'i, 'o> State<'i, 'o> {
         let searches = self.searches().map(|(.., runs)| runs.len().div_ceil(RUNS));
         let urgent = searches.sum::<usize>() + usize::from(self.may_write());
         let others = usize::from(self.may_end()) + usize::from(self.may_hash());
-        let count = urgent + self.tasks.len() + others + self.may_decode() + self.may_draft();
+        let others = others + self.links.len() + self.tasks.len();
+        let count = urgent + others + self.may_decode() + self.may_draft();
         (count, urgent > 0)
     }
 
@@ -522,6 +545,9 @@ impl<'i, 'o> State<'i, 'o> {
         if let Some(work) = self.next_urgent() {
             return Some(Work::Urgent(work));
         }
+        if let Some(link) = self.next_link() {
+            return Some(Work::Link(link));
+        }
         if let Some(task) = self.tasks.pop_front() {
             return Some(Work::Fill(task));
         }
@@ -581,6 +607,58 @@ impl<'i, 'o> State<'i, 'o> {
         Some(Work::Draft(number, group, place))
     }
 
+    /// Takes the next group whose drafts can be linked, if there is one.
+    fn next_link(&mut self) -> Option<Link> {
+        let group = self.links.pop_front()?;
+        let known = self.known();
+        let first = (group - group % self.plan.set).max(self.groups.first);
+        // What is known needs no steps in between.
+        let base = self.groups.get_mut(first)?.place.start.max(known);
+        let mut sources = Vec::new();
+        for number in first..group {
+            if let Step::Drafted(drafts) = &self.groups.get_mut(number)?.step {
+                sources.extend(drafts.iter().map(|pending| pending.draft.clone()));
+            }
+        }
+        let step = &mut self.groups.get_mut(group)?.step;
+        let Step::Loose(drafts) = mem::replace(step, Step::Taken) else {
+            return None;
+        };
+        Some(Link {
+            group,
+            drafts,
+            sources,
+            base,
+        })
+    }
+
+    /// Notes that the drafts of a group are linked.
+    pub(super) fn linked(&mut self, number: usize, drafts: Vec<Arc<Draft>>) {
+        let drafts = drafts.into_iter().map(|draft| Pending {
+            left: draft.missing(),
+            draft,
+            busy: 0,
+        });
+        if let Some(group) = self.groups.get_mut(number) {
+            group.step = Step::Drafted(drafts.collect());
+            self.may_link(number + 1);
+        }
+        self.go_on();
+    }
+
+    /// Notes that a group can be linked, if it can be now.
+    fn may_link(&mut self, number: usize) {
+        let first = number.is_multiple_of(self.plan.set) || number <= self.groups.first;
+        let before = number.checked_sub(1);
+        let before = before.and_then(|before| self.groups.get_mut(before));
+        let linked = before.is_some_and(|before| matches!(before.step, Step::Drafted(_)));
+        let group = self.groups.get_mut(number).map(|group| &group.step);
+        let loose = matches!(group, Some(Step::Loose(_)));
+        if loose && (first || linked) && !self.links.contains(&number) {
+            self.links.push_back(number);
+        }
+    }
+
     /// Notes the groups of a portion, or that it is malformed. Then finds
     /// the places of the groups, if those before them are known.
     pub(super) fn decoded(&mut self, number: usize, groups: Option<Vec<Group<'i>>>) {
@@ -629,15 +707,10 @@ impl<'i, 'o> State<'i, 'o> {
     /// Notes the drafts of a group, or that it is malformed.
     pub(super) fn drafted(&mut self, number: usize, drafts: Option<Vec<Draft>>) {
         if let Some(drafts) = drafts {
-            let drafts = drafts.into_iter().map(|draft| Pending {
-                left: draft.missing(),
-                draft: Arc::new(draft),
-                busy: 0,
-            });
             if let Some(group) = self.groups.get_mut(number) {
-                group.step = Step::Drafted(drafts.collect());
+                group.step = Step::Loose(drafts);
+                self.may_link(number);
             }
-            self.go_on();
         } else {
             self.stop_at(number);
         }
@@ -650,6 +723,7 @@ impl<'i, 'o> State<'i, 'o> {
         self.needed = None;
         self.portions.truncate(0);
         self.groups.truncate(number);
+        self.links.retain(|link| *link < number);
         self.later = self.later.min(self.groups.end());
         self.skipped = self.skipped.filter(|skipped| *skipped < number);
     }
@@ -753,6 +827,7 @@ impl<'i, 'o> State<'i, 'o> {
             self.front = after;
             self.active -= 1;
         }
+        self.may_link(self.groups.first);
     }
 
     /// Notes that a task is done.
