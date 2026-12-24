@@ -8,8 +8,8 @@ it.
 
 | Crate | Published | Status |
 |---|---|---|
-| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection, the DEFLATE, zlib and gzip decoders and encoders and the Zstandard decoder implemented; other codecs planned |
-| `titanium-press-e2e` | No (test tooling) | The [Docker end-to-end](../tests/e2e/README.md) peer; compresses and decompresses gzip and zlib, also through the pools |
+| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection, the DEFLATE, zlib, gzip and Zstandard decoders and encoders implemented; other codecs planned |
+| `titanium-press-e2e` | No (test tooling) | The [Docker end-to-end](../tests/e2e/README.md) peer; compresses and decompresses gzip, zlib and Zstandard, the first two also through the pools |
 
 The project starts with a single published crate. Splitting a format into
 a crate of its own (for example to let applications depend on one decoder
@@ -266,6 +266,50 @@ window, and streams of bits that do not end exactly with their last symbol.
 `DecodeOptions` limits the output and the window. A `Dictionary` with
 tables or only content is in reach until the output of a frame is longer
 than its window.
+
+## Zstandard encoder
+
+`zstd::Encoder` takes the input in pieces and `zstd::compress` as a whole.
+Both write one frame, in blocks of 128 KiB, at a `Level` from 1 to 12. The
+modules, in `encode`:
+
+- `level`: the settings of each level. Those of the match finders are like
+  the ones of the reference implementation.
+- `fast` and `double`: the parsers of levels 1 to 4. They look up the last
+  position of a hash, or of two, and take the first match.
+- `rows`: the parser of levels 5 to 12. Each hash has a row of its last 15,
+  31 or 63 positions, with a byte of the hash for each, so one comparison
+  of vectors tells which ones are worth a look. The best match of a few
+  positions in a row is taken. On x86-64 the encoder asks the processor in
+  advance for the rows and candidates that it will need; that hint is all
+  that the `x86_64.rs` file there does.
+- `matches`: what the parsers share, and the literals, sequences and last
+  offsets that they produce.
+- `block`, `literals`, `sequences`, `huffman`, `fse` and `bits`: write a
+  block from those. A new Huffman code or FSE table is written only if it
+  saves more than its description takes, compared to the last one and the
+  predefined one. A block that does not get smaller is stored.
+
+### Segments
+
+After every segment of the input the encoder starts over: it forgets the
+tables and the last offsets of the blocks before, and all input but the
+last part of it, the history of the segment. Segments are 2 MiB long at
+levels 1 to 8 and 4 MiB above, with a history of 128 KiB to 2 MiB. So the
+blocks of a segment depend only on the segment and its history, and several
+threads can write segments that join to exactly the output of one thread.
+
+The match finders of levels 1 to 4 take note of only some positions, which
+ones depends on the matches before. So a segment starts with a table that
+is made from its history alone, which takes a few percent of the time. The
+rows of the higher levels have every position. There the positions of the
+history are in the rows already, in the same order as if they had just been
+inserted, and older ones are not used.
+
+A decoder does not notice any of this: the frame has one window, and
+matches just do not reach behind the history at the start of a segment. An
+encoder does not know the last offsets there, so it does not refer to them
+until it has set them itself.
 
 ## DEFLATE encoder
 

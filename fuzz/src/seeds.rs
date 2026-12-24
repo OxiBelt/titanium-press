@@ -21,6 +21,7 @@ pub const TARGETS: &[Target] = &[
     ("zlib_decode", crate::zlib_decode, zlib_decode),
     ("gzip_decode", crate::gzip_decode, gzip_decode),
     ("zstd_decode", crate::zstd_decode, zstd_decode),
+    ("zstd_roundtrip", crate::zstd_roundtrip, zstd_roundtrip),
     (
         "deflate_roundtrip",
         crate::deflate_roundtrip,
@@ -565,4 +566,20 @@ fn pool_contexts() -> Vec<Vec<u8>> {
         seeds.push(seed);
     }
     seeds
+}
+
+/// Data for each level of the Zstandard encoder, some of it in pieces, with
+/// flushes or a checksum.
+fn zstd_roundtrip() -> Vec<Vec<u8>> {
+    (0..12)
+        .map(|i| {
+            let mut seed = vec![i, i % 4, i / 4];
+            put_short_field(
+                &mut seed,
+                [&[][..], &[100, 7], &[0; 60]][usize::from(i) % 3],
+            );
+            seed.extend(sample(3000 * usize::from(i) + 20));
+            seed
+        })
+        .collect()
 }

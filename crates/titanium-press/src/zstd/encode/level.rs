@@ -1,0 +1,185 @@
+//! Compression levels and the settings behind them.
+
+use super::Effort;
+use crate::zstd::frame::Frame;
+
+/// A Zstandard compression level, from 1 to 12.
+///
+/// Higher levels search harder for matches: they compress better and run
+/// slower. The numbers mean about the same as those of the reference
+/// implementation.
+///
+/// | Level | Search | Window |
+/// |-------|--------|--------|
+/// | 1, 2  | the last position of each hash | 512 KiB, 1 MiB |
+/// | 3, 4  | the same with a second hash for long matches | 2 MiB |
+/// | 5     | the best of 8 candidates | 2 MiB |
+/// | 6, 7  | 8 or 16 candidates, and again at the next position | 2 MiB |
+/// | 8     | 16 candidates, and again at the next two positions | 2 MiB |
+/// | 9     | the same with a larger window | 4 MiB |
+/// | 10 to 12 | the same with 32 or 64 candidates | 4 MiB |
+///
+/// ```
+/// use titanium_press::zstd::Level;
+///
+/// assert_eq!(Level::new(3), Some(Level::DEFAULT));
+/// assert_eq!(Level::new(0), None);
+/// assert_eq!(Level::default().get(), 3);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Level(u8);
+
+impl Level {
+    /// Level 1: the fastest compression.
+    pub const FASTEST: Self = Self(1);
+    /// Level 3: the default balance of speed and size, as in the reference
+    /// implementation.
+    pub const DEFAULT: Self = Self(3);
+    /// Level 12: the smallest output.
+    pub const BEST: Self = Self(12);
+
+    /// The level `level`, or `None` if it is not from 1 to 12.
+    #[must_use]
+    pub const fn new(level: u8) -> Option<Self> {
+        if 1 <= level && level <= 12 {
+            Some(Self(level))
+        } else {
+            None
+        }
+    }
+
+    /// The level as a number from 1 to 12.
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+
+    /// The settings of the level.
+    pub(crate) fn config(self) -> Config {
+        let index = usize::from(self.0).saturating_sub(1);
+        let mut config = CONFIGS.get(index).copied().unwrap_or(CONFIGS[2]);
+        if cfg!(fuzzing) {
+            // So that the inputs of a fuzzer have several segments.
+            config.segment = 1 << 14;
+            config.history = 1 << 12;
+        }
+        config
+    }
+}
+
+impl Default for Level {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How a level looks for matches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Strategy {
+    /// One table with the last position of each hash.
+    Fast,
+    /// Two of them, for long and for short matches.
+    Double {
+        /// The logarithm of the size of the second one.
+        short: u32,
+    },
+    /// Rows of the last positions of each hash.
+    Rows {
+        /// The logarithm of the length of a row.
+        row: u32,
+        /// The most candidates of a search.
+        depth: u32,
+        /// At how many more positions to look for a better match.
+        lazy: u32,
+    },
+}
+
+/// The settings of a level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Config {
+    pub(super) strategy: Strategy,
+    /// The logarithm of the size of the window.
+    pub(super) window: u32,
+    /// The logarithm of the size of the (first) table.
+    pub(super) table: u32,
+    /// How many bytes the hash is made of.
+    pub(super) bytes: u32,
+    /// The input after which the encoder starts over.
+    pub(crate) segment: usize,
+    /// The last part of the input before that, which it does not forget.
+    pub(crate) history: usize,
+    pub(super) effort: Effort,
+}
+
+impl Config {
+    /// What the header of a frame says.
+    pub(crate) const fn frame(&self, content_size: Option<u64>, checksum: bool) -> Frame {
+        Frame {
+            window: 1 << self.window,
+            content_size,
+            checksum,
+            dictionary: 0,
+        }
+    }
+
+    /// The settings for an input of `len` bytes in all: smaller tables, if
+    /// it would not fill them.
+    pub(crate) fn for_len(mut self, len: usize) -> Self {
+        let log = (len.max(1) - 1).checked_ilog2().unwrap_or(0) + 1;
+        self.table = self.table.min((log + 1).max(10));
+        if let Strategy::Double { short } = &mut self.strategy {
+            *short = (*short).min(log.max(10));
+        }
+        self
+    }
+}
+
+const fn config(
+    strategy: Strategy,
+    [window, table, bytes]: [u32; 3],
+    [segment, history]: [u32; 2],
+    effort: Effort,
+) -> Config {
+    Config {
+        strategy,
+        window,
+        table,
+        bytes,
+        segment: 1 << segment,
+        history: 1 << history,
+        effort,
+    }
+}
+
+const fn rows(row: u32, depth: u32, lazy: u32) -> Strategy {
+    Strategy::Rows { row, depth, lazy }
+}
+
+/// The settings of levels 1 to 12. Those of the match finders are like the
+/// ones of the reference implementation for a large input. After the
+/// strategy come the logarithms of the window and of the table, the bytes
+/// of the hash, and the logarithms of the segment and of its history.
+const CONFIGS: [Config; 12] = [
+    config(Strategy::Fast, [19, 14, 7], [21, 17], Effort::Fast),
+    config(Strategy::Fast, [20, 16, 6], [21, 19], Effort::Fast),
+    config(
+        Strategy::Double { short: 16 },
+        [21, 17, 5],
+        [21, 20],
+        Effort::Normal,
+    ),
+    config(
+        Strategy::Double { short: 18 },
+        [21, 18, 5],
+        [21, 20],
+        Effort::Normal,
+    ),
+    config(rows(4, 8, 0), [21, 19, 5], [21, 20], Effort::Normal),
+    config(rows(4, 8, 1), [21, 19, 5], [21, 20], Effort::Normal),
+    config(rows(4, 16, 1), [21, 20, 5], [21, 20], Effort::Normal),
+    config(rows(4, 16, 2), [21, 20, 5], [21, 20], Effort::Normal),
+    config(rows(4, 16, 2), [22, 21, 5], [22, 21], Effort::Normal),
+    config(rows(5, 32, 2), [22, 22, 5], [22, 21], Effort::Best),
+    config(rows(6, 64, 2), [22, 22, 5], [22, 21], Effort::Best),
+    config(rows(6, 64, 2), [22, 23, 5], [22, 21], Effort::Best),
+];

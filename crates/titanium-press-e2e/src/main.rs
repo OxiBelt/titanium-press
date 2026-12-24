@@ -15,11 +15,11 @@
 //! - `pool <high | low> <descending | ascending> <running>`: runs a batch of
 //!   such operations through the pools ([`pool`]).
 //!
-//! The peer compresses and decompresses `gzip` and `zlib`, streaming
-//! through the crate's `std::io` adapters with fixed-size buffers, at the
-//! default level. Decompression reads every member of a gzip stream
-//! and fails on truncated input and on bytes after the stream. Every other
-//! operation is refused.
+//! The peer compresses and decompresses `gzip`, `zlib` and `zstd`,
+//! streaming through the crate's `std::io` adapters with fixed-size buffers,
+//! at the default level. Decompression reads every member of a gzip stream
+//! and every Zstandard frame, and fails on truncated input and on bytes
+//! after the stream. Every other operation is refused.
 
 mod pool;
 
@@ -30,7 +30,7 @@ use titanium_press::deflate::{DecodeError, Level};
 use titanium_press::io::{DecodeReader, EncodeWriter};
 use titanium_press::pool::{PriorityOrder, QueryOptions};
 use titanium_press::stream::{Decode, Encode};
-use titanium_press::{Format, gzip, zlib};
+use titanium_press::{Format, gzip, zlib, zstd};
 
 /// What the peer can do, in the harness's names.
 const CAPABILITIES: &[&str] = &[
@@ -38,6 +38,8 @@ const CAPABILITIES: &[&str] = &[
     "decompress:gzip",
     "compress:zlib",
     "decompress:zlib",
+    "compress:zstd",
+    "decompress:zstd",
     "pool:gzip",
     "pool:zlib",
 ];
@@ -142,8 +144,13 @@ fn run(
     match (compress, format) {
         (true, Format::Gzip) => encode(gzip::Encoder::new(level), input, output),
         (true, Format::Zlib) => encode(zlib::Encoder::new(level), input, output),
+        (true, Format::Zstd) => {
+            let encoder = zstd::Encoder::builder().checksum(true);
+            encode(encoder.build(zstd::Level::DEFAULT), input, output)
+        }
         (false, Format::Gzip) => decode(gzip::Decoder::new(), input, output),
         (false, Format::Zlib) => decode(zlib::Decoder::new(), input, output),
+        (false, Format::Zstd) => decode(zstd::Decoder::new(), input, output),
         // Every capability above needs its operation here.
         _ => Err(io::Error::other("no implementation in titanium-press-e2e")),
     }?;
@@ -162,8 +169,9 @@ fn decode(decoder: impl Decode, input: &mut dyn Read, output: &mut dyn Write) ->
     let input = BufReader::with_capacity(BUFFER, input);
     let mut reader = DecodeReader::new(input, decoder);
     io::copy(&mut reader, output)?;
-    // A gzip decoder reads every member and reports bytes that do not
-    // start one; a zlib decoder leaves what follows its trailer.
+    // A gzip or Zstandard decoder reads every member or frame and reports
+    // bytes that do not start one; a zlib decoder leaves what follows its
+    // trailer.
     if !reader.into_inner().fill_buf()?.is_empty() {
         return Err(DecodeError::TrailingData.into());
     }
@@ -215,16 +223,19 @@ mod tests {
     }
 
     #[test]
-    fn decompresses_gzip_members() {
+    fn decompresses_gzip_members_and_zstandard_frames() {
         let mut stream = gzip::compress(b"one ", Level::DEFAULT);
         stream.extend(gzip::compress(b"two", Level::BEST));
         assert_eq!(apply(false, Format::Gzip, &stream).unwrap(), b"one two");
+        let mut stream = zstd::compress(b"one ", zstd::Level::DEFAULT);
+        stream.extend(zstd::compress(b"two", zstd::Level::BEST));
+        assert_eq!(apply(false, Format::Zstd, &stream).unwrap(), b"one two");
     }
 
     #[test]
     fn rejects_truncated_and_trailing_input() {
         let data = sample();
-        for format in [Format::Gzip, Format::Zlib] {
+        for format in [Format::Gzip, Format::Zlib, Format::Zstd] {
             let stream = apply(true, format, &data).unwrap();
             for bad in [&b""[..], &stream[..stream.len() - 1]] {
                 let error = apply(false, format, bad).unwrap_err();

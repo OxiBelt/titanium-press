@@ -1,6 +1,8 @@
 //! The headers of frames and blocks (RFC 8878 sections 3.1.1.1, 3.1.1.2 and
 //! 3.1.2).
 
+use alloc::vec::Vec;
+
 use super::FormatError;
 
 /// The most bytes that a block decodes to.
@@ -34,6 +36,34 @@ impl Frame {
     /// The most bytes of a block and of what it decodes to.
     pub(crate) fn block_max(&self) -> usize {
         self.window.min(BLOCK_MAX as u64) as usize
+    }
+
+    /// Appends the header of such a frame. The window has to be a power of
+    /// two from 1 KiB on, and there is no dictionary. If the whole content
+    /// fits in the window, a decoder gets just a window of that size.
+    pub(crate) fn write_header(&self, out: &mut Vec<u8>) {
+        debug_assert!(self.window.is_power_of_two() && self.dictionary == 0);
+        out.extend_from_slice(&MAGIC.to_le_bytes());
+        let window = ((self.window.ilog2() - 10) << 3) as u8;
+        let checksum = u8::from(self.checksum) << 2;
+        let Some(size) = self.content_size else {
+            out.extend_from_slice(&[checksum, window]);
+            return;
+        };
+        let single_segment = size <= self.window;
+        let (flag, len) = match size {
+            0..256 if single_segment => (0, 1),
+            256..0x1_0100 => (1, 2),
+            0..0x1_0000_0000 => (2, 4),
+            _ => (3, 8),
+        };
+        out.push(flag << 6 | u8::from(single_segment) << 5 | checksum);
+        if !single_segment {
+            out.push(window);
+        }
+        // Two bytes start at the first value that one byte cannot hold.
+        let field = if len == 2 { size - 256 } else { size };
+        out.extend_from_slice(&field.to_le_bytes()[..len]);
     }
 }
 
@@ -181,6 +211,30 @@ mod tests {
         match read_header(input) {
             Ok(Parsed::Header(Header::Frame(frame), len)) => (frame, len),
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn written_headers_are_read_back() {
+        let sizes = [0, 1, 255, 256, 0x1_00FF, 0x1_0100, 1 << 19, (1 << 19) + 1];
+        let large = [(1 << 32) - 1, 1 << 32, u64::MAX];
+        for size in sizes.into_iter().chain(large).map(Some).chain([None]) {
+            for (window, checksum) in [(1 << 10, false), (1 << 19, true), (1 << 41, false)] {
+                let frame = Frame {
+                    window,
+                    content_size: size,
+                    checksum,
+                    dictionary: 0,
+                };
+                let mut out = Vec::new();
+                frame.write_header(&mut out);
+                let read = Frame {
+                    window: size.unwrap_or(u64::MAX).min(window),
+                    ..frame
+                };
+                let header = Parsed::Header(Header::Frame(read), out.len());
+                assert_eq!(read_header(&out), Ok(header), "{size:?} {window}");
+            }
         }
     }
 

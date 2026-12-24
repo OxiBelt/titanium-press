@@ -45,6 +45,13 @@ sources = [
   "crates/titanium-press/src/checksum/xxh64.rs",
 ]
 
+[targets.zstd_roundtrip]
+topic = "zstd"
+sources = [
+  "crates/titanium-press/src/zstd/**",
+  "crates/titanium-press/src/checksum/xxh64.rs",
+]
+
 [targets.deflate_roundtrip]
 topic = "deflate"
 sources = [

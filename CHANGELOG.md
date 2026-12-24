@@ -6,6 +6,13 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: `zstd::compress` and `zstd::Encoder` write Zstandard
+  frames at levels 1 to 12 (`zstd::Level`), the latter also through
+  `stream::Encode` and `io::EncodeWriter`, and with a checksum if asked.
+- `titanium-press-e2e`: compresses and decompresses Zstandard, so its
+  end-to-end scenarios are no longer pending.
+- Fuzzing: the `zstd_roundtrip` target checks that the Zstandard encoders
+  agree however the input is split, and that their output decodes back.
 - `titanium-press`: `zstd::Decoder` decodes Zstandard frames as a stream,
   also through `stream::Decode` and `io::DecodeReader`.
 - Fuzzing: the `zstd_decode` target checks that the Zstandard decoders

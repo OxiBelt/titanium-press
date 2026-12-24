@@ -4,19 +4,18 @@
 //! of any size. Both read any number of frames, one after the other, and
 //! [`DecodeOptions`] limits what they accept. Frames that were compressed
 //! with a [`Dictionary`] need it again.
+//!
+//! [`compress`] encodes a whole input into one frame, and [`Encoder`] input
+//! that comes in pieces, at a [`Level`] from 1 to 12.
 
 mod codes;
 mod decode;
 mod dictionary;
-#[allow(
-    dead_code,
-    unused_imports,
-    reason = "the match finders and the frame come later"
-)]
 mod encode;
 mod error;
 mod frame;
 
 pub use decode::{DecodeOptions, Decoder, decompress, decompress_with_dictionary};
 pub use dictionary::Dictionary;
+pub use encode::{Encoder, EncoderBuilder, Level, compress};
 pub use error::FormatError;
