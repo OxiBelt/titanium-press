@@ -108,7 +108,8 @@ See the [DEFLATE experiment notes](research/deflate.md).
 ## Several threads
 
 `--threads` measures `gzip::compress_parallel` and
-`gzip::decompress_parallel` by the number of threads:
+`gzip::decompress_parallel` by the number of threads, or with
+`--format zstd` those of `zstd`:
 
 ```sh
 cargo run --release --manifest-path bench/Cargo.toml -- \
@@ -117,15 +118,18 @@ cargo run --release --manifest-path bench/Cargo.toml -- \
 ```
 
 Each path is one input. The files of a directory are joined. A path that
-ends in `.gz` is a stream to decode, for instance one of pigz. Every
-output is compared with that of the serial functions first.
+ends in `.gz`, or `.zst`, is a stream to decode, for instance one of pigz or
+zstd. Every output is compared with that of the serial functions first.
+Without `--levels`, the levels are 1 and 6 for gzip, 1, 3 and 9 for zstd.
 
 `call_ms` is the median time of one call, `call_best_ms` the least. The
 time ends when the output is there: that to free it is not included.
 `apart_ms` is the same work on as many threads without a joint: they
-compress the 1 MiB segments of the input, or decode a stream for each,
-and keep what they get. It shows how far the machine itself scales, for
+compress units of the input, or decode a stream for each, and keep what
+they get. A unit is a segment: 1 MiB for gzip, 2 MiB for zstd and 4 MiB from
+level 9 on. It shows how far the machine itself scales, for
 instance with two threads per core. The difference of the two is what one
-stream costs: for `compress` to join the output, for `decompress` also to
-decode without the window and to fill it in later. Both include the start
-of the threads.
+stream costs: for `compress` to divide the input and to join the output,
+for `decompress` to find the places to start at, to decode without the data
+before them and to fill that in later. Both include the start of the
+threads.
