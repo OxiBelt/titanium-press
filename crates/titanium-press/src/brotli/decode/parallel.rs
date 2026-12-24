@@ -76,7 +76,7 @@ const STEP: usize = MIN_STRIPE;
 ///
 /// As [`decompress`].
 ///
-/// [stripe]: super::Encoder#stripes
+/// [stripe]: crate::brotli::Encoder#stripes
 pub fn decompress_parallel(
     input: &[u8],
     options: &DecodeOptions,
