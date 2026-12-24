@@ -17,6 +17,15 @@ published crate of the workspace (docs/Maintenance.md#releases).
 - End-to-end tests: `titanium-press-e2e` decompresses `bzip2`.
 - Fuzzing: the `bzip2_decode` target checks the bzip2 decoders against each
   other.
+- `titanium-press`: the bzip2 encoder: `bzip2::Encoder` (streaming, also
+  through `stream::Encode`) and `bzip2::compress` (one shot), with the
+  levels 1 to 9 of bzip2 (`bzip2::Level`). At level 9 it gives 0.26% fewer
+  bytes than bzip2 1.0.8 for 15 files together. A `flush` ends the bzip2
+  stream and starts another one, which decoders read as one with the first.
+- End-to-end tests: the `titanium-press-e2e` peer compresses `bzip2`.
+- Fuzzing: the `bzip2_roundtrip` target checks that the output of the bzip2
+  encoder decodes to its input, also after each flush, and that it does not
+  depend on the splits of the input.
 - `titanium-press`: `zstd::decompress_parallel` decodes Zstandard frames of
   any encoder on several threads, with the output or the error of
   `zstd::decompress`.

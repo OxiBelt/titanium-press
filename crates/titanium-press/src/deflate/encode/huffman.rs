@@ -18,11 +18,11 @@ pub(super) const MAX_SYMBOLS: usize = 288;
 /// fewer than two symbols are used, the lowest unused symbols get length 1
 /// as well, as zlib does, so that every decoder accepts the code (RFC 1951
 /// section 3.2.7 asks for at least one distance code of one bit).
-/// `limit` is at most 15, and `2^limit` is at least the number of used
+/// `limit` is at most 20, and `2^limit` is at least the number of used
 /// symbols.
-pub(super) fn build_lengths(freqs: &[u32], limit: u8, lens: &mut [u8]) {
+pub(crate) fn build_lengths(freqs: &[u32], limit: u8, lens: &mut [u8]) {
     debug_assert!(freqs.len() <= MAX_SYMBOLS && freqs.len() == lens.len());
-    debug_assert!((1..=15).contains(&limit));
+    debug_assert!((1..=20).contains(&limit));
     lens.fill(0);
     let mut sorted = [0u64; MAX_SYMBOLS];
     let mut used = 0;
@@ -63,7 +63,7 @@ pub(super) fn build_lengths(freqs: &[u32], limit: u8, lens: &mut [u8]) {
     // Count the codes per length, clamping to the limit, then repair the
     // Kraft sum.
     let limit_usize = usize::from(limit);
-    let mut counts = [0u32; 16];
+    let mut counts = [0u32; 21];
     for &depth in depths.iter() {
         counts[(depth as usize).min(limit_usize)] += 1;
     }

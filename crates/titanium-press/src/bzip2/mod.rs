@@ -3,28 +3,27 @@
 //!
 //! A stream is a header, `BZh` and a digit from 1 to 9, then blocks and
 //! a trailer with a checksum of them. The digit is the size of the blocks
-//! in units of 100 000 bytes. Every block has its own Huffman tables and its
-//! own CRC-32, and none needs another one.
+//! in units of 100 000 bytes; [`Level`] is that digit. Every block has its
+//! own Huffman tables and its own CRC-32, and none needs another one.
 //!
-//! [`decompress`] decodes a whole input and [`Decoder`] one that comes in
-//! pieces. Few bytes can stand for very many, so give the decoders a
+//! [`compress`] encodes a whole input and [`Encoder`] one that comes in
+//! pieces; [`decompress`] and [`Decoder`] decode them. Few bytes can stand
+//! for very many, so give the decoders a
 //! [`max_output`](DecodeOptions::max_output) if the input is not trusted.
 //!
 //! ```
-//! use titanium_press::bzip2::{self, DecodeOptions};
+//! use titanium_press::bzip2::{self, DecodeOptions, Level};
 //!
-//! let stream = b"BZh91AY&SYB\xf7\xddJ\0\0\x02\x11\x80@\x04\x06D\x90\x80 \01\
-//!     \x06LA\0z%\x01\xc9l1\xf8\xbb\x92)\xc2\x84\x82\x17\xbe\xeaP";
+//! let stream = bzip2::compress(b"hello, world", Level::DEFAULT);
 //! let options = DecodeOptions {
 //!     max_output: Some(1000), // bytes
 //!     ..DecodeOptions::default()
 //! };
-//! assert_eq!(bzip2::decompress(stream, &options).unwrap(), b"hello, world");
+//! assert_eq!(bzip2::decompress(&stream, &options).unwrap(), b"hello, world");
 //! ```
 
 mod crc;
 mod decode;
-#[cfg(test)]
 mod encode;
 mod error;
 #[cfg(feature = "std")]
@@ -33,6 +32,7 @@ mod parallel;
 mod testing;
 
 pub use decode::{DecodeOptions, Decoder, decompress};
+pub use encode::{Encoder, Level, compress};
 pub use error::FormatError;
 #[cfg(feature = "std")]
 pub use parallel::decompress_parallel;

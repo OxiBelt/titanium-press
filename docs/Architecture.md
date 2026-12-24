@@ -8,8 +8,8 @@ it.
 
 | Crate | Published | Status |
 |---|---|---|
-| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection, the DEFLATE, zlib, gzip and Zstandard decoders and encoders and the bzip2 decoder implemented; other codecs planned |
-| `titanium-press-e2e` | No (test tooling) | The [Docker end-to-end](../tests/e2e/README.md) peer; compresses and decompresses gzip, zlib and Zstandard, the first two also through the pools, and decompresses bzip2 |
+| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection, the DEFLATE, zlib, gzip, Zstandard and bzip2 decoders and encoders implemented; other codecs planned |
+| `titanium-press-e2e` | No (test tooling) | The [Docker end-to-end](../tests/e2e/README.md) peer; compresses and decompresses gzip, zlib, Zstandard and bzip2, the first two also through the pools |
 
 The project starts with a single published crate. Splitting a format into
 a crate of its own (for example to let applications depend on one decoder
@@ -496,6 +496,53 @@ and only once its checksum is right. The limit is checked before that too,
 so a block that would exceed it gives no data. The memory follows from the
 length of the blocks, at most 900,000 bytes: about 10 bytes for each of
 them, and the output of the one-shot function.
+
+## bzip2 encoder
+
+`titanium_press::bzip2::Encoder` (streaming) and `bzip2::compress` (one
+shot) compress at a `Level` from 1 to 9, the size of the blocks in units
+of 100,000 bytes, in `bzip2/encode/`:
+
+- `runs`: the first run-length step, which also divides the input into
+  blocks. A run of a byte is cut into tokens after every 255 bytes from its
+  start on. So the tokens depend on the input alone, and so does the place
+  of each one in the text that all of them make. That text has a share for
+  each block, and a block gets the tokens that start in its share. A share
+  is 24 bytes shorter than a block may be, so that the last token always
+  has room. In bzip2 a block gets tokens until it has its size. There it
+  starts where the block before it is full, which depends on all of them.
+  Here every block can be found on its own.
+- `sort`: the last bytes of all rotations of a block, in the order of the
+  rotations (the Burrows-Wheeler transform). Only rotations that sort before
+  both of their neighbours are compared, at most every second one, by up to
+  60 bits at a time. Two passes over the block then place all others. How
+  often one is compared is bounded for every input.
+- `symbols`: the place of each byte in a list of the byte values to whose
+  front it then moves, with the runs of the front as digits. The list is
+  not kept in order. Every value has the time when it left the front, and
+  its place is the number of later times, which are counted as bits. That
+  takes as long for the last place as for the first one.
+- `codes`: the Huffman tables and the one for each group of 50 symbols. As
+  in bzip2, each group takes the table that codes it with the fewest bits,
+  then each table is made anew for its groups, and so on for some rounds.
+  Here the bits that name the table count as well. The first tables come
+  from ranges of symbols, as in bzip2, or from groups with symbols of about
+  the same size. Both ways are tried, on a part of the groups if the block
+  has more than 25,000 symbols, and the better one goes on with all groups.
+  A block of fewer than 40,000 symbols gets fewer than six tables, because
+  their descriptions would take more than they save. No code is longer than
+  17 bits, the most that bzip2 itself writes.
+- `writer`: the bit writer and the sink that writes the symbols of a block
+  into output reserved by their exact bit count.
+- `block`: all steps for one block. No block needs another one.
+
+A stream has no point where a decoder has all data so far but its end. So
+a `flush` ends the stream, and more input starts another one behind it.
+
+At level 9 the Silesia corpus and three large files, one after the other,
+take 0.26% fewer bytes than with bzip2 1.0.8, and each of them takes fewer.
+Pieces of these files take about 5% fewer bytes if they are 500 to 4,000
+bytes long, and 0.3% fewer if they are 50,000 bytes long.
 
 ## Several threads
 

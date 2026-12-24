@@ -1,10 +1,10 @@
-//! bzip2 decoder tests with streams of other encoders, one-shot, in pieces,
-//! on several threads and through the I/O adapter.
+//! bzip2 tests: streams of other encoders, one-shot, in pieces, on several
+//! threads and through the I/O adapter, and streams of this crate.
 
 #![allow(clippy::unwrap_used)]
 
 use titanium_press::Format;
-use titanium_press::bzip2::{DecodeOptions, Decoder, FormatError, decompress};
+use titanium_press::bzip2::{DecodeOptions, Decoder, FormatError, Level, compress, decompress};
 use titanium_press::deflate::{DecodeError, Status};
 use titanium_press::stream::Decode;
 
@@ -87,6 +87,20 @@ fn a_decoder_can_stop_after_the_first_stream() {
             assert!(data == lines && consumed == stream.len());
         }
     }
+}
+
+#[test]
+fn streams_of_every_level_decode() {
+    let lines = lines();
+    for level in 1..=9 {
+        let stream = compress(&lines, Level::new(level).unwrap());
+        assert_eq!(Format::detect(&stream), Some(Format::Bzip2));
+        let data = decompress(&stream, &DecodeOptions::default());
+        assert!(data.as_ref() == Ok(&lines), "{level}");
+    }
+    // bzip2 needs more bytes at its default level, which is 9 as well.
+    let [(_, bzip2), ..] = STREAMS;
+    assert!(compress(&lines, Level::DEFAULT).len() < bzip2.len());
 }
 
 #[test]
@@ -180,4 +194,28 @@ fn several_threads_give_the_result_of_one() {
             assert!(several == one, "{i} {threads}");
         }
     }
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn what_a_writer_compresses_reads_back() {
+    use std::io::{Read, Write};
+    use titanium_press::bzip2::Encoder;
+    use titanium_press::io::{DecodeReader, EncodeWriter};
+
+    let lines = lines();
+    let mut writer = EncodeWriter::new(Vec::new(), Encoder::new(Level::FASTEST));
+    let (first, second) = lines.split_at(100_000);
+    writer.write_all(first).unwrap();
+    writer.flush().unwrap();
+    // All data so far is in the sink.
+    let options = DecodeOptions::default();
+    assert!(decompress(writer.get_ref(), &options).unwrap() == first);
+    writer.write_all(second).unwrap();
+    let stream = writer.finish().unwrap();
+
+    let mut data = Vec::new();
+    let mut reader = DecodeReader::new(&stream[..], Decoder::new());
+    reader.read_to_end(&mut data).unwrap();
+    assert!(data == lines);
 }

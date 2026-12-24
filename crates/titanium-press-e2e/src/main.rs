@@ -15,12 +15,11 @@
 //! - `pool <high | low> <descending | ascending> <running>`: runs a batch of
 //!   such operations through the pools ([`pool`]).
 //!
-//! The peer compresses and decompresses `gzip`, `zlib` and `zstd` and
-//! decompresses `bzip2`, streaming through the crate's `std::io` adapters
-//! with fixed-size buffers, at the default level. Decompression reads every
-//! member of a gzip stream, every Zstandard frame and every bzip2 stream, and
-//! fails on truncated input and on bytes after the stream. Every other
-//! operation is refused.
+//! The peer compresses and decompresses `gzip`, `zlib`, `zstd` and `bzip2`,
+//! streaming through the crate's `std::io` adapters with fixed-size buffers,
+//! at the default level. Decompression reads every member of a gzip stream,
+//! every Zstandard frame and every bzip2 stream, and fails on truncated input
+//! and on bytes after the stream. Every other operation is refused.
 
 mod pool;
 
@@ -41,6 +40,7 @@ const CAPABILITIES: &[&str] = &[
     "decompress:zlib",
     "compress:zstd",
     "decompress:zstd",
+    "compress:bzip2",
     "decompress:bzip2",
     "pool:gzip",
     "pool:zlib",
@@ -150,6 +150,10 @@ fn run(
             let encoder = zstd::Encoder::builder().checksum(true);
             encode(encoder.build(zstd::Level::DEFAULT), input, output)
         }
+        (true, Format::Bzip2) => {
+            let encoder = bzip2::Encoder::new(bzip2::Level::DEFAULT);
+            encode(encoder, input, output)
+        }
         (false, Format::Gzip) => decode(gzip::Decoder::new(), input, output),
         (false, Format::Zlib) => decode(zlib::Decoder::new(), input, output),
         (false, Format::Zstd) => decode(zstd::Decoder::new(), input, output),
@@ -204,9 +208,8 @@ mod tests {
     fn every_capability_round_trips() {
         for capability in CAPABILITIES {
             let (operation, name) = capability.split_once(':').unwrap();
-            let compress = format!("compress:{name}");
-            if operation == "pool" || !CAPABILITIES.contains(&compress.as_str()) {
-                continue; // See `pool::tests` and `decompresses_bzip2`.
+            if operation == "pool" {
+                continue; // See `pool::tests`.
             }
             let format: Format = name.parse().unwrap();
             for data in [Vec::new(), b"x".to_vec(), sample()] {
@@ -224,6 +227,8 @@ mod tests {
         assert_eq!(gzip, gzip::compress(&data, Level::DEFAULT));
         let zlib = apply(true, Format::Zlib, &data).unwrap();
         assert_eq!(zlib, zlib::compress(&data, Level::DEFAULT));
+        let bzip2 = apply(true, Format::Bzip2, &data).unwrap();
+        assert_eq!(bzip2, bzip2::compress(&data, bzip2::Level::DEFAULT));
     }
 
     #[test]

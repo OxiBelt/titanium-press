@@ -133,6 +133,15 @@ sources = [
   "crates/titanium-press/src/deflate/parallel/mod.rs",
 ]
 
+[targets.bzip2_roundtrip]
+topic = "bzip2"
+sources = [
+  "crates/titanium-press/src/bzip2/crc.rs",
+  "crates/titanium-press/src/bzip2/encode/**",
+  "crates/titanium-press/src/bzip2/mod.rs",
+  "crates/titanium-press/src/deflate/encode/huffman.rs",
+]
+
 # The std::io adapters over every format. The codecs under them have the
 # targets above.
 [targets.io_adapters]
