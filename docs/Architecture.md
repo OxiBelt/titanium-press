@@ -590,10 +590,10 @@ The memory follows from the data and not from what a header claims:
 ## xz encoder
 
 `xz::compress` and `xz::Encoder` write one stream with the LZMA2 filter, in
-one block unless `EncodeOptions::block_size` is set. The levels have the
-dictionary sizes and search limits of the presets of `xz`. LZMA codes every
-bit with a probability that depends on all bits before it, so most encoders
-work through a block strictly in order. This one divides the work such that
+one block unless the input is long. The levels have the dictionary sizes and
+search limits of the presets of `xz`. LZMA codes every bit with a
+probability that depends on all bits before it, so most encoders work
+through a block strictly in order. This one divides the work such that
 only the last step has to:
 
 1. *Search.* Levels 4 to 9 look for the matches at every position before
@@ -624,6 +624,15 @@ run and the segment that is not full yet. It compresses a segment when the
 72 bytes after it are there as well, since the trees compare strings of up
 to 64 bytes. After a flush the positions at the end wait until they can be
 compared in full, so that no tree depends on where a flush was.
+
+Decoders can work on several blocks at the same time, but a new block
+cannot refer to the data before it. Unless `EncodeOptions::block_size` says
+something else, a block ends after 48 times the dictionary size, but not
+before 24 MiB. The files of the Silesia corpus set these numbers: a second
+block makes such a file larger by 2 to 4 KB at level 0, 1 to 7 KB at level
+1, 3 to 83 KB at level 6 and 25 to 231 KB at level 9, so blocks of this
+length cost up to 0.1% for each kind of data. At level 6, blocks of 24 MiB
+instead of 384 MiB make the whole corpus 0.5% larger, and text 1.6%.
 
 Data that cannot be compressed is stored, in units of up to 64 KiB. Which
 units these are follows from their tokens alone and not from the state that
@@ -1043,7 +1052,7 @@ Brotli, in `brotli/encode/parallel.rs` and `brotli/decode/parallel.rs`.
 `xz -T` gives each thread a block of its own, which has to be large, since
 no block can use the data of another: with a dictionary of 8 MiB the blocks
 have 24 MiB, a short input keeps few threads busy, and the output is 0.5%
-to 1% larger. `xz::compress_parallel` shares the work on one block and
+to 1.5% larger. `xz::compress_parallel` shares the work on one block and
 writes what `xz::compress` does. The steps of the
 [encoder](#xz-encoder) are tasks for the threads:
 
