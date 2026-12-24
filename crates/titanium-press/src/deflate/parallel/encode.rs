@@ -167,19 +167,21 @@ pub(crate) fn join_jobs<C: Check, S>(
     let next = AtomicUsize::new(0);
     on_threads(threads.min(jobs), || {
         let mut state = None;
-        let mut buffers = Vec::new();
+        // One buffer is enough: the thread that settles many pieces gets
+        // the buffers of all of them.
+        let mut spare = None;
         loop {
             let job = next.fetch_add(1, Ordering::Relaxed);
             if job >= jobs {
                 break;
             }
-            let bytes = buffers.pop().unwrap_or_default();
+            let bytes = spare.take().unwrap_or_default();
             let piece = work(&mut state, job, bytes);
             let settled = lock(&places).settle(job, piece);
             for (place, mut bytes) in settled {
                 place.copy_from_slice(&bytes);
                 bytes.clear();
-                buffers.push(bytes);
+                spare = Some(bytes);
             }
         }
     });

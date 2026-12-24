@@ -42,11 +42,11 @@ fn compress_with(input: &[u8], config: Config) -> Vec<u8> {
 /// Compresses `input` into one frame on up to `threads` threads, one of
 /// which is the calling one.
 ///
-/// The result is the same as that of [`compress`]. A thread compresses one
-/// segment of the input at a time: 2 MiB at levels 1 to 8 and 4 MiB above. So
-/// a shorter input uses one thread only, and one of many segments keeps any
+/// The result is the same as that of [`compress`]. A thread compresses whole
+/// segments of the input, of 2 MiB at levels 1 to 8 and of 4 MiB above. So a
+/// shorter input uses one thread only, and one of many segments keeps any
 /// number of threads busy. Each thread needs the memory of an encoder, up to
-/// about 45 MiB at level 12.
+/// about 45 MiB at level 12, and that of the output it is working on.
 ///
 /// ```
 /// use std::num::NonZeroUsize;
