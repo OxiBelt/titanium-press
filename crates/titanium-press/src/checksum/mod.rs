@@ -1,17 +1,21 @@
-//! The checksums of the containers: CRC-32 (gzip, RFC 1952), Adler-32
-//! (zlib, RFC 1950), XXH64 (Zstandard, RFC 8878) and xxHash32 with the seed
-//! 0 (LZ4 frames).
+//! The checksums of the containers: CRC-32 (gzip, RFC 1952, and xz),
+//! Adler-32 (zlib, RFC 1950), XXH64 (Zstandard, RFC 8878), xxHash32 with the
+//! seed 0 (LZ4 frames), CRC-64 and SHA-256 (both xz).
 //!
 //! All are incremental: feeding a stream in pieces of any size gives the
 //! same value as feeding it at once.
 
 mod adler32;
 mod crc32;
+mod crc64;
+mod sha256;
 mod xxh32;
 mod xxh64;
 
 pub use adler32::Adler32;
 pub use crc32::Crc32;
+pub use crc64::Crc64;
+pub use sha256::Sha256;
 pub use xxh32::Xxh32;
 pub use xxh64::Xxh64;
 
@@ -45,6 +49,16 @@ impl Check for Adler32 {
 
 #[cfg(feature = "std")]
 impl Check for Crc32 {
+    fn update(&mut self, data: &[u8]) {
+        Self::update(self, data);
+    }
+    fn append(&mut self, next: Self, len: u64) {
+        Self::append(self, next, len);
+    }
+}
+
+#[cfg(feature = "std")]
+impl Check for Crc64 {
     fn update(&mut self, data: &[u8]) {
         Self::update(self, data);
     }
