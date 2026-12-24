@@ -12,11 +12,12 @@ levels 0 to 9 (`deflate::deflate`, `zlib::compress`, `gzip::compress` and
 the streaming `Deflater` and `Encoder`s). It decodes Zstandard
 (`zstd::decompress` and the streaming `zstd::Decoder`) and encodes it at
 levels 1 to 12 (`zstd::compress` and the streaming `zstd::Encoder`). It
-decodes Brotli (`brotli::decompress` and the streaming `brotli::Decoder`).
-It decodes bzip2 (`bzip2::decompress` and the streaming `bzip2::Decoder`)
-and encodes it at levels 1 to 9 (`bzip2::compress` and the streaming
-`bzip2::Encoder`). It has no dependencies unless the `tokio` feature is on.
-See the
+decodes and encodes Brotli, at levels 0 to 11 (`brotli::decompress`,
+`brotli::compress` and the streaming `brotli::Decoder` and
+`brotli::Encoder`). It decodes bzip2 (`bzip2::decompress` and the streaming
+`bzip2::Decoder`) and encodes it at levels 1 to 9 (`bzip2::compress` and the
+streaming `bzip2::Encoder`). It has no dependencies unless the `tokio`
+feature is on. See the
 [project README](https://github.com/OxiBelt/titanium-press#readme).
 
 ## Decoding untrusted input

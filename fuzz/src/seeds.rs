@@ -41,6 +41,11 @@ pub const TARGETS: &[Target] = &[
     ),
     ("zstd_parallel", crate::zstd_parallel, zstd_parallel),
     ("brotli_decode", crate::brotli_decode, brotli_decode),
+    (
+        "brotli_roundtrip",
+        crate::brotli_roundtrip,
+        brotli_roundtrip,
+    ),
     ("bzip2_decode", crate::bzip2_decode, bzip2_decode),
     ("bzip2_parallel", crate::bzip2_parallel, bzip2_parallel),
     ("bzip2_roundtrip", crate::bzip2_roundtrip, bzip2_roundtrip),
@@ -588,6 +593,19 @@ fn brotli_decode() -> Vec<Vec<u8>> {
             seed.extend_from_slice(stream);
             seeds.push(seed);
         }
+    }
+    seeds
+}
+
+fn brotli_roundtrip() -> Vec<Vec<u8>> {
+    let mut seeds = Vec::new();
+    for level in 0u8..12 {
+        let i = usize::from(level) % 4;
+        let mut seed = vec![level, [0, 11, 3, 31][i]];
+        put_short_field(&mut seed, [[].as_slice(), &[1, 50, 0], &[255, 7], &[3]][i]);
+        put_short_field(&mut seed, [[].as_slice(), &[0b101], &[], &[0xff]][i]);
+        seed.extend_from_slice(&sample([5000, 3000, 0, 700][i]));
+        seeds.push(seed);
     }
     seeds
 }

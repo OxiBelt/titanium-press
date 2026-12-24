@@ -12,7 +12,7 @@
 //! | zlib | [`zlib::Decoder`] | [`zlib::Encoder`] |
 //! | gzip | [`gzip::Decoder`] | [`gzip::Encoder`] |
 //! | Zstandard | [`zstd::Decoder`] | [`zstd::Encoder`] |
-//! | Brotli | [`brotli::Decoder`] | not yet |
+//! | Brotli | [`brotli::Decoder`] | [`brotli::Encoder`] |
 //! | bzip2 | [`bzip2::Decoder`] | [`bzip2::Encoder`] |
 //!
 //! With the `tokio` feature, so do the decoders and encoders of a
@@ -182,6 +182,7 @@ encode!(deflate::Deflater);
 encode!(zlib::Encoder);
 encode!(gzip::Encoder);
 encode!(zstd::Encoder);
+encode!(brotli::Encoder);
 encode!(bzip2::Encoder);
 #[cfg(feature = "tokio")]
 encode!(pool::ContextEncoder);
@@ -242,6 +243,8 @@ mod tests {
             zstd::Encoder::new(zstd::Level::DEFAULT),
             zstd::Decoder::with_options(one_frame),
         );
+        let level = brotli::Level::DEFAULT;
+        check(brotli::Encoder::new(level), brotli::Decoder::new());
     }
 
     #[test]

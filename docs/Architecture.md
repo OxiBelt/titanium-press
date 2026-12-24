@@ -8,7 +8,7 @@ it.
 
 | Crate | Published | Status |
 |---|---|---|
-| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection, the DEFLATE, zlib, gzip, Zstandard and bzip2 decoders and encoders and the Brotli decoder implemented; other codecs planned |
+| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection and the DEFLATE, zlib, gzip, Zstandard, Brotli and bzip2 decoders and encoders implemented; other codecs planned |
 | `titanium-press-e2e` | No (test tooling) | The [Docker end-to-end](../tests/e2e/README.md) peer; compresses and decompresses gzip, zlib, Zstandard and bzip2, the first two also through the pools |
 
 The project starts with a single published crate. Splitting a format into
@@ -492,6 +492,50 @@ header alone cannot make the decoder take 16 MiB. The one-shot `decompress`
 decodes into a growing vector that is its own history. It grows in steps of
 at most 256 KiB of zeros, so a short stream that claims a long output cannot
 make it take much more memory than it writes.
+
+## Brotli encoder
+
+`brotli::Encoder` (streaming) and `brotli::compress` (one shot) compress at
+a `brotli::Level` from 0 to 11, in `brotli/encode/`. The level fixes the
+window, from 256 KiB to 16 MiB.
+
+- Segments: a meta-block holds 1 MiB of input, or less at the end and at a
+  `flush`. Its commands depend on its own bytes, on the window before it and
+  on its place in the stream, but not on how the segments before it were
+  parsed or written: the last distances do not count at its start, no
+  symbol statistics are carried over, and what a table holds of the window
+  does not depend on the parse. An empty metadata block of at most 2 bytes
+  makes it end at a byte boundary. So encoders that each write some segments
+  give the bytes of a single one when their outputs are joined.
+- Stripes: some segments in a row, 16 MiB of input at levels 0 to 4, 32 MiB
+  at 5 to 9 and 64 MiB at 10 and 11. No copy goes back over the start of a
+  stripe. Behind each one, if there is more than one, a metadata block of 18
+  bytes says where it started (`marker`), which decoders have to skip, so
+  the stream is a usual one. Compared with an encoder without stripes, that
+  costs 0.04 to 0.15% of the size of the joined Silesia corpus (212 MB), and
+  at most 0.34% for one of its files.
+- `finder` (levels 0 to 9): greedy parsing with a table of the latest
+  position of each hash at levels 0 to 2, and lazy parsing from rows of the 8
+  to 256 latest positions of each hash at levels 3 to 9. Every position (at
+  levels 0 and 1 every fourth and second one) enters, whatever the parse
+  does. The bytes of a table entry that are not the position are more bits of
+  the hash, so most wrong candidates are never read.
+- `optimal` (levels 10 and 11): all useful copies of a segment and the words
+  of the static dictionary, then a shortest path at prices that are learned
+  from the commands of the pass before.
+- `writer`: from commands to bits. It picks the distance parameters, divides
+  literals, commands and distances into blocks, joins similar histograms and
+  makes the context maps, as far as the level goes: one code for each
+  category at levels 0 to 3, from 4 on blocks in one pass and codes by the
+  context of a distance, from 5 on also by that of a literal, and many rounds
+  at 10 and 11. Costs are integers, so the output is the same on every
+  machine. A meta-block is never more than a few bytes longer than its input,
+  since the uncompressed form is always at hand.
+
+The parse of a segment starts once all of it is there or at a flush, so the
+output does not depend on how the input is split. The tables take between 128
+KiB and 32 MiB at levels 0 to 9, and about 100 to 150 MiB at 10 and 11; an
+input of up to 1 MiB takes tables for its size only if its length is known.
 
 ## bzip2 decoder
 
