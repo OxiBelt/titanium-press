@@ -9,7 +9,7 @@ it.
 | Crate | Published | Status |
 |---|---|---|
 | `titanium-press` | Yes, from release tags | `Format`, magic-byte detection, the DEFLATE, zlib, gzip and Zstandard decoders and encoders and the bzip2 decoder implemented; other codecs planned |
-| `titanium-press-e2e` | No (test tooling) | The [Docker end-to-end](../tests/e2e/README.md) peer; compresses and decompresses gzip, zlib and Zstandard, the first two also through the pools |
+| `titanium-press-e2e` | No (test tooling) | The [Docker end-to-end](../tests/e2e/README.md) peer; compresses and decompresses gzip, zlib and Zstandard, the first two also through the pools, and decompresses bzip2 |
 
 The project starts with a single published crate. Splitting a format into
 a crate of its own (for example to let applications depend on one decoder
@@ -75,8 +75,8 @@ source or sink. The decisions about the stream are in `Decoding` and
   what follows it stays in the source. It never asks the source for more
   while the decoder can give output without it: a peer that waits for an
   answer to a flushed message is not waited for. Once the stream has ended
-  it does not touch the source again, except that a multi-member gzip
-  decoder has to look for the next member.
+  it does not touch the source again, except that a decoder of several gzip
+  members, Zstandard frames or bzip2 streams has to look for the next one.
 - `EncodeWriter` buffers the output. Once there are 8 KiB, it writes them
   on before it takes more input, at most 32 KiB per call, and it drops
   what has been written, so the buffer stays bounded however little the

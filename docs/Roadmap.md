@@ -70,5 +70,6 @@ The order is not fixed yet:
 - Brotli (RFC 7932).
 - xz and LZMA2.
 - bzip2. The decoder has landed (`titanium_press::bzip2`), with the
-  `bzip2_decode` fuzz target.
+  `bzip2_decode` fuzz target and the capability `decompress:bzip2` of the
+  end-to-end peer.
 - LZ4 frame format.
