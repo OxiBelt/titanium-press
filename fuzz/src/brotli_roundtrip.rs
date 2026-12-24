@@ -1,6 +1,10 @@
 //! `brotli_roundtrip`: the Brotli encoder over any data.
 
-use titanium_press::brotli::{DecodeOptions, Decoder, Encoder, Level, compress, decompress};
+use std::num::NonZeroUsize;
+
+use titanium_press::brotli::{
+    DecodeOptions, Decoder, Encoder, Level, compress, compress_parallel, decompress,
+};
 use titanium_press::deflate::Status;
 
 use crate::input::Input;
@@ -16,20 +20,22 @@ const MAX_DATA: usize = 1 << 17;
 /// - the output decodes back to the data, one-shot and streaming;
 /// - after each flush, the output so far decodes to all the data so far, and
 ///   another flush adds nothing;
-/// - without flushes, the output is the same as that of the one-shot
-///   function.
+/// - without flushes, the output is the same as that of the one-shot function
+///   on one thread and on several.
 ///
 /// With `--cfg fuzzing`, as `cargo fuzz` builds it, the encoder divides the
 /// data into segments of 1 KiB and stripes of 16 to 64 KiB instead of 1 MiB
 /// and 16 to 64 MiB.
 ///
 /// Input: the level (byte modulo 12), a repeat count (byte modulo 32, plus
-/// one), the piece sizes and flush bits (8-bit length-prefixed fields; bit
-/// `i` of the flush bits flushes after piece `i`), then the data, repeated.
+/// one), the number of threads (byte modulo 4, plus 2), the piece sizes and
+/// flush bits (8-bit length-prefixed fields; bit `i` of the flush bits
+/// flushes after piece `i`), then the data, repeated.
 pub fn brotli_roundtrip(data: &[u8]) {
     let mut input = Input::new(data);
     let level = Level::new(input.choose(12) as u8).unwrap();
     let repeat = input.choose(32) + 1;
+    let threads = NonZeroUsize::MIN.saturating_add(input.choose(4) + 1);
     let sizes = input.short_field();
     let flushes = input.short_field();
     let rest = input.rest();
@@ -70,6 +76,8 @@ pub fn brotli_roundtrip(data: &[u8]) {
     if !flushed {
         let whole = compress(&data, level);
         assert!(out == whole, "output depends on the input split");
+        let several = compress_parallel(&data, level, threads);
+        assert!(several == whole, "output depends on the threads");
     }
 }
 

@@ -506,7 +506,8 @@ window, from 256 KiB to 16 MiB.
   symbol statistics are carried over, and what a table holds of the window
   does not depend on the parse. An empty metadata block of at most 2 bytes
   makes it end at a byte boundary. So encoders that each write some segments
-  give the bytes of a single one when their outputs are joined.
+  give the bytes of a single one when their outputs are joined. That is
+  tested as such and is the ground of `compress_parallel`.
 - Stripes: some segments in a row, 16 MiB of input at levels 0 to 4, 32 MiB
   at 5 to 9 and 64 MiB at 10 and 11. No copy goes back over the start of a
   stripe. Behind each one, if there is more than one, a metadata block of 18
@@ -718,6 +719,17 @@ Decompression:
   memory on demand, only what is written counts. Output that finds no room
   there is put together with the rest at the end, so for a moment it is in
   memory twice.
+
+### Brotli
+
+`brotli::compress_parallel` does the same for Brotli, in
+`brotli/encode/parallel.rs`.
+
+- Compression: a job is one or more [segments](#brotli-encoder), more with
+  the size of the input for each thread. A thread enters the window before a
+  job into its tables first, at the higher levels up to 4 MiB, or 16 MiB at
+  10 and 11, so jobs of several segments pay for that once. The outputs go to
+  their places as with DEFLATE.
 
 ## bzip2 on several threads
 

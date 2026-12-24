@@ -1,4 +1,5 @@
-//! Brotli encoder tests: every level and streaming with flushes.
+//! Brotli encoder tests: every level, streaming with flushes, and the
+//! functions that use several threads.
 
 #![allow(clippy::unwrap_used)]
 
@@ -143,5 +144,42 @@ fn data_of_several_segments_round_trips() {
             max_output: Some(data.len() as u64),
         };
         assert!(decompress(&stream, &options).unwrap() == data, "{level:?}");
+    }
+}
+
+#[cfg(feature = "std")]
+mod threads {
+    use std::num::NonZeroUsize;
+
+    use titanium_press::brotli::{Level, compress, compress_parallel};
+
+    use super::{SEGMENT, sample};
+
+    fn threads(n: usize) -> NonZeroUsize {
+        NonZeroUsize::new(n).unwrap()
+    }
+
+    #[test]
+    fn compression_gives_the_bytes_of_one_thread() {
+        let data = sample(3 * SEGMENT + 77_777);
+        for (level, len) in [
+            (0, data.len()),
+            (1, 0),
+            (1, 1),
+            (1, SEGMENT),
+            (1, SEGMENT + 1),
+            (1, 3 * SEGMENT),
+            (2, data.len()),
+            (6, SEGMENT + 100_000),
+        ] {
+            let data = &data[..len];
+            let level = Level::new(level).unwrap();
+            let one = compress(data, level);
+            // Fewer threads than segments, as many and more.
+            for n in [1, 2, 3, 5, 9] {
+                let several = compress_parallel(data, level, threads(n));
+                assert!(several == one, "{level:?} {len} {n}");
+            }
+        }
     }
 }

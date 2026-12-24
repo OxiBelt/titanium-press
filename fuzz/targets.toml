@@ -116,8 +116,8 @@ sources = [
 ]
 
 # Brotli. The decoder copies matches and keeps its window with code of the
-# DEFLATE decoder, and the encoder writes bits and makes prefix codes with
-# code of the DEFLATE encoder.
+# DEFLATE decoder, the encoder writes bits and makes prefix codes with code
+# of the DEFLATE encoder and uses its threads.
 [targets.brotli_decode]
 topic = "brotli"
 sources = [
@@ -134,6 +134,7 @@ sources = [
   "crates/titanium-press/src/brotli/**",
   "crates/titanium-press/src/deflate/encode/huffman.rs",
   "crates/titanium-press/src/deflate/encode/writer.rs",
+  "crates/titanium-press/src/deflate/parallel/mod.rs",
 ]
 
 [targets.bzip2_decode]
