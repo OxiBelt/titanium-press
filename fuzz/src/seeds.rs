@@ -85,17 +85,22 @@ fn sample(len: usize) -> Vec<u8> {
         .collect()
 }
 
+/// Random numbers.
+fn noise(len: usize) -> impl Iterator<Item = u32> {
+    let mut state = 0x9e37_79b9_u32;
+    (0..len).map(move |_| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state
+    })
+}
+
 /// Random hexadecimal digits. After a block of them, the encoder does
 /// not take the shortest matches.
 fn digits(len: usize) -> Vec<u8> {
-    let mut state = 0x9e37_79b9_u32;
-    (0..len)
-        .map(|_| {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            b"0123456789abcdef"[state as usize % 16]
-        })
+    noise(len)
+        .map(|n| b"0123456789abcdef"[n as usize % 16])
         .collect()
 }
 
@@ -597,6 +602,15 @@ fn brotli_parallel() -> Vec<Vec<u8>> {
             _ => 6700,
         };
         seed.extend_from_slice(&sample(len));
+        seeds.push(seed);
+    }
+    // Data that the encoder stores, so that the metadata behind a stripe
+    // starts with a byte. The stream ends there (32), or it has no end (64),
+    // or the bytes that change are near there (16).
+    for mode in [1 | 32, 1 | 64, 1 | 2 | 16] {
+        let mut seed = vec![1, 0, mode, 1, 9];
+        seed.extend_from_slice(&[0, 0, 0, 1, 1, 0, 1, 1, 2, 0, 5, 1, 0, 0, 0]);
+        seed.extend(noise(5000).map(|n| (n >> 8) as u8));
         seeds.push(seed);
     }
     for stream in BROTLI {

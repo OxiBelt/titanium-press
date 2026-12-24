@@ -24,10 +24,13 @@ const MAX_SOURCE: usize = 1 << 17;
 /// (byte: 0 for the most; below 128 a 24-bit limit follows, modulo the most;
 /// from 128 on the size of the output, 64 bytes fewer and up to 63 more), a
 /// mode byte (bit 0: compress the data; bit 1: corrupt it; bit 2: truncate
-/// it; bit 3: append a copy), the level (byte modulo 12), a repeat count
-/// (byte, plus one), three corruptions, each a 24-bit position from the end
-/// and a byte to XOR, a 24-bit truncation length, then the stream or the
-/// data.
+/// it; bit 3: append a copy; bit 4: count the corrupted bytes from the end
+/// of a stripe; bit 5: let the stream end at one; bit 6: leave its end
+/// open), the level (byte modulo 12), a repeat count (byte, plus one), three
+/// corruptions, each a 24-bit position from the end and a byte to XOR, a
+/// 24-bit truncation length, then the stream or the data. The end of a
+/// stripe is that of the first one, or the number of the highest 8 bits of
+/// the position.
 pub fn brotli_parallel(data: &[u8]) {
     let mut input = Input::new(data);
     let threads = NonZeroUsize::MIN.saturating_add(input.choose(4) + 1);
@@ -54,9 +57,26 @@ pub fn brotli_parallel(data: &[u8]) {
         compress(&source, level)
     };
     let len = stream.len();
+    let ends = ends_of_stripes(&stream);
+    if mode & 32 != 0 {
+        let end = ends[truncate % ends.len()];
+        end_at(&mut stream[..end]);
+    }
+    if mode & 64 != 0
+        && let Some(last) = stream.last_mut()
+    {
+        // An empty meta-block of metadata.
+        *last = 0b0110;
+    }
     if mode & 2 != 0 && len > 0 {
         for (back, x) in corruptions {
-            stream[len - 1 - back as usize % len] ^= x;
+            let mut end = len;
+            let mut back = back as usize;
+            if mode & 16 != 0 {
+                end = ends[(back >> 16) % ends.len()];
+                back &= 0x3f;
+            }
+            stream[end - 1 - back % end] ^= x;
         }
     }
     if mode & 4 != 0 {
@@ -85,6 +105,33 @@ pub fn brotli_parallel(data: &[u8]) {
         several.map(|out| out.len()),
         one.map(|out| out.len())
     );
+}
+
+/// The length of the metadata between two stripes, and its first bytes.
+const MARKER_LEN: usize = 18;
+const SIGNATURE: [u8; 4] = [0x9b, 0x54, 0x50, 0xe6];
+
+/// Where the stripes of a stream end, or else the stream.
+fn ends_of_stripes(stream: &[u8]) -> Vec<usize> {
+    let starts = stream.windows(MARKER_LEN).enumerate();
+    let markers = starts.filter(|(_, bytes)| bytes.starts_with(&SIGNATURE));
+    let mut ends: Vec<_> = markers.map(|(start, _)| start + MARKER_LEN).collect();
+    if ends.is_empty() {
+        ends.push(stream.len());
+    }
+    ends
+}
+
+/// Turns the metadata at the end of `stream` into its last meta-block if the
+/// header starts with a byte and is as long then.
+fn end_at(stream: &mut [u8]) {
+    let Some(start) = stream.len().checked_sub(MARKER_LEN + 2) else {
+        return;
+    };
+    let header = &mut stream[start..start + 2];
+    if header == (0b01_0110 | 17_u16 << 6).to_le_bytes() {
+        header.copy_from_slice(&(0b010_1101 | 17_u16 << 7).to_le_bytes());
+    }
 }
 
 /// The next three bytes, big-endian, or zero-padded.
