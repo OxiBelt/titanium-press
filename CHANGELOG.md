@@ -6,6 +6,11 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: `bzip2::decompress` and the streaming `bzip2::Decoder`
+  decode bzip2 streams, also several ones after another. What is wrong with
+  a stream is the `bzip2::FormatError` in the new `DecodeError::Bzip2`.
+- Fuzzing: the `bzip2_decode` target checks the bzip2 decoders against each
+  other.
 - `titanium-press`: `zstd::decompress_parallel` decodes Zstandard frames of
   any encoder on several threads, with the output or the error of
   `zstd::decompress`.

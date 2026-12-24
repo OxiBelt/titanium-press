@@ -18,6 +18,7 @@
 pub mod input;
 pub mod seeds;
 
+mod bzip2_decode;
 mod deflate_accel;
 mod deflate_roundtrip;
 mod deflate_segments;
@@ -35,6 +36,7 @@ mod zstd_decode;
 mod zstd_parallel;
 mod zstd_roundtrip;
 
+pub use bzip2_decode::bzip2_decode;
 pub use deflate_accel::deflate_accel;
 pub use deflate_roundtrip::deflate_roundtrip;
 pub use deflate_segments::deflate_segments;

@@ -11,8 +11,9 @@ decodes raw DEFLATE (`deflate::inflate` and the streaming
 levels 0 to 9 (`deflate::deflate`, `zlib::compress`, `gzip::compress` and
 the streaming `Deflater` and `Encoder`s). It decodes Zstandard
 (`zstd::decompress` and the streaming `zstd::Decoder`) and encodes it at
-levels 1 to 12 (`zstd::compress` and the streaming `zstd::Encoder`). It has
-no dependencies unless the `tokio` feature is on. See the
+levels 1 to 12 (`zstd::compress` and the streaming `zstd::Encoder`). It
+decodes bzip2 (`bzip2::decompress` and the streaming `bzip2::Decoder`). It
+has no dependencies unless the `tokio` feature is on. See the
 [project README](https://github.com/OxiBelt/titanium-press#readme).
 
 ## Decoding untrusted input
@@ -40,8 +41,9 @@ assert_eq!(result, Err(DecodeError::OutputLimit));
 
 The limit works the same for raw DEFLATE, zlib and gzip, and in the
 streaming decoders (`with_options`). For gzip it counts the output of all
-members together. Zstandard frames can expand their input more than ten
-thousandfold; `zstd::DecodeOptions` has the same limit for all frames
+members together. Zstandard frames and bzip2 streams can expand their input
+more than ten thousandfold; `zstd::DecodeOptions` and
+`bzip2::DecodeOptions` have the same limit for all frames or streams
 together. The one-shot functions keep the whole output in memory.
 A streaming decoder writes into the caller's buffer, so its own memory
 stays bounded without a limit, but the total output does not.

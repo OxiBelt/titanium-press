@@ -8,7 +8,7 @@ it.
 
 | Crate | Published | Status |
 |---|---|---|
-| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection, the DEFLATE, zlib, gzip and Zstandard decoders and encoders implemented; other codecs planned |
+| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection, the DEFLATE, zlib, gzip and Zstandard decoders and encoders and the bzip2 decoder implemented; other codecs planned |
 | `titanium-press-e2e` | No (test tooling) | The [Docker end-to-end](../tests/e2e/README.md) peer; compresses and decompresses gzip, zlib and Zstandard, the first two also through the pools |
 
 The project starts with a single published crate. Splitting a format into
@@ -459,6 +459,43 @@ caller output. Raw one-shot compression at levels 2 to 9 uses 8,192
 links for messages up to 8 KiB. All inserted positions fit that table,
 so the choices are identical to streaming with 32,768 links.
 See the [encoder measurements](../bench/research/deflate.md).
+
+## bzip2 decoder
+
+`titanium_press::bzip2` decodes bzip2 streams; it is implemented. The only
+description of the format is its reference implementation, so the decoder
+accepts what bzip2 1.0.8 accepts, but for Huffman codes that need more bits
+than there are: a table with such a code is an error once the block uses
+it. A stream is a chain of blocks that start at any bit. Its modules, in
+`bzip2/decode/`:
+
+- `block`: the state machine that reads a block. It can stop for more input
+  before every field and every symbol and goes on from there, so nothing is
+  read twice however the input is split. While 136 bytes of input remain it
+  reads the 50 symbols between two selectors in one go.
+- `code`: the Huffman tables, 1,024 entries for the codes of up to 10 bits.
+  Longer ones, up to 20 bits, are found by comparing with the last code of
+  each length. An entry holds what the next step needs, the place in the
+  move-to-front list or the digit of a run length, not the symbol.
+- `column`: from the symbols to the last column of the sorted block, kept
+  as runs of equal bytes: usually that is a fraction of its length. The
+  first 16 places of the list are in two registers. Whether a symbol is a
+  digit or a place is as good as random, so there is no branch on that.
+- `inverse`: the inverse of the sorting. A table with a link for every row
+  leads from each byte of the text to the next, and almost every step is a
+  cache miss. So the text is cut into chains at about every 1,024th row, and
+  32 of them are followed at the same time, each until it comes to the start
+  of another one. In the end the pieces are put in order.
+- `runs`: the run-length code of the text, four equal bytes and the number of
+  those that follow, looked for eight bytes at a time.
+- `random`: blocks whose text was changed with a table of numbers, as bzip2
+  did it for repetitive data before version 0.9.5.
+
+Both decoders take in a whole block before they give out any of its data,
+and only once its checksum is right. The limit is checked before that too,
+so a block that would exceed it gives no data. The memory follows from the
+length of the blocks, at most 900,000 bytes: about 10 bytes for each of
+them, and the output of the one-shot function.
 
 ## Several threads
 

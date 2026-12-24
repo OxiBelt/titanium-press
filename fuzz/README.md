@@ -4,8 +4,8 @@ A [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) project for the
 untrusted-input surfaces of titanium-press: the format detection of
 `titanium_press::Format`, the DEFLATE, zlib and gzip decoders and encoders,
 the Zstandard decoders and encoders, the I/O adapters over them, the pool
-that uses them for one stream after another, and the other formats as they
-land ([Roadmap](../docs/Roadmap.md)).
+that uses them for one stream after another, the bzip2 decoders, and the
+other formats as they land ([Roadmap](../docs/Roadmap.md)).
 
 The project is not a member of the workspace (the root `Cargo.toml`
 excludes it). It has its own `Cargo.toml` and `Cargo.lock`, depends on the
@@ -31,6 +31,7 @@ returns without panicking.
 | `deflate_accel` | deflate | a container (raw, zlib, gzip), a level, a repeat count, piece sizes and sync flush points, per-step policy choices and a zlib dictionary, then data | under every `accel::Policy`, and with the policy changed on every write and flush, the encoder gives exactly the portable code's output, as do the one-shot functions; the output decodes back to the data |
 | `inflate_parallel` | deflate | a container (raw, zlib, gzip), a number of threads, an output limit, a mode, a level, a zlib window size, a repeat count, the bytes between flushes, corruptions and a truncation length, then a stream or data to compress into one | `inflate_parallel` and `decompress_parallel` give the output or the error of the serial functions |
 | `zstd_parallel` | zstd | a number of threads, an output limit, a mode, a level, a repeat count, the bytes between flushes, corruptions and a truncation length, then frames or data to compress into one | `zstd::decompress_parallel` gives the output or the error of `zstd::decompress` |
+| `bzip2_decode` | bzip2 | a mode, an output limit, input and output split sizes, then bzip2 streams | `bzip2::decompress` and a `bzip2::Decoder` with the same options, fed in fuzzed input pieces and output slices, give the same output or the same error; the streaming contract holds on every call; the output limit is exact; a decoder that was used and reset does what a new one does. Unless the mode says otherwise, wrong checksums are put right first, so that changed streams get past them |
 | `io_adapters` | io | a container (raw, zlib, gzip), reading or writing, decoder options, piece sizes and `WouldBlock` or `Interrupted` errors of the source or sink and of the calls, a level, flush points, then a stream or data | an `io::DecodeReader` gives the one-shot decoder's data or error and leaves the bytes after a stream in the source; an `io::EncodeWriter` without flushes gives the one-shot encoder's stream; after a flush all data so far decodes from the sink; what it writes reads back as the data |
 | `pool_contexts` | pool | the number of contexts a `pool::ContextPool` keeps, then several streams, each with a container (raw, zlib, gzip), encoding or decoding, whether it stops half-way, piece sizes, a level, flush points and data, or decoder options, output buffer sizes and a stream | an encoder that was used for the streams before writes the bytes of a new one; such a decoder gives the output, the progress or the error of a new one in every call |
 
@@ -46,19 +47,20 @@ reports the result a one-shot decoder gives. `src/policies.rs` serves the
 is process-wide; libFuzzer runs one input at a time, and each harness
 restores the policy it found).
 
-The DEFLATE-family harnesses bound their work so that every run stays
-fast: they decode streams of at most 64 KiB with an output limit of at
-most 1 MiB (or none for a stream of at most 1 KiB, which cannot decode to
-much more), re-encode at most 64 KiB of decoded data and compress at most
-64 KiB. `inflate_parallel` compresses at most 128 KiB, some of it twice
-and with up to 4,096 flushes, and decodes all that comes out; built with
+The harnesses bound their work so that every run stays fast. They decode
+streams of at most 64 KiB with an output limit of at most 1 MiB, or none
+for a DEFLATE stream of at most 1 KiB, which cannot decode to much more,
+and a Zstandard stream of at most 64 bytes. Those of the DEFLATE family
+re-encode at most 64 KiB of decoded data and compress at most 64 KiB.
+`inflate_parallel` compresses at most 128 KiB, some of it twice and with up
+to 4,096 flushes, and decodes all that comes out; built with
 `--cfg fuzzing`, the library cuts the work of these functions hundreds of
 times finer, so that such streams take several threads. `zstd_parallel`
-does the same with at most 256 KiB of data. `deflate_segments`
-needs a whole segment, 1 MiB, before its data: its runs start from copies
-of encoders that have taken all of it but the last 64 KiB, as zeros. It
-compresses at most 128 KiB with each and decodes the stream once, without
-a limit: at most 1 MiB and 64 KiB.
+does the same with at most 256 KiB of data. `deflate_segments` needs a
+whole segment, 1 MiB, before its data: its runs start from copies of
+encoders that have taken all of it but the last 64 KiB, as zeros. It
+compresses at most 128 KiB with each and decodes the stream once, without a
+limit: at most 1 MiB and 64 KiB.
 
 ## Adding a target
 

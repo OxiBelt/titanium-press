@@ -40,6 +40,7 @@ pub const TARGETS: &[Target] = &[
         inflate_parallel,
     ),
     ("zstd_parallel", crate::zstd_parallel, zstd_parallel),
+    ("bzip2_decode", crate::bzip2_decode, bzip2_decode),
     ("io_adapters", crate::io_adapters, io_adapters),
     ("pool_contexts", crate::pool_contexts, pool_contexts),
 ];
@@ -495,6 +496,59 @@ fn deflate_accel() -> Vec<Vec<u8>> {
                 }
             }
             seed.extend_from_slice(&sample(500 + 1500 * (i % 5)));
+            seeds.push(seed);
+        }
+    }
+    seeds
+}
+
+/// Streams of bzip2 1.0.8, in hexadecimal digits.
+const BZIP2: [&str; 5] = [
+    // Nothing.
+    "425a683117724538509000000000",
+    // `hello hello hello`.
+    "425a68393141592653599e625bfe000002910040000244a000211460668291ef23470bb9229c2848\
+     4f312dff00",
+    // Runs of 3, 4, 255 and 600 equal bytes.
+    "425a6831314159265359c615a4cf0000014300c00001003f800008200021b4a327a210030a997e54\
+     3b9843468d6bbf177245385090c615a4cf",
+    // Text, twice.
+    "425a6835314159265359f7886ac60000149b8040050008080033449e2020007050d34c0005509346\
+     834694c964b025c29265a6175cc25125de09361494967cb3b5286e87a87ae1f3c694ba1d211869f8\
+     bb9229c28487bc435630",
+    // The 256 byte values, in an order that leaves long codes.
+    "425a683131415926535900dc4f100000017ffffffffffffffdff797b94f17fccd765bf9d7b38f76f\
+     bdeeecb7e3df4adbdf55d7b000f8820d01a68001a000c8034d01a01a01a000034d06806803468346\
+     8d0069a6801a34f50d18d11ea6264f537a53691034346806101a0d0302000d01a640680c0203269a\
+     00001a609a698203268c8346100064308699035540c86d468068064681a0d36a0d00000683403434\
+     34001a032064680000007a80000d0000268f02cbcbe092c24dcdbd8c31028804b28321919854c634\
+     85ad6111a043683a455b8048e4300d8ef7405d4d6bb05af03fae8f04720fa3f523d058807cef2c26\
+     081b0f30609054208507e18438b9891c3160e151a0ec70d4d3911242f6503f4a8961d8cf388ecebc\
+     e7ddc5874c05ad0bfe8215547a28b3e77d131446874cacba969593e2f0ecd51a36016553e6772a4d\
+     e2dbb48130fa85f05080c02a546f2b45b8f7ec138ed011944865a98604cf72204a719f2f01b66a0f\
+     af56c4afbc775ba0130ae1f5a3a8111ca0fbc28f6b96b482560645547337cc356fcb39c934778188\
+     6475692a5e659d210045d50209f1f85f4b88614bfca96c06431ec5483a2425d7c5b23f1a64eff7eb\
+     568597502e624c34e300e8e5a488b09918d0e38edbfc5dc914e1424003713c40",
+];
+
+fn bzip2_decode() -> Vec<Vec<u8>> {
+    let mut streams: Vec<Vec<u8>> = BZIP2
+        .iter()
+        .map(|digits| {
+            (0..digits.len() / 2)
+                .map(|i| u8::from_str_radix(&digits[2 * i..2 * i + 2], 16).unwrap())
+                .collect()
+        })
+        .collect();
+    // All of them, one after the other.
+    streams.push(streams.concat());
+    let mut seeds = Vec::new();
+    for (i, stream) in streams.iter().enumerate() {
+        for limit in [&[0][..], &[1, 100], &[2, 3, 0x89]] {
+            let mut seed = vec![[0, 4, 1][i % 3]];
+            seed.extend_from_slice(limit);
+            splits(&mut seed, i);
+            seed.extend_from_slice(stream);
             seeds.push(seed);
         }
     }
