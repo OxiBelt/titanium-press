@@ -11,8 +11,11 @@ published crate of the workspace (docs/Maintenance.md#releases).
   (`brotli::Decoder`, `brotli::Encoder`, also behind the `stream` traits and
   the I/O adapters), at levels 0 to 11. `DecodeError` has a new variant,
   `Brotli`, with the reason in `brotli::FormatError`.
+- `titanium-press`: `brotli::compress_parallel` compresses one input on
+  several threads, with the bytes of `brotli::compress`. It needs the `std`
+  feature.
 - Fuzzing: the `brotli_decode` and `brotli_roundtrip` targets check the Brotli
-  decoder and encoder.
+  decoder and encoder, the latter also on several threads.
 - `titanium-press`: `bzip2::decompress_parallel` decodes one input on several
   threads, with the output or the error of `bzip2::decompress`. It works for
   the streams of any encoder that have more than one block and needs the

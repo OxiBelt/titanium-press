@@ -24,6 +24,12 @@
 //! assert_eq!(&out[..progress.produced], b"hello hello hello");
 //! ```
 //!
+//! # Threads
+//!
+//! With the feature `std`, `compress_parallel` uses several threads for one
+//! call, which work on segments of 1 MiB at the same time. The result is that
+//! of [`compress`].
+//!
 //! # Memory and untrusted input
 //!
 //! A stream chooses the size of its window, from 1 KiB to 16 MiB. The
@@ -51,6 +57,8 @@ mod error;
 mod marker;
 
 pub use decode::{DecodeOptions, Decoder, decompress};
+#[cfg(feature = "std")]
+pub use encode::compress_parallel;
 pub use encode::{Encoder, Level, compress};
 pub use error::FormatError;
 

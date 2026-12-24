@@ -190,6 +190,55 @@ fn levels_have_the_windows_and_stripes_of_their_table() {
     }
 }
 
+#[cfg(feature = "std")]
+mod parallel {
+    use super::super::parallel::{compress_jobs, job_len};
+    use super::*;
+
+    #[test]
+    fn jobs_of_any_length_give_the_same_stream() {
+        for layout in LAYOUTS {
+            let data = sample(3 * layout.stripe + 1);
+            for level in [1, 3, 6, 10].map(|n| Level::new(n).unwrap()) {
+                for len in [1, layout.stripe, layout.stripe + 1, data.len()] {
+                    let data = &data[..len];
+                    let whole = compress_with(Coder::with_layout(level, layout), data);
+                    let stripe = layout.stripe / layout.segment;
+                    // Parts of a stripe, a whole one, and two.
+                    for job in [1, 2, 4, stripe, 2 * stripe] {
+                        if stripe % job == 0 || job % stripe == 0 {
+                            let threads = 1 + job % 3;
+                            let job = job * layout.segment;
+                            let out = compress_jobs(data, level, layout, threads, job);
+                            assert!(out == whole, "{level:?} {layout:?} {len} {job}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn jobs_get_longer_with_more_input_for_a_thread() {
+        let layout = layout(10, 1000, 8000);
+        for (segments, threads, expected) in [
+            (0, 1, 1),
+            (1, 1, 1),
+            (15, 4, 1),
+            (16, 4, 2),
+            (64, 4, 4),
+            (63, 4, 2),
+            (1000, 4, 8),
+            (1000, 1000, 1),
+            (100_000, 1000, 8),
+            (3, usize::MAX, 1),
+        ] {
+            let job = job_len(segments * 1000 + 999, &layout, threads);
+            assert_eq!(job, expected * 1000, "{segments} {threads}");
+        }
+    }
+}
+
 #[test]
 fn a_stream_of_one_segment_has_a_window_that_fits() {
     for (len, bits) in [

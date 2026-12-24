@@ -601,7 +601,8 @@ fn brotli_roundtrip() -> Vec<Vec<u8>> {
     let mut seeds = Vec::new();
     for level in 0u8..12 {
         let i = usize::from(level) % 4;
-        let mut seed = vec![level, [0, 11, 3, 31][i]];
+        // The repeat count and the threads.
+        let mut seed = vec![level, [0, 11, 3, 31][i], level];
         put_short_field(&mut seed, [[].as_slice(), &[1, 50, 0], &[255, 7], &[3]][i]);
         put_short_field(&mut seed, [[].as_slice(), &[0b101], &[], &[0xff]][i]);
         seed.extend_from_slice(&sample([5000, 3000, 0, 700][i]));

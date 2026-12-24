@@ -13,6 +13,8 @@ mod command;
 mod finder;
 mod level;
 mod optimal;
+#[cfg(feature = "std")]
+mod parallel;
 mod parse;
 mod segment;
 #[cfg(test)]
@@ -23,6 +25,8 @@ mod writer;
 use alloc::vec::Vec;
 
 pub use level::Level;
+#[cfg(feature = "std")]
+pub use parallel::compress_parallel;
 use segment::Coder;
 
 /// A streaming Brotli encoder.

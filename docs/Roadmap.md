@@ -68,8 +68,8 @@ The order is not fixed yet:
   call on several threads, with the `zstd_decode`, `zstd_roundtrip` and
   `zstd_parallel` fuzz targets.
 - Brotli (RFC 7932). The decoder and the encoder have landed (`brotli` in
-  `titanium-press`), with the `brotli_decode` and `brotli_roundtrip` fuzz
-  targets.
+  `titanium-press`), the encoder also on several threads for one call, with
+  the `brotli_decode` and `brotli_roundtrip` fuzz targets.
 - xz and LZMA2.
 - bzip2. The decoder and the encoder have landed (`titanium_press::bzip2`),
   both also for one call on several threads, with the `bzip2_decode`,
