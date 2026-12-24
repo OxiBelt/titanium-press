@@ -72,6 +72,16 @@ pub(super) struct Word {
     pub(super) len: usize,
 }
 
+/// The output in front of the window that the decoder does not have because
+/// it did not start at the start of the stream.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Missing {
+    /// Its length.
+    pub(super) len: usize,
+    /// Its last two bytes, 0 in front of the start of the stream.
+    pub(super) last_two: [u8; 2],
+}
+
 /// The output of one call, and the history in front of it.
 #[derive(Debug)]
 pub(super) struct Output<'a> {
@@ -80,6 +90,8 @@ pub(super) struct Output<'a> {
     pub(super) at: usize,
     /// The output in front of `bytes`.
     pub(super) window: &'a Window,
+    /// The output in front of `window`.
+    pub(super) missing: Missing,
 }
 
 impl Output<'_> {
@@ -91,18 +103,32 @@ impl Output<'_> {
     /// The farthest that a distance can reach: into the last `window` bytes
     /// of the output. A greater one names a word.
     pub(super) fn reach(&self, window: usize) -> usize {
-        window.min(self.at + self.window.len())
+        window.min(self.at + self.window.len() + self.missing.len)
     }
 
-    /// The byte `back` bytes in front of the end, 0 before the start.
+    /// Checks that the output `distance` bytes in front of position `at` is
+    /// there. It always is for a decoder that started at the start of the
+    /// stream. Whoever starts another one does not care for the error.
+    #[inline(always)]
+    pub(super) fn check(&self, at: usize, distance: usize) -> Result<(), FormatError> {
+        if distance <= at + self.window.len() {
+            Ok(())
+        } else {
+            Err(FormatError::InvalidDistance)
+        }
+    }
+
+    /// The last byte (`back` is 1) or the one before it (2), 0 before the
+    /// start.
     fn byte_back(&self, back: usize) -> u8 {
         if back <= self.at {
-            self.bytes[self.at - back]
-        } else if back - self.at <= self.window.len() {
-            self.window.cells_back(back - self.at)[0]
-        } else {
-            0
+            return self.bytes[self.at - back];
         }
+        let back = back - self.at;
+        if back <= self.window.len() {
+            return self.window.cells_back(back)[0];
+        }
+        self.missing.last_two[2 - (back - self.window.len())]
     }
 
     /// The second to last byte and the last one, 0 before the start.
@@ -171,8 +197,34 @@ impl Core {
         self.distances = LastDistances::START;
     }
 
+    /// The size of the window of a stream that starts with `input`.
+    #[cfg(feature = "std")]
+    pub(super) fn window_of(input: &[u8]) -> Option<usize> {
+        let mut reader = Reader::new(input, Held::default());
+        reader.attempt(read_window_bits).ok().map(window_size)
+    }
+
+    /// Gets ready to go on inside a stream with a window of `window` bytes,
+    /// between two meta-blocks and at a byte of the input. What the last
+    /// distances are is not known there: a command that needs them has an
+    /// error.
+    #[cfg(feature = "std")]
+    pub(super) fn start_inside(&mut self, window: usize) {
+        self.reset();
+        self.state = State::Header;
+        self.window = window;
+        self.distances = LastDistances::UNKNOWN;
+    }
+
     pub(super) fn is_done(&self) -> bool {
         self.state == State::Done
+    }
+
+    /// Whether the input so far ends between two meta-blocks and at the end
+    /// of a byte.
+    #[cfg(feature = "std")]
+    pub(super) fn is_between_blocks(&self) -> bool {
+        self.state == State::Header && self.held == Held::default() && self.header.is_at_start()
     }
 
     /// The bytes that the current meta-block still makes, as far as this is
@@ -366,6 +418,7 @@ impl Core {
         let reach = output.reach(self.window);
         let distance = distance as usize;
         if distance <= reach {
+            output.check(output.at, distance)?;
             if is_new {
                 self.distances.push(distance as u32);
             }

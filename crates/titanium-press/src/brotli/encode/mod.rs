@@ -18,7 +18,7 @@ mod parallel;
 mod parse;
 mod segment;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 mod words;
 mod writer;
 
@@ -27,7 +27,9 @@ use alloc::vec::Vec;
 pub use level::Level;
 #[cfg(feature = "std")]
 pub use parallel::compress_parallel;
-use segment::Coder;
+pub(super) use segment::Coder;
+#[cfg(all(test, feature = "std"))]
+pub(super) use {command::Command, segment::Layout};
 
 /// A streaming Brotli encoder.
 ///
@@ -54,9 +56,11 @@ use segment::Coder;
 /// [`Level`] shows. The copies in a stripe never go back over its start,
 /// which makes the output about 0.1% larger, and between two stripes the
 /// stream has 21 bytes of metadata that tell where they are. Decoders skip
-/// that, but one that knows it can decode the stripes at the same time. Input
-/// that fits into one stripe has none of this, unless there is a
-/// [`flush`](Self::flush) at the end of the stripe.
+/// that, but with the feature `std` [`decompress_parallel`] can decode the
+/// stripes at the same time. Input that fits into one stripe has none of
+/// this, unless there is a [`flush`](Self::flush) at the end of the stripe.
+///
+/// [`decompress_parallel`]: super#threads
 pub struct Encoder {
     coder: Coder,
     /// Whether the header of the stream is written.

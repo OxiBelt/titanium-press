@@ -46,6 +46,7 @@ pub const TARGETS: &[Target] = &[
         crate::brotli_roundtrip,
         brotli_roundtrip,
     ),
+    ("brotli_parallel", crate::brotli_parallel, brotli_parallel),
     ("bzip2_decode", crate::bzip2_decode, bzip2_decode),
     ("bzip2_parallel", crate::bzip2_parallel, bzip2_parallel),
     ("bzip2_roundtrip", crate::bzip2_roundtrip, bzip2_roundtrip),
@@ -90,17 +91,22 @@ fn sample(len: usize) -> Vec<u8> {
         .collect()
 }
 
+/// Random numbers.
+fn noise(len: usize) -> impl Iterator<Item = u32> {
+    let mut state = 0x9e37_79b9_u32;
+    (0..len).map(move |_| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state
+    })
+}
+
 /// Random hexadecimal digits. After a block of them, the encoder does
 /// not take the shortest matches.
 fn digits(len: usize) -> Vec<u8> {
-    let mut state = 0x9e37_79b9_u32;
-    (0..len)
-        .map(|_| {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            b"0123456789abcdef"[state as usize % 16]
-        })
+    noise(len)
+        .map(|n| b"0123456789abcdef"[n as usize % 16])
         .collect()
 }
 
@@ -606,6 +612,49 @@ fn brotli_roundtrip() -> Vec<Vec<u8>> {
         put_short_field(&mut seed, [[].as_slice(), &[1, 50, 0], &[255, 7], &[3]][i]);
         put_short_field(&mut seed, [[].as_slice(), &[0b101], &[], &[0xff]][i]);
         seed.extend_from_slice(&sample([5000, 3000, 0, 700][i]));
+        seeds.push(seed);
+    }
+    seeds
+}
+
+fn brotli_parallel() -> Vec<Vec<u8>> {
+    let mut seeds = Vec::new();
+    // Data the harness compresses (mode 1), corrupts (2), truncates (4) or
+    // doubles (8), a bit more than one stripe of the level.
+    for (i, level) in [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 1, 1, 1]
+        .into_iter()
+        .enumerate()
+    {
+        let mut seed = vec![level];
+        match i % 3 {
+            0 => seed.extend_from_slice(&[1, 0x00, 0xc0, 0x00]),
+            1 => seed.push(191 + level % 2),
+            _ => seed.push(0),
+        }
+        seed.extend_from_slice(&[[1, 3, 5, 9][(i + i / 12) % 4], level, 9]);
+        // Three corruptions, then the truncation length.
+        seed.extend_from_slice(&[0, 5, 40, 0x10, 0, 90, 0x00, 0x81, 1, 2, 3, 4]);
+        seed.extend_from_slice(&[0, 0x40, 0x00]);
+        let len = match level {
+            0..5 => 5000,
+            5..10 => 3500,
+            _ => 6700,
+        };
+        seed.extend_from_slice(&sample(len));
+        seeds.push(seed);
+    }
+    // Data that the encoder stores, so that the metadata behind a stripe
+    // starts with a byte. The stream ends there (32), or it has no end (64),
+    // or the bytes that change are near there (16).
+    for mode in [1 | 32, 1 | 64, 1 | 2 | 16] {
+        let mut seed = vec![1, 0, mode, 1, 9];
+        seed.extend_from_slice(&[0, 0, 0, 1, 1, 0, 1, 1, 2, 0, 5, 1, 0, 0, 0]);
+        seed.extend(noise(5000).map(|n| (n >> 8) as u8));
+        seeds.push(seed);
+    }
+    for stream in BROTLI {
+        let mut seed = vec![0; 20];
+        seed.extend_from_slice(stream);
         seeds.push(seed);
     }
     seeds

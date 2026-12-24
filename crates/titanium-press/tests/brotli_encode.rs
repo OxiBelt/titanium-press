@@ -151,7 +151,9 @@ fn data_of_several_segments_round_trips() {
 mod threads {
     use std::num::NonZeroUsize;
 
-    use titanium_press::brotli::{Level, compress, compress_parallel};
+    use titanium_press::brotli::{
+        DecodeOptions, Level, compress, compress_parallel, decompress, decompress_parallel,
+    };
 
     use super::{SEGMENT, sample};
 
@@ -181,5 +183,49 @@ mod threads {
                 assert!(several == one, "{level:?} {len} {n}");
             }
         }
+    }
+
+    /// Checks that any number of threads gives the output of one, or its
+    /// error.
+    fn compare(name: &str, stream: &[u8], options: &DecodeOptions) {
+        let expected = decompress(stream, options);
+        for n in [1, 2, 5] {
+            let got = decompress_parallel(stream, options, threads(n));
+            assert!(
+                got == expected,
+                "{name} {n}: {:?} instead of {:?}",
+                got.map(|out| out.len()),
+                expected.as_ref().map(Vec::len),
+            );
+        }
+    }
+
+    /// A stream with a place for a second thread to start, whole, cut short,
+    /// damaged, followed by more bytes, and with a limit.
+    #[test]
+    fn decompression_gives_the_result_of_one_thread() {
+        let data = sample(100_000).repeat(190);
+        let level = Level::new(1).unwrap();
+        let stream = compress_parallel(&data, level, threads(4));
+        let options = DecodeOptions::default();
+        assert!(decompress(&stream, &options).unwrap() == data);
+        compare("whole", &stream, &options);
+        compare("cut", &stream[..stream.len() - 1], &options);
+        compare("half", &stream[..stream.len() / 2], &options);
+        compare("more", &[&stream[..], &[0]].concat(), &options);
+        for back in [3, 20, 1000] {
+            let mut damaged = stream.clone();
+            let at = damaged.len() - back;
+            damaged[at] ^= 0x10;
+            compare("damaged", &damaged, &options);
+        }
+        for less in [0, 1] {
+            let options = DecodeOptions {
+                max_output: Some(data.len() as u64 - less),
+            };
+            compare("limit", &stream, &options);
+        }
+        compare("short", &compress(&data[..5000], level), &options);
+        compare("empty", &[], &options);
     }
 }

@@ -115,7 +115,7 @@ impl Core {
         let postfix = block.postfix;
         let [literals, commands, distances] = &mut block.blocks;
         let window = self.window;
-        let older = output.window.len();
+        let older = output.window.len() + output.missing.len;
         let mut r = *reader;
         let mut at = output.at;
         let mut left = block.left;
@@ -242,13 +242,17 @@ impl Core {
                     Ok(left) => left,
                     Err(error) => break (State::Copy, Err(error.into())),
                 };
+                if command.copy + OVERRUN <= room && command.distance <= at {
+                    copy_chunked(output.bytes, at, command.distance, command.copy);
+                    at += command.copy;
+                    continue;
+                }
+                if let Err(error) = output.check(at, command.distance) {
+                    break (State::Copy, Err(error.into()));
+                }
                 if command.copy + OVERRUN <= room {
-                    if command.distance <= at {
-                        copy_chunked(output.bytes, at, command.distance, command.copy);
-                    } else {
-                        let (distance, copy) = (command.distance, command.copy);
-                        copy_from_window(output.bytes, at, distance, copy, output.window);
-                    }
+                    let (distance, copy) = (command.distance, command.copy);
+                    copy_from_window(output.bytes, at, distance, copy, output.window);
                     at += command.copy;
                     continue;
                 }

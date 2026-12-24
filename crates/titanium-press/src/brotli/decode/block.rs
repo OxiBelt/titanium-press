@@ -279,6 +279,14 @@ impl LastDistances {
         next: 0,
     };
 
+    /// Distances that are not known. They are so great that they stand for
+    /// words that no dictionary has, also with what a short code adds.
+    #[cfg(feature = "std")]
+    pub(super) const UNKNOWN: Self = Self {
+        ring: [1 << 30; 4],
+        next: 0,
+    };
+
     /// The last distance.
     #[inline(always)]
     pub(super) const fn last(&self) -> u32 {

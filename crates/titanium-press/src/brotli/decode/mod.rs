@@ -11,13 +11,18 @@ mod core;
 mod fast;
 mod header;
 mod huffman;
+#[cfg(feature = "std")]
+mod parallel;
 mod prefix;
 #[cfg(test)]
 mod tests;
 
 use alloc::vec::Vec;
 
-use self::core::{Core, Output};
+#[cfg(feature = "std")]
+pub use parallel::decompress_parallel;
+
+use self::core::{Core, Missing, Output};
 use crate::deflate::{DecodeError, HistoryPolicy, Progress, Status, Window, WindowTransfer};
 
 /// Options of the Brotli decoder.
@@ -110,6 +115,7 @@ impl Decoder {
             bytes: &mut output[..len],
             at: 0,
             window: &self.window,
+            missing: Missing::default(),
         };
         let mut consumed = 0;
         let status = match self.core.run(input, &mut consumed, &mut out) {
@@ -193,6 +199,7 @@ pub fn decompress(input: &[u8], options: &DecodeOptions) -> Result<Vec<u8>, Deco
             bytes: &mut out,
             at: written,
             window: &window,
+            missing: Missing::default(),
         };
         let status = core.run(input, &mut consumed, &mut output)?;
         written = output.at;

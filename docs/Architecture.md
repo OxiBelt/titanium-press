@@ -722,14 +722,36 @@ Decompression:
 
 ### Brotli
 
-`brotli::compress_parallel` does the same for Brotli, in
-`brotli/encode/parallel.rs`.
+`brotli::compress_parallel` and `brotli::decompress_parallel` do the same for
+Brotli, in `brotli/encode/parallel.rs` and `brotli/decode/parallel.rs`.
 
 - Compression: a job is one or more [segments](#brotli-encoder), more with
   the size of the input for each thread. A thread enters the window before a
   job into its tables first, at the higher levels up to 4 MiB, or 16 MiB at
   10 and 11, so jobs of several segments pay for that once. The outputs go to
   their places as with DEFLATE.
+- Decompression: Brotli leaves no room for the method used for DEFLATE. The
+  code of a literal can depend on the two bytes before it, so a thread that
+  does not know them cannot even find the ends of the symbols. Instead the
+  encoder makes stripes that decode without anything before them but the
+  position, the window size and those two bytes, which the marker says. The
+  last marker stands at the end of the stream and each one leads to the one
+  before, so the threads find them without a search.
+- A marker is untrusted. A thread decodes a stripe straight to its place in
+  the output, and it fails if a copy goes back before the stripe, if one of
+  the last distances is used before the stripe has set it, if the output does
+  not fill the place exactly, if input is left, or if the stream ends with
+  another stripe than the last one or not at all. In the end the two bytes
+  of each marker are compared with the output. If any of this fails, the
+  serial decoder decodes the whole stream. So a forged marker cannot change
+  the result, only cost up to about the time of one more decoding.
+- The place for the output is allocated before decoding, so the size that the
+  markers claim has to keep a ratio of at most 1024 to 1 to the input, and
+  the output limit. Beyond either, the serial decoder is used.
+- Streams of other encoders have no markers and are decoded on one thread.
+  The speed-up is at most the number of stripes. Other methods were tried or
+  worked out, among them a decoder that starts anywhere if the encoder does
+  not use contexts (2.4% larger), and copies that are filled in later.
 
 ## bzip2 on several threads
 

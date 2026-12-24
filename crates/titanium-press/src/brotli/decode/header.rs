@@ -105,6 +105,12 @@ impl HeaderReader {
         self.starts.clear();
     }
 
+    /// Whether nothing of the next header is read.
+    #[cfg(feature = "std")]
+    pub(super) fn is_at_start(&self) -> bool {
+        self.step == Step::Length
+    }
+
     /// Reads a header into `block`.
     pub(super) fn read(
         &mut self,
