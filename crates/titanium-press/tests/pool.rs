@@ -377,14 +377,21 @@ fn permits_and_queries_share_one_order() {
     });
 }
 
-/// An input that counts how many of its kind are in use at the same time.
-struct Counted(Arc<(AtomicUsize, AtomicUsize)>);
+/// An input that counts how many of its kind are in use at the same time. It
+/// waits until that has been true for as many as its second field says, but
+/// gives up after some seconds.
+struct Counted(Arc<(AtomicUsize, AtomicUsize)>, usize);
 
 impl AsRef<[u8]> for Counted {
     fn as_ref(&self) -> &[u8] {
         let (now, most) = &*self.0;
         most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-        thread::sleep(Duration::from_millis(1));
+        for _ in 0..5000 {
+            thread::sleep(Duration::from_millis(1));
+            if most.load(Ordering::SeqCst) >= self.1 {
+                break;
+            }
+        }
         b"input"
     }
 }
@@ -402,7 +409,7 @@ fn no_more_queries_run_than_allowed() {
         runtime().block_on(async {
             let pool = Pool::new(options(max));
             let encode = |i: i64| {
-                let input = Counted(Arc::clone(&counts));
+                let input = Counted(Arc::clone(&counts), max.min(2));
                 pool.encode(Encoding::Gzip(Level::DEFAULT), input, i % 3)
             };
             let queries: Vec<_> = (0..60_i64).map(encode).collect();
