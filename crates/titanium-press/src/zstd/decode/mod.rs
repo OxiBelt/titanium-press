@@ -23,8 +23,8 @@ pub struct DecodeOptions {
     pub max_output: Option<u64>,
     /// The largest window of a frame in bytes (default 128 MiB, 2^27);
     /// more is [`FormatError::WindowTooLarge`]. The streaming decoder needs
-    /// this much memory for a frame that has it. The window of a frame
-    /// that is a single segment is its content.
+    /// this much memory, and up to 1.5 MiB more, for a frame that has it.
+    /// The window of a frame that is a single segment is its content.
     ///
     /// [`FormatError::WindowTooLarge`]: super::FormatError::WindowTooLarge
     pub max_window: u64,

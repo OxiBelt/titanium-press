@@ -11,7 +11,10 @@ use common::text;
 use titanium_press::deflate::{self, DecodeError, Deflater, InflateOptions, Inflater, Level};
 use titanium_press::io::{DecodeReader, EncodeWriter};
 use titanium_press::stream::{Decode, Encode};
-use titanium_press::{gzip, zlib};
+use titanium_press::{gzip, zlib, zstd};
+
+/// A Zstandard frame of "hello" as a single raw block, without a checksum.
+const ZSTD_HELLO: &[u8] = b"\x28\xB5\x2F\xFD\x20\x05\x29\x00\x00hello";
 
 /// A source that gives `data` in pieces of the sizes it cycles through,
 /// with an error of the kind `error`, if any, before each piece.
@@ -169,29 +172,54 @@ fn reads_what_the_one_shot_decoders_decode() {
             gzip::Decoder::new,
         );
     }
+    check(ZSTD_HELLO, b"hello", zstd::Decoder::new);
 }
 
 #[test]
 fn leaves_what_follows_the_stream_in_the_source() {
-    fn check<D: Decode>(mut stream: Vec<u8>, decoder: D) {
+    fn check<D: Decode>(mut stream: Vec<u8>, decoder: impl Fn() -> D) {
         stream.extend_from_slice(b"rest");
-        let mut reader = DecodeReader::new(BufReader::new(&stream[..]), decoder);
-        assert_eq!(read_all(&mut reader, 9).unwrap(), b"hello");
-        let mut rest = String::new();
-        reader.into_inner().read_to_string(&mut rest).unwrap();
-        assert_eq!(rest, "rest");
+        // With small buffers the decoder still holds output after it has
+        // read the end of the stream.
+        for size in [1, 2, 9] {
+            let source = BufReader::new(&stream[..]);
+            let mut reader = DecodeReader::new(source, decoder());
+            assert_eq!(read_all(&mut reader, size).unwrap(), b"hello");
+            let mut rest = String::new();
+            reader.into_inner().read_to_string(&mut rest).unwrap();
+            assert_eq!(rest, "rest");
+        }
     }
     let level = Level::DEFAULT;
-    check(deflate::deflate(b"hello", level), Inflater::new());
-    check(zlib::compress(b"hello", level), zlib::Decoder::new());
+    check(deflate::deflate(b"hello", level), Inflater::new);
+    check(zlib::compress(b"hello", level), zlib::Decoder::new);
     let one_member = gzip::GzipOptions {
         multi_member: false,
         ..gzip::GzipOptions::default()
     };
-    check(
-        gzip::compress(b"hello", level),
-        gzip::Decoder::with_gzip_options(InflateOptions::default(), one_member),
-    );
+    check(gzip::compress(b"hello", level), || {
+        gzip::Decoder::with_gzip_options(InflateOptions::default(), one_member)
+    });
+    let one_frame = zstd::DecodeOptions {
+        multi_frame: false,
+        ..zstd::DecodeOptions::default()
+    };
+    check(ZSTD_HELLO.to_vec(), || {
+        zstd::Decoder::with_options(one_frame)
+    });
+}
+
+#[test]
+fn reads_zstandard_frames_to_the_end_of_the_source() {
+    let skippable = b"\x50\x2A\x4D\x18\x02\x00\x00\x00\xFF\xFF";
+    let mut stream = [ZSTD_HELLO, skippable, ZSTD_HELLO].concat();
+    let mut reader = DecodeReader::new(&stream[..], zstd::Decoder::new());
+    assert_eq!(read_all(&mut reader, 3).unwrap(), b"hellohello");
+
+    stream.extend_from_slice(b"rest");
+    let mut reader = DecodeReader::new(&stream[..], zstd::Decoder::new());
+    let error = read_all(&mut reader, 3).unwrap_err();
+    assert_eq!(cause(&error), Some(&DecodeError::TrailingData));
 }
 
 #[test]

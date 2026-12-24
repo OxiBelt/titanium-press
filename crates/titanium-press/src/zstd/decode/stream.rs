@@ -38,7 +38,9 @@ enum Stage {
 ///
 /// The decoder keeps the window of the frame, at most
 /// [`DecodeOptions::max_window`] bytes, and up to two blocks of 128 KiB
-/// more. Its memory grows with the output until then. It decodes whole
+/// more. Its memory grows with the output until then. The parts of the
+/// block in progress take about 1 MiB more at most: its input, if that came
+/// in pieces, its literals and its sequences. The decoder decodes whole
 /// blocks: a block that is not complete, or that exceeds a limit, gives no
 /// output.
 ///
@@ -140,6 +142,8 @@ impl Window {
         if !self.has_room(size) {
             let need = self.end + size + SLACK;
             let len = need.max(2 * self.memory.len()).min(self.memory_max);
+            // Not up to twice as much, as a vector would.
+            self.memory.reserve_exact(len - self.memory.len());
             self.memory.resize(len, 0);
             // At the largest size there may still be no room, but then
             // there is at the start.
@@ -244,10 +248,11 @@ impl Decoder {
     }
 
     /// Whether the decoder reads on if more input follows: always, unless
-    /// [`DecodeOptions::multi_frame`] is off and the first frame has ended.
+    /// [`DecodeOptions::multi_frame`] is off, the first frame has ended and
+    /// all of its output was taken.
     #[must_use]
     pub fn accepts_input(&self) -> bool {
-        self.options.multi_frame || self.stage != Stage::End
+        self.options.multi_frame || !self.is_done()
     }
 
     /// The bytes written to the caller so far, over all frames.

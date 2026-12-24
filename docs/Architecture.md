@@ -256,7 +256,9 @@ The streaming `Decoder` (`decode/stream`) decodes whole blocks into its own
 memory, from the caller's input if a block is complete there, and hands out
 the output from it. That memory grows with the output up to a window and
 two blocks. Then the output goes on at its start, and the end of the older
-output stays in reach until a whole window is after it.
+output stays in reach until a whole window is after it. The input of a
+block that came in pieces, its literals and its sequences take about 1 MiB
+more at most.
 
 Blocks decode to at most 128 KiB, or the window if that is smaller; both
 decoders refuse larger ones, matches that reach farther back than the

@@ -14,7 +14,7 @@
 //! | Zstandard | [`zstd::Decoder`] | |
 //!
 //! With the `tokio` feature, so do the decoders and encoders of a
-//! `pool::ContextPool`, for each of these formats.
+//! `pool::ContextPool`, for raw DEFLATE, zlib and gzip.
 //!
 //! ```
 //! use titanium_press::deflate::Level;
