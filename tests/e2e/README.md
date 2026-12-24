@@ -81,12 +81,12 @@ the order in which they note their start is not exact and not checked.
 
 The capability names are `compress:<format>`, `decompress:<format>` and,
 for both operations of the pools, `pool:<format>`. The peer reports all
-three for `gzip` and `zlib`, and the first two for `zstd`, `brotli`, `bzip2`
-and `lz4`; the other scenarios are pending.
+three for `gzip` and `zlib`, and the first two for `zstd`, `brotli`, `xz`,
+`bzip2` and `lz4`, whose scenarios with the pools are pending.
 The peer's commands are `compress <format>` and `decompress <format>`, from
 standard input to standard output. They stream through the crate's
 encoders and decoders with fixed-size buffers and compress at the default
-level; decompression reads every gzip member, Zstandard frame and bzip2
+level; decompression reads every gzip member, Zstandard frame and xz or bzip2
 stream and fails on truncated input and on bytes after the stream. When an
 operation lands, add it to `CAPABILITIES` and to the command in the same
 change; the harness unit tests check that every capability is one a

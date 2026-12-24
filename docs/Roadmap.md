@@ -71,8 +71,9 @@ The order is not fixed yet:
   threads for one call, with the `brotli_decode`, `brotli_roundtrip` and
   `brotli_parallel` fuzz targets and the capabilities `compress:brotli` and
   `decompress:brotli` of the end-to-end peer.
-- xz and LZMA2. The decoder and the encoder have landed
-  (`titanium_press::xz`).
+- xz and LZMA2. Landed: `xz` in `titanium-press`, also on several threads
+  for one call, with the `xz_decode` and `xz_encode` fuzz targets and the
+  capabilities `compress:xz` and `decompress:xz` of the end-to-end peer.
 - bzip2. The decoder and the encoder have landed (`titanium_press::bzip2`),
   both also for one call on several threads, with the `bzip2_decode`,
   `bzip2_parallel` and `bzip2_roundtrip` fuzz targets and the capabilities of
