@@ -6,6 +6,9 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: `lz4::decompress_parallel` decodes one input on several
+  threads, with the output or the error of `lz4::decompress`. It takes
+  frames with independent blocks apart, and inputs of several frames.
 - `titanium-press`: `lz4::compress_parallel` compresses one input on several
   threads, to the bytes of `lz4::compress`.
 - `titanium-press`: `lz4::compress` and the streaming `lz4::Encoder` write

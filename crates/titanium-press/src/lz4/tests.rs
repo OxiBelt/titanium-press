@@ -21,9 +21,9 @@ impl Random {
 
 /// Writes frames and keeps their data.
 #[derive(Clone, Default)]
-struct Frames {
-    stream: Vec<u8>,
-    data: Vec<u8>,
+pub(super) struct Frames {
+    pub(super) stream: Vec<u8>,
+    pub(super) data: Vec<u8>,
     header: Header,
     /// Where the output of the frame and the bytes of the block start.
     start: usize,
@@ -32,7 +32,7 @@ struct Frames {
 }
 
 impl Frames {
-    fn begin(&mut self, header: Header) {
+    pub(super) fn begin(&mut self, header: Header) {
         let flags = [
             (true, 6),
             (!header.linked_blocks, 5),
@@ -68,7 +68,7 @@ impl Frames {
     }
 
     /// Adds a sequence to the block, the last one without a match.
-    fn sequence(&mut self, literals: &[u8], copy: Option<(usize, usize)>) {
+    pub(super) fn sequence(&mut self, literals: &[u8], copy: Option<(usize, usize)>) {
         let run = literals.len();
         let code = copy.map_or(0, |(_, len)| len - MIN_MATCH);
         self.block
@@ -90,13 +90,13 @@ impl Frames {
         }
     }
 
-    fn end_block(&mut self) {
+    pub(super) fn end_block(&mut self) {
         let block = core::mem::take(&mut self.block);
         self.write_block(block.len() as u32, &block);
     }
 
     /// Adds a block of stored data.
-    fn stored(&mut self, data: &[u8]) {
+    pub(super) fn stored(&mut self, data: &[u8]) {
         self.data.extend_from_slice(data);
         self.write_block(data.len() as u32 | 1 << 31, data);
     }
@@ -111,7 +111,7 @@ impl Frames {
         self.block_start = self.data.len();
     }
 
-    fn end(&mut self) {
+    pub(super) fn end(&mut self) {
         self.stream.extend_from_slice(&[0; 4]);
         if self.header.content_checksum {
             let checksum = Xxh32::checksum(&self.data[self.start..]);
@@ -234,9 +234,22 @@ fn decode_split(
     }
 }
 
+/// Checks that jobs of several lengths on several threads give `expected`.
+#[cfg(feature = "std")]
+fn check_jobs(stream: &[u8], options: DecodeOptions, expected: &Result<Vec<u8>, DecodeError>) {
+    for (threads, job_room) in [(2, 1), (3, 5000), (2, 100_000)] {
+        let result = parallel::decode(stream, &options, threads, job_room);
+        assert!(result == *expected, "jobs of {job_room} bytes");
+    }
+}
+
+#[cfg(not(feature = "std"))]
+fn check_jobs(_: &[u8], _: DecodeOptions, _: &Result<Vec<u8>, DecodeError>) {}
+
 /// Checks that every way to decode `stream` gives `expected`.
 fn check(stream: &[u8], options: DecodeOptions, expected: &Result<Vec<u8>, DecodeError>) {
     assert!(decompress(stream, &options) == *expected);
+    check_jobs(stream, options, expected);
     for (input, output) in [
         (1, 100_000),
         (usize::MAX / 2, 1),
@@ -342,11 +355,11 @@ fn every_prefix_is_truncated_and_every_limit_is_exact() {
     let mut out = vec![0; frames.data.len()];
     let mut op = 0;
     for (at, byte) in frames.stream.iter().enumerate().take(4000) {
-        assert_eq!(
-            decode(&frames.stream[..at]).is_ok(),
-            decoder.is_done() && at > 0,
-            "{at}"
-        );
+        let expected = decode(&frames.stream[..at]);
+        assert_eq!(expected.is_ok(), decoder.is_done() && at > 0, "{at}");
+        if at % 5 == 0 {
+            check_jobs(&frames.stream[..at], DecodeOptions::default(), &expected);
+        }
         let progress = decoder.decompress(&[*byte], &mut out[op..]).unwrap();
         op += progress.produced;
     }
@@ -366,6 +379,7 @@ fn every_prefix_is_truncated_and_every_limit_is_exact() {
         };
         assert!(decompress(&frames.stream, &options) == expected, "{limit}");
         assert!(decode_split(&frames.stream, options, 100, 333) == expected);
+        check_jobs(&frames.stream, options, &expected);
     }
 }
 
@@ -569,6 +583,7 @@ fn damaged_frames_give_the_same_result_in_any_split() {
             let at = random.below(stream.len());
             stream[at] = random.below(256) as u8;
             let expected = decode(&stream);
+            check_jobs(&stream, DecodeOptions::default(), &expected);
             assert!(decode_split(&stream, DecodeOptions::default(), 60, 500) == expected);
             assert!(decode_split(&stream, DecodeOptions::default(), 5000, 70_000) == expected);
         }

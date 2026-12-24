@@ -76,6 +76,6 @@ The order is not fixed yet:
   both also for one call on several threads, with the `bzip2_decode`,
   `bzip2_parallel` and `bzip2_roundtrip` fuzz targets and the capabilities of
   the end-to-end peer.
-- LZ4 frame format. Decoding, and encoding at 12 levels and on several
-  threads, have landed (`titanium_press::lz4`), with the `lz4_decode` and
+- LZ4 frame format. Decoding, and encoding at 12 levels, have landed, both
+  also on several threads (`titanium_press::lz4`), with the `lz4_decode` and
   `lz4_roundtrip` fuzz targets and the scenarios of the Docker matrix.
