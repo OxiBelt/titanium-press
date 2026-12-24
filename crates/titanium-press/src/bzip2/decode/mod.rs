@@ -15,9 +15,11 @@ use alloc::vec::Vec;
 use super::crc::{Crc, combine};
 use super::{BLOCK_START, BLOCK_UNIT, FormatError, MAGIC, STREAM_END};
 use crate::deflate::{DecodeError, Progress, Status};
-use bits::{Bits, Left};
-use block::Block;
-use runs::{Expander, append, measure};
+pub(super) use bits::{Bits, Left};
+pub(super) use block::Block;
+#[cfg(feature = "std")]
+pub(super) use runs::Measure;
+pub(super) use runs::{Expander, append, measure};
 
 /// Options of the bzip2 decoders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -42,7 +44,7 @@ impl Default for DecodeOptions {
 
 /// Why a step of a decoder did not come to its end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stop {
+pub(super) enum Stop {
     /// It needs more input.
     Input,
     /// The input is not a bzip2 stream.
@@ -84,8 +86,16 @@ enum Event {
     End,
 }
 
+/// The most bytes of a block in the stream that `input` starts with; `None`
+/// if it does not have a whole and valid header.
+#[cfg(feature = "std")]
+pub(super) fn level(input: &[u8]) -> Option<usize> {
+    let digit = *input.strip_prefix(&MAGIC)?.first()?;
+    matches!(digit, b'1'..=b'9').then(|| usize::from(digit - b'0') * BLOCK_UNIT)
+}
+
 /// Reads streams block by block.
-struct Reader {
+pub(super) struct Reader {
     stage: Stage,
     /// Whether this stream follows another one.
     is_later: bool,
@@ -111,6 +121,22 @@ impl Reader {
             left: Left::default(),
             block: Block::new(),
         }
+    }
+
+    /// A reader that is at the bit `bit` of `input`, where a block or the end
+    /// of a stream starts, with the state after the blocks before it.
+    /// Returns it with the position of the next byte.
+    #[cfg(feature = "std")]
+    pub(super) fn at(input: &[u8], bit: u64, max_len: usize, checksum: u32) -> (Self, usize) {
+        let (left, pos) = Left::at(input, bit);
+        let reader = Self {
+            stage: Stage::Next,
+            max_len,
+            checksum,
+            left,
+            ..Self::new()
+        };
+        (reader, pos)
     }
 
     /// Starts over with a new input and the same memory.
@@ -367,9 +393,20 @@ fn check(is_cut: bool, expected: u32, actual: u32) -> Result<(), DecodeError> {
 /// not start another one, or if there are any with
 /// [`DecodeOptions::multi_stream`] off.
 pub fn decompress(input: &[u8], options: &DecodeOptions) -> Result<Vec<u8>, DecodeError> {
-    let mut reader = Reader::new();
     let mut out = Vec::new();
-    let mut pos = 0;
+    decode_rest(Reader::new(), input, 0, &mut out, options)?;
+    Ok(out)
+}
+
+/// Decodes `input` from `pos` on, where `reader` is, and appends the data to
+/// `out`, which has that of all blocks before.
+pub(super) fn decode_rest(
+    mut reader: Reader,
+    input: &[u8],
+    mut pos: usize,
+    out: &mut Vec<u8>,
+    options: &DecodeOptions,
+) -> Result<(), DecodeError> {
     loop {
         match reader.read(input, &mut pos)? {
             None => return Err(DecodeError::Truncated),
@@ -380,11 +417,11 @@ pub fn decompress(input: &[u8], options: &DecodeOptions) -> Result<Vec<u8>, Deco
                     .map_or(u64::MAX, |max| max - start as u64);
                 let text = reader.block.text();
                 out.reserve(text.len());
-                let is_cut = append(text, &mut out, room).ok_or(DecodeError::OutputLimit)?;
+                let is_cut = append(text, out, room).ok_or(DecodeError::OutputLimit)?;
                 let checksum = Crc::checksum(&out[start..]);
                 check(is_cut, reader.block.checksum(), checksum)?;
             }
-            Some(Event::End) if pos == input.len() => return Ok(out),
+            Some(Event::End) if pos == input.len() => return Ok(()),
             Some(Event::End) if !options.multi_stream => return Err(DecodeError::TrailingData),
             Some(Event::End) => {}
         }

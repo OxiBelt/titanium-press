@@ -74,6 +74,8 @@ pub(super) struct Parts {
     pub(super) table_count: usize,
     /// The code lengths of each table.
     pub(super) tables: Vec<Vec<u8>>,
+    /// How often the first one goes up and down again before it counts.
+    pub(super) detours: usize,
     /// The table of each group.
     pub(super) selectors: Vec<usize>,
     pub(super) symbols: Vec<usize>,
@@ -126,6 +128,7 @@ impl Parts {
             values,
             table_count: 2,
             tables: vec![flat, steep.collect()],
+            detours: 0,
             selectors: (0..groups).map(|i| i / 3 % 2).collect(),
             symbols,
         }
@@ -156,9 +159,11 @@ impl Parts {
             list[..=place].rotate_right(1);
             out.put((1 << (place + 1)) - 2, place as u32 + 1);
         }
-        for lengths in &self.tables {
+        for (i, lengths) in self.tables.iter().enumerate() {
             let mut len = lengths[0];
             out.put(len.into(), 5);
+            let detours = if i == 0 { self.detours } else { 0 };
+            (0..detours).for_each(|_| out.put(0b10_11, 4));
             for &next in lengths {
                 while len != next {
                     out.put(if len < next { 0b10 } else { 0b11 }, 2);

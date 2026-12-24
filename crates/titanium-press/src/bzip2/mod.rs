@@ -25,11 +25,15 @@
 mod crc;
 mod decode;
 mod error;
+#[cfg(feature = "std")]
+mod parallel;
 #[cfg(test)]
 mod testing;
 
 pub use decode::{DecodeOptions, Decoder, decompress};
 pub use error::FormatError;
+#[cfg(feature = "std")]
+pub use parallel::decompress_parallel;
 
 /// What a stream starts with, before the digit of its level.
 const MAGIC: [u8; 3] = *b"BZh";

@@ -124,6 +124,15 @@ sources = [
   "crates/titanium-press/src/checksum/crc32.rs",
 ]
 
+# Serial against parallel. The other modules have the target above.
+[targets.bzip2_parallel]
+topic = "bzip2"
+sources = [
+  "crates/titanium-press/src/bzip2/decode/**",
+  "crates/titanium-press/src/bzip2/parallel/**",
+  "crates/titanium-press/src/deflate/parallel/mod.rs",
+]
+
 # The std::io adapters over every format. The codecs under them have the
 # targets above.
 [targets.io_adapters]
