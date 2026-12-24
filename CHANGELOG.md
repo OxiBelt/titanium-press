@@ -21,6 +21,8 @@ published crate of the workspace (docs/Maintenance.md#releases).
 - Fuzzing: the `brotli_decode`, `brotli_roundtrip` and `brotli_parallel`
   targets check the Brotli decoder, the encoder and the functions that use
   several threads.
+- End-to-end tests: the Docker matrix checks Brotli against the reference
+  tool, both ways.
 - `titanium-press`: `bzip2::decompress_parallel` decodes one input on several
   threads, with the output or the error of `bzip2::decompress`. It works for
   the streams of any encoder that have more than one block and needs the
