@@ -11,7 +11,7 @@
 //! | raw DEFLATE | [`deflate::Inflater`] | [`deflate::Deflater`] |
 //! | zlib | [`zlib::Decoder`] | [`zlib::Encoder`] |
 //! | gzip | [`gzip::Decoder`] | [`gzip::Encoder`] |
-//! | Brotli | [`brotli::Decoder`] | |
+//! | Brotli | [`brotli::Decoder`] | [`brotli::Encoder`] |
 //!
 //! With the `tokio` feature, so do the decoders and encoders of a
 //! `pool::ContextPool`, for the first three of these formats.
@@ -176,6 +176,7 @@ macro_rules! encode {
 encode!(deflate::Deflater);
 encode!(zlib::Encoder);
 encode!(gzip::Encoder);
+encode!(brotli::Encoder);
 #[cfg(feature = "tokio")]
 encode!(pool::ContextEncoder);
 
@@ -227,6 +228,8 @@ mod tests {
             gzip::Encoder::new(level),
             gzip::Decoder::with_gzip_options(options, one_member),
         );
+        let level = brotli::Level::DEFAULT;
+        check(brotli::Encoder::new(level), brotli::Decoder::new());
     }
 
     #[test]
