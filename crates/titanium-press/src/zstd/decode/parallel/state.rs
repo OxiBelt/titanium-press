@@ -58,9 +58,8 @@ pub(super) struct Link {
     /// The number of the group.
     pub(super) group: usize,
     pub(super) drafts: Vec<Draft>,
-    /// The drafts before it in the set, from `base` in the output on.
-    pub(super) sources: Vec<Arc<Draft>>,
-    pub(super) base: usize,
+    /// The last draft before it in the set, if that is not known yet.
+    pub(super) last: Option<Arc<Draft>>,
 }
 
 /// A step that others wait for.
@@ -71,22 +70,28 @@ pub(super) enum Urgent<'i, 'o> {
     Find(Search),
 }
 
-/// Drafts in a row, for several threads.
-type Row = Arc<Vec<Arc<Draft>>>;
-
 /// Missing bytes for one thread to find.
 pub(super) struct Search {
     /// The number of the group.
     group: usize,
     pub(super) draft: Arc<Draft>,
     pub(super) runs: Range<usize>,
-    /// The drafts whose bytes are known.
-    pub(super) known: Row,
+    /// The drafts that have bytes of these runs.
+    pub(super) known: Vec<Arc<Draft>>,
+}
+
+/// A draft whose bytes are known, and its place in the output.
+struct Kept {
+    start: usize,
+    end: usize,
+    draft: Arc<Draft>,
 }
 
 /// A draft whose missing bytes are not all found.
 struct Pending {
     draft: Arc<Draft>,
+    /// The first of its missing runs that can be found.
+    first: usize,
     /// The number of its missing runs, from the first one on, that no thread
     /// has taken.
     left: usize,
@@ -240,10 +245,7 @@ pub(super) struct State<'i, 'o> {
     end: Option<End<'o>>,
     /// The drafts whose bytes are known. They have at least all bytes after
     /// the final pieces up to the end of the last one.
-    drafts: VecDeque<Arc<Draft>>,
-    /// These drafts, for threads that look for missing bytes. It may have
-    /// some more that are not needed any longer.
-    row: Option<Row>,
+    drafts: VecDeque<Kept>,
     /// The tasks that no thread has taken.
     tasks: VecDeque<Task<'o>>,
 
@@ -372,7 +374,6 @@ impl<'i, 'o> State<'i, 'o> {
                 parts: Vec::new(),
             }),
             drafts: VecDeque::new(),
-            row: None,
             tasks: VecDeque::new(),
             checksum,
             hashing: false,
@@ -409,7 +410,6 @@ impl<'i, 'o> State<'i, 'o> {
     /// The missing bytes that can be found: the number of the group, that of
     /// its draft, and the runs.
     fn searches(&self) -> impl Iterator<Item = (usize, usize, Range<usize>)> {
-        let known = self.known();
         let groups = (self.groups.first..)
             .zip(&self.groups.entries)
             .take(self.plan.early);
@@ -420,7 +420,7 @@ impl<'i, 'o> State<'i, 'o> {
             };
             let drafts = drafts.into_iter().flatten().enumerate();
             drafts.filter_map(move |(index, pending)| {
-                let runs = pending.draft.unknown(known)..pending.left;
+                let runs = pending.first..pending.left;
                 // A few of them wait until there are more, or the last ones.
                 let enough = runs.start == 0 || runs.len() >= self.plan.runs;
                 (enough && !runs.is_empty()).then_some((number, index, runs))
@@ -523,19 +523,29 @@ impl<'i, 'o> State<'i, 'o> {
             return Some(Urgent::Write(group, place, end));
         }
         let (group, index, runs) = self.searches().next()?;
-        let drafts = &self.drafts;
-        let row = (self.row).get_or_insert_with(|| Arc::new(drafts.iter().cloned().collect()));
-        let known = row.clone();
         let Step::Drafted(drafts) = &mut self.groups.get_mut(group)?.step else {
             return None;
         };
         let pending = drafts.get_mut(index)?;
         pending.left = runs.start.max(runs.end.saturating_sub(self.plan.runs));
         pending.busy += 1;
+        let runs = pending.left..runs.end;
+        let draft = pending.draft.clone();
+        // Only those that have some of the bytes.
+        let from = draft.sources(&runs);
+        let last = self.pieces.len() * PIECE;
+        let mut known = Vec::new();
+        if from.end > last {
+            let start = from.start.max(last);
+            let first = self.drafts.partition_point(|kept| kept.end <= start);
+            let end = self.drafts.partition_point(|kept| kept.start < from.end);
+            let drafts = self.drafts.range(first..end.max(first));
+            known.extend(drafts.map(|kept| kept.draft.clone()));
+        }
         Some(Urgent::Find(Search {
             group,
-            draft: pending.draft.clone(),
-            runs: pending.left..runs.end,
+            draft,
+            runs,
             known,
         }))
     }
@@ -613,15 +623,12 @@ impl<'i, 'o> State<'i, 'o> {
     /// Takes the next group whose drafts can be linked, if there is one.
     fn next_link(&mut self) -> Option<Link> {
         let group = self.links.pop_front()?;
-        let known = self.known();
-        let first = (group - group % self.plan.set).max(self.groups.first);
-        // What is known needs no steps in between.
-        let base = self.groups.get_mut(first)?.place.start.max(known);
-        let mut sources = Vec::new();
-        for number in first..group {
-            if let Step::Drafted(drafts) = &self.groups.get_mut(number)?.step {
-                sources.extend(drafts.iter().map(|pending| pending.draft.clone()));
-            }
+        let mut last = None;
+        if !group.is_multiple_of(self.plan.set)
+            && let Some(before) = self.groups.get_mut(group - 1)
+            && let Step::Drafted(drafts) = &before.step
+        {
+            last = drafts.back().map(|pending| pending.draft.clone());
         }
         let step = &mut self.groups.get_mut(group)?.step;
         let Step::Loose(drafts) = mem::replace(step, Step::Taken) else {
@@ -630,14 +637,14 @@ impl<'i, 'o> State<'i, 'o> {
         Some(Link {
             group,
             drafts,
-            sources,
-            base,
+            last,
         })
     }
 
     /// Notes that the drafts of a group are linked.
     pub(super) fn linked(&mut self, number: usize, drafts: Vec<Arc<Draft>>) {
         let drafts = drafts.into_iter().map(|draft| Pending {
+            first: draft.missing(),
             left: draft.missing(),
             draft,
             busy: 0,
@@ -647,6 +654,19 @@ impl<'i, 'o> State<'i, 'o> {
             self.may_link(number + 1);
         }
         self.go_on();
+        self.look_again();
+    }
+
+    /// Notes which missing runs of the first groups can be found.
+    fn look_again(&mut self) {
+        let known = self.known();
+        for group in self.groups.entries.iter_mut().take(self.plan.early) {
+            if let Step::Drafted(drafts) = &mut group.step {
+                for pending in drafts {
+                    pending.first = pending.draft.unknown(known);
+                }
+            }
+        }
     }
 
     /// Notes that a group can be linked, if it can be now.
@@ -735,10 +755,9 @@ impl<'i, 'o> State<'i, 'o> {
     /// not if that is malformed.
     pub(super) fn wrote(&mut self, mut out: End<'o>, end: Option<usize>) {
         // The bytes in drafts are written, too.
-        for draft in mem::take(&mut self.drafts) {
-            self.final_now(draft);
+        for kept in mem::take(&mut self.drafts) {
+            self.final_now(kept.draft);
         }
-        self.forget_row();
         if let Some(end) = end {
             let count = end / PIECE - out.index;
             let (full, rest) = mem::take(&mut out.out).split_at_mut(count * PIECE);
@@ -754,11 +773,14 @@ impl<'i, 'o> State<'i, 'o> {
         }
         self.end = Some(out);
         self.go_on();
+        self.look_again();
     }
 
     /// Goes on with the first groups that are in drafts, up to the first
-    /// draft whose missing bytes are not all found.
-    fn go_on(&mut self) {
+    /// draft whose missing bytes are not all found. Returns whether more
+    /// bytes are known now.
+    fn go_on(&mut self) -> bool {
+        let mut new = false;
         let mut known = self.known();
         while let Some(end) = &mut self.end
             && let Some(group) = self.groups.entries.front_mut()
@@ -774,7 +796,7 @@ impl<'i, 'o> State<'i, 'o> {
                 Arc::new(draft)
             } else if let Some(first) = drafts.front() {
                 if first.left > 0 || first.busy > 0 {
-                    return;
+                    return new;
                 }
                 let draft = first.draft.clone();
                 drafts.pop_front();
@@ -788,9 +810,14 @@ impl<'i, 'o> State<'i, 'o> {
                 continue;
             };
             known = draft.end;
-            self.drafts.push_back(draft);
-            self.forget_row();
+            new = true;
+            self.drafts.push_back(Kept {
+                start: draft.start,
+                end: draft.end,
+                draft,
+            });
         }
+        new
     }
 
     /// Notes that missing bytes are found.
@@ -804,21 +831,11 @@ impl<'i, 'o> State<'i, 'o> {
             }
         }
         self.recycle(search.draft);
-        self.forget(search.known);
-        self.go_on();
-    }
-
-    /// Notes that the drafts whose bytes are known are not the same any more.
-    fn forget_row(&mut self) {
-        if let Some(row) = self.row.take() {
-            self.forget(row);
-        }
-    }
-
-    /// Takes the memory of drafts if no thread uses it any more.
-    fn forget(&mut self, drafts: Row) {
-        for draft in Arc::into_inner(drafts).into_iter().flatten() {
+        for draft in search.known {
             self.recycle(draft);
+        }
+        if self.go_on() {
+            self.look_again();
         }
     }
 
@@ -852,8 +869,8 @@ impl<'i, 'o> State<'i, 'o> {
             self.full.pop_front();
         }
         let known = self.pieces.len() * PIECE;
-        while let Some(draft) = self.drafts.pop_front_if(|draft| draft.end <= known) {
-            self.final_now(draft);
+        while let Some(kept) = self.drafts.pop_front_if(|kept| kept.end <= known) {
+            self.final_now(kept.draft);
         }
     }
 
@@ -865,7 +882,13 @@ impl<'i, 'o> State<'i, 'o> {
 
     /// Takes the memory of a draft if no thread uses it any more.
     pub(super) fn recycle(&mut self, draft: Arc<Draft>) {
-        self.spare.extend(Arc::into_inner(draft));
+        if let Some(mut draft) = Arc::into_inner(draft) {
+            let mates = draft.take_mates();
+            self.spare.push(draft);
+            for draft in mates {
+                self.recycle(draft);
+            }
+        }
     }
 
     /// The memory for a draft.

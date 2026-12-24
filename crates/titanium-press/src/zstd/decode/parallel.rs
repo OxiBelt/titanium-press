@@ -38,11 +38,11 @@ mod walk;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 use core::{hint, mem};
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::Condvar;
 use std::time::Instant;
 
 use group::{Before, Worker, draft, write};
-use knobs::{Held, Kind, Timer, env, lock};
+use knobs::{Held, Kind, Shared, Timer, env, lock};
 use state::{Plan, RUNS, State, Urgent, Work};
 use target::{Earlier, PIECE, link};
 
@@ -172,7 +172,6 @@ pub(super) fn decode(
     }
 
     let state = run.state.into_inner();
-    let state = state.unwrap_or_else(PoisonError::into_inner);
     *front = state.front;
     *checksum = state.checksum;
     state.needed
@@ -182,7 +181,7 @@ pub(super) fn decode(
 struct Run<'i, 'o> {
     window: usize,
     portion: usize,
-    state: Mutex<State<'i, 'o>>,
+    state: Shared<State<'i, 'o>>,
     /// Told when there is work for a thread that waits, or the end.
     wake: Condvar,
     /// Whether there is work that others wait for. Threads look at this in
@@ -201,7 +200,7 @@ impl<'i, 'o> Run<'i, 'o> {
         Self {
             window,
             portion,
-            state: Mutex::new(state),
+            state: Shared::new(state),
             wake: Condvar::new(),
             urgent: AtomicBool::new(false),
             ready: AtomicBool::new(true),
@@ -319,11 +318,11 @@ impl<'i, 'o> Run<'i, 'o> {
                 state
             }
             Work::Link(work) => {
-                let (drafts, sources, base) = (work.drafts, work.sources, work.base);
-                let (drafts, sources) = link(drafts, sources, base, &mut worker.missing);
+                let last = work.last;
+                let drafts = link(work.drafts, last.as_ref(), &mut worker.missing);
                 let mut state = lock(&self.state);
                 state.linked(work.group, drafts);
-                for draft in sources {
+                if let Some(draft) = last {
                     state.recycle(draft);
                 }
                 state
@@ -512,7 +511,6 @@ mod tests {
                 let threads_run = Run::new(state, header.window as usize, plan.portion);
                 run(&threads_run, threads, &mut below);
                 let state = threads_run.state.into_inner();
-                let state = state.unwrap_or_else(PoisonError::into_inner);
                 (front, checksum) = (state.front, state.checksum);
                 let Some(needed) = state.needed else {
                     break;

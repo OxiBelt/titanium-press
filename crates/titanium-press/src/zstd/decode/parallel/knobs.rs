@@ -4,9 +4,10 @@
 use alloc::string::String;
 use core::cell::Cell;
 use core::fmt::Write;
+use core::hint::spin_loop;
 use core::ops::{Deref, DerefMut};
-use core::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Instant;
 
 use super::Work;
@@ -120,20 +121,68 @@ pub(super) fn print(threads: usize, start: Instant) {
     std::eprintln!("{line}");
 }
 
+/// The state, and whether a thread has it.
+pub(super) struct Shared<T> {
+    state: Mutex<T>,
+    held: AtomicBool,
+    /// How often a thread looks whether it can have it before it sleeps.
+    spin: usize,
+}
+
+impl<T> Shared<T> {
+    pub(super) fn new(state: T) -> Self {
+        Self {
+            state: Mutex::new(state),
+            held: AtomicBool::new(false),
+            spin: env("TP_SPIN", 1000),
+        }
+    }
+
+    pub(super) fn into_inner(self) -> T {
+        let state = self.state.into_inner();
+        state.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn get(&self) -> MutexGuard<'_, T> {
+        for _ in 0..self.spin {
+            if !self.held.load(Ordering::Relaxed) {
+                match self.state.try_lock() {
+                    Ok(guard) => return guard,
+                    Err(TryLockError::Poisoned(error)) => return error.into_inner(),
+                    Err(TryLockError::WouldBlock) => {}
+                }
+            }
+            spin_loop();
+        }
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// The state while a thread has it.
 pub(super) struct Held<'a, T> {
     guard: Option<MutexGuard<'a, T>>,
+    held: &'a AtomicBool,
     _timer: Option<Timer>,
 }
 
 /// Waits for the state.
-pub(super) fn lock<T>(state: &Mutex<T>) -> Held<'_, T> {
+pub(super) fn lock<T>(state: &Shared<T>) -> Held<'_, T> {
     let timer = Timer::new(Kind::Lock);
-    let guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+    let guard = state.get();
+    state.held.store(true, Ordering::Relaxed);
     drop(timer);
     Held {
         guard: Some(guard),
+        held: &state.held,
         _timer: Some(Timer::new(Kind::Held)),
+    }
+}
+
+impl<T> Drop for Held<'_, T> {
+    fn drop(&mut self) {
+        if self.guard.is_some() {
+            self.held.store(false, Ordering::Relaxed);
+        }
     }
 }
 
@@ -141,11 +190,15 @@ impl<'a, T> Held<'a, T> {
     /// Sleeps until there is a call.
     pub(super) fn wait(mut self, wake: &Condvar) -> Self {
         let guard = self.guard.take();
+        let held = self.held;
+        held.store(false, Ordering::Relaxed);
         drop(self);
         let _timer = Timer::new(Kind::Wait);
         let guard = guard.map(|guard| wake.wait(guard).unwrap_or_else(PoisonError::into_inner));
+        held.store(true, Ordering::Relaxed);
         Self {
             guard,
+            held,
             _timer: Some(Timer::new(Kind::Held)),
         }
     }

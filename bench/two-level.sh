@@ -60,33 +60,31 @@ explore)
       m() { measure "$1" 8,12,16,20,24,30 5 "$file" "${@:2}"; }
       m main
       m 1 TP_SET=1
-      m 1-every TP_SET=1 TP_EVERY=2000
-      m 1-every-runs512 TP_SET=1 TP_EVERY=2000 TP_RUNS=512
-      m 1-every-runs256 TP_SET=1 TP_EVERY=2000 TP_RUNS=256
-      m 1-spin TP_SET=1 TP_LOOKING=30 TP_LOOK=1000
-      m 1-every-runs256-spin TP_SET=1 TP_EVERY=2000 TP_RUNS=256 \
-        TP_LOOKING=30 TP_LOOK=1000
+      m 1-nospin TP_SET=1 TP_SPIN=0
+      m 1-early8 TP_SET=1 TP_EARLY=8
+      m 1-runs512 TP_SET=1 TP_RUNS=512
+      m 1-portion256 TP_SET=1 TP_PORTION=262144
+      m 1-portion512 TP_SET=1 TP_PORTION=524288
       m 2 TP_SET=2
       m 3 TP_SET=3
       m 4 TP_SET=4
       m 6 TP_SET=6
       m 8 TP_SET=8
-      m 12 TP_SET=12
+      m 4-nospin TP_SET=4 TP_SPIN=0
+      m 4-every TP_SET=4 TP_EVERY=2000
+      m 4-runs512 TP_SET=4 TP_RUNS=512
+      m 4-runs2048 TP_SET=4 TP_RUNS=2048
+      m 4-early16 TP_SET=4 TP_EARLY=16
+      m 2-ahead175 TP_SET=2 TP_AHEAD=175
       m 4-ahead175 TP_SET=4 TP_AHEAD=175
       m 4-ahead250 TP_SET=4 TP_AHEAD=250
-      m 8-ahead175 TP_SET=8 TP_AHEAD=175
       m 8-ahead250 TP_SET=8 TP_AHEAD=250
-      m 4-early4 TP_SET=4 TP_EARLY=4
-      m 4-early16 TP_SET=4 TP_EARLY=16
-      m 4-every TP_SET=4 TP_EVERY=2000
-      m 4-every-runs512 TP_SET=4 TP_EVERY=2000 TP_RUNS=512
-      m 4-spin TP_SET=4 TP_LOOKING=30 TP_LOOK=1000
     done
   done
   table
   ;;
 times)
-  for set in 1 2 4 8; do
+  for set in 1 2 4 6; do
     for threads in 8 16 24 30; do
       echo "== set $set, silesia.3.zst"
       flock "$lock" env TP_TIMES=1 TP_SET=$set ./bench-two \

@@ -217,3 +217,132 @@ fn stats() {
         }
     }
 }
+
+/// The time of each step on one thread, while the drafts of `LAG` groups are
+/// on the way, so that they are not in the first caches.
+#[test]
+#[ignore]
+fn stages() {
+    use super::PIECE;
+    use super::target::{Earlier, link};
+    use alloc::collections::VecDeque;
+    use alloc::sync::Arc;
+    use std::time::Instant;
+
+    let lag: usize = std::env::var("LAG").map_or(16, |v| v.parse().unwrap());
+    let set: usize = std::env::var("SET").map_or(4, |v| v.parse().unwrap());
+    let rounds: usize = std::env::var("ROUNDS").map_or(3, |v| v.parse().unwrap());
+    for path in std::env::var("FILES").unwrap().split(' ') {
+        let input = std::fs::read(path).unwrap();
+        let options = DecodeOptions {
+            max_window: 1 << 31,
+            ..Default::default()
+        };
+        let out = decompress(&input, &options).unwrap();
+        let Parsed::Header(Header::Frame(header), start) = read_header(&input).unwrap() else {
+            panic!()
+        };
+        let window = header.window as usize;
+        let pieces: Vec<_> = out.as_chunks::<PIECE>().0.iter().collect();
+        let mut best = [f64::MAX; 5];
+        let (mut count, mut runs) = (0, [0; 2]);
+        let mut worker = Worker::new();
+        let mut spare: Vec<Draft> = Vec::new();
+        let mut memories = Vec::new();
+        for _ in 0..rounds {
+            let mut times = [0.0; 5];
+            (count, runs) = (0, [0; 2]);
+            let mut front = Front::new(&input, start, header.block_max());
+            // Linked drafts of the groups on the way, and where these start.
+            let mut way: VecDeque<(usize, usize, Vec<Arc<Draft>>)> = VecDeque::new();
+            let mut buffer = alloc::vec![0; 64 << 20];
+            while !front.walk.ended {
+                let blocks = front.walk.next(PORTION).unwrap();
+                let t = Instant::now();
+                let memory = memories.pop().unwrap_or_default();
+                let groups = worker.decode(&blocks, 2 * PORTION, memory, || ());
+                times[0] += t.elapsed().as_secs_f64();
+                for group in groups.unwrap() {
+                    let place = front.place;
+                    front.place = place.after(&group);
+                    let known = way.front().map_or(place.start, |way| way.1);
+                    let mut before = Before {
+                        pieces: pieces[..known / PIECE].to_vec(),
+                    };
+                    let t = Instant::now();
+                    let free = core::cell::RefCell::new(&mut spare);
+                    let new = || free.borrow_mut().pop().unwrap_or_default();
+                    let every = (1 << 20, |_: &mut Before<'_>| ());
+                    let drafts = draft(&group, place, window, &mut before, |_| (), every, new);
+                    let drafts = drafts.unwrap();
+                    times[1] += t.elapsed().as_secs_f64();
+                    runs[0] += drafts.iter().map(Draft::missing).sum::<usize>();
+                    let last = way.back().filter(|_| count % set > 0);
+                    let last = last.and_then(|way| way.2.last().cloned());
+                    let t = Instant::now();
+                    let drafts = link(drafts, last.as_ref(), &mut worker.missing);
+                    times[2] += t.elapsed().as_secs_f64();
+                    runs[1] += drafts.iter().map(|d| d.missing()).sum::<usize>();
+                    way.push_back((count, place.start, drafts));
+                    count += 1;
+                    memories.push(group.into_memory());
+                    // Find those of the group in the middle, and fill the
+                    // output from the last one.
+                    if let Some(middle) = way.len().checked_sub(lag / 2) {
+                        let rows: Vec<_> = way
+                            .iter()
+                            .take(middle)
+                            .flat_map(|way| way.2.clone())
+                            .collect();
+                        let pieces = &pieces[..known / PIECE];
+                        let mut drafts = rows;
+                        // The bytes between the pieces and the drafts.
+                        let end = pieces.len() * PIECE;
+                        if end < known {
+                            let mut part = Draft::default();
+                            part.copy_from(end, &out[end..known]);
+                            drafts.insert(0, Arc::new(part));
+                        }
+                        let own = way.get(middle).map(|way| way.2.clone());
+                        for draft in own.into_iter().flatten() {
+                            let t = Instant::now();
+                            let earlier = Earlier::new(pieces, &drafts);
+                            draft.find(&earlier, 0..draft.missing());
+                            times[3] += t.elapsed().as_secs_f64();
+                            drop(earlier);
+                            drafts.push(draft);
+                        }
+                    }
+                    if way.len() >= lag
+                        && let Some((_, _, drafts)) = way.pop_front()
+                    {
+                        for draft in drafts {
+                            let len = draft.end - draft.start;
+                            let at = draft.start % (32 << 20);
+                            let out_ = &mut buffer[at..at + len];
+                            let t = Instant::now();
+                            draft.look_up(draft.start, out_);
+                            times[4] += t.elapsed().as_secs_f64();
+                            assert!(out_ == &out[draft.start..draft.end]);
+                            spare.extend(Arc::into_inner(draft));
+                        }
+                    }
+                }
+            }
+            for (best, time) in best.iter_mut().zip(times) {
+                *best = best.min(time);
+            }
+        }
+        let ms = best.map(|time| time * 1e3);
+        println!(
+            "{path}: decode {:.1} draft {:.1} link {:.1} find {:.1} fill {:.1} ms; {count} groups, {:.0} and {:.0} runs",
+            ms[0],
+            ms[1],
+            ms[2],
+            ms[3],
+            ms[4],
+            runs[0] as f64 / count as f64,
+            runs[1] as f64 / count as f64,
+        );
+    }
+}
