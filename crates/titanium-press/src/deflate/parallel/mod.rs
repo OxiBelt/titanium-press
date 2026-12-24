@@ -14,7 +14,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 pub(crate) use decode::inflate;
-pub(crate) use encode::{Piece, compress, job_len, join_jobs, splits};
+pub(crate) use encode::{Piece, compress, join_jobs, splits};
 
 /// Runs `work` on `threads` threads at the same time, one of which is the
 /// calling one. If the system does not give that many, the others do the

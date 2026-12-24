@@ -41,12 +41,12 @@ pub(crate) fn splits(len: usize, level: Level, threads: NonZeroUsize) -> bool {
 }
 
 /// The input of a job when `threads` threads compress `len` bytes: whole
-/// segments of `segment` bytes. The bookkeeping takes as long for a long job
-/// as for a short one. So it keeps the same share of the time for any number
-/// of threads, and the throughput has no upper limit of its own.
-pub(crate) fn job_len(len: usize, threads: usize, segment: usize) -> usize {
-    let enough = len / segment / threads.saturating_mul(JOBS_PER_THREAD).max(1);
-    segment * enough.clamp(1, 1 + threads / THREADS_PER_SEGMENT)
+/// segments. The bookkeeping takes as long for a long job as for a short
+/// one. So it keeps the same share of the time for any number of threads,
+/// and the throughput has no upper limit of its own.
+fn job_len(len: usize, threads: usize) -> usize {
+    let enough = len / SEGMENT_LEN / threads.saturating_mul(JOBS_PER_THREAD).max(1);
+    SEGMENT_LEN * enough.clamp(1, 1 + threads / THREADS_PER_SEGMENT)
 }
 
 /// The output of a job.
@@ -114,7 +114,7 @@ pub(crate) fn compress<C: Check>(
     // The part of it that stays empty is never touched, so it takes no
     // memory where the system hands out zeroed pages on demand.
     let room = header.len() + bound(input.len()) + trailer;
-    let job = job_len(input.len(), threads.get(), SEGMENT_LEN);
+    let job = job_len(input.len(), threads.get());
     compress_into(vec![0; room], header, input, level, threads.get(), job)
 }
 
@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn jobs_get_longer_with_many_threads() {
         let segments = |len: usize, threads| {
-            let job = job_len(len, threads, SEGMENT_LEN);
+            let job = job_len(len, threads);
             assert_eq!(job % SEGMENT_LEN, 0);
             job / SEGMENT_LEN
         };

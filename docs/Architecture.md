@@ -307,9 +307,13 @@ history are in the rows already, in the same order as if they had just been
 inserted, and older ones are not used.
 
 `zstd::compress_parallel` does that, with the scheduling of the DEFLATE
-functions ([below](#several-threads)): each thread takes the next segment,
-compresses it on its own, and copies the output to its place once all
-lengths before it are known.
+functions ([below](#several-threads)): each thread takes the next job, some
+segments in a row, compresses it on its own, and copies the output to its
+place once all lengths before it are known. At the start of a job the
+thread has to go over the history again, which the encoder of one thread
+saves from level 5 on. So a job has up to four segments while there is much
+input left. The last ones have one, so that the threads end at about the
+same time.
 
 A decoder does not notice any of this: the frame has one window, and
 matches just do not reach behind the history at the start of a segment. An
