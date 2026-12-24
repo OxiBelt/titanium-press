@@ -78,7 +78,10 @@ const MAX_KEY: usize = 256;
 struct Table {
     key: usize,
     bits: u32,
-    rows: Vec<Row>,
+    /// The entries. The first row begins at `start`, at a multiple of its
+    /// size in memory.
+    words: Vec<u32>,
+    start: usize,
     /// The first position that is not entered.
     next: usize,
 }
@@ -189,10 +192,15 @@ impl Table {
         // As many entries as positions, within the bounds of the shape.
         let need = positions.div_ceil(WAYS).next_power_of_two();
         let bits = need.ilog2().clamp(6, shape.bits);
+        // Zeros of a number type can come from the system as they are, so
+        // rows that are never used cost nothing.
+        let words = vec![0; (WAYS << bits) + WAYS - 1];
+        let start = words.as_ptr().align_offset(size_of::<Row>());
         Self {
             key: shape.key,
             bits,
-            rows: vec![Row([0; WAYS]); 1 << bits],
+            start: if start < WAYS { start } else { 0 },
+            words,
             next: 0,
         }
     }
@@ -243,15 +251,16 @@ impl Table {
         mut visit: impl FnMut(usize, u32, Row),
     ) {
         let shift = 64 - self.bits - TAG_BITS;
-        let mask = self.rows.len() - 1;
-        let rows = &mut self.rows[..=mask];
+        let mask = (1 << self.bits) - 1;
+        let rows = self.words[self.start..].as_chunks_mut::<WAYS>().0;
+        let rows = &mut rows[..=mask];
         for i in range {
             let hash = hash(i) >> shift;
             let row = &mut rows[(hash >> TAG_BITS) as usize & mask];
             let entry = (first + i as u32) | (hash as u32) << POSITION_BITS;
-            let before = *row;
-            row.0.copy_within(..WAYS - 1, 1);
-            row.0[0] = entry;
+            let before = Row(*row);
+            row.copy_within(..WAYS - 1, 1);
+            row[0] = entry;
             visit(i, entry, before);
         }
     }
@@ -301,7 +310,7 @@ impl Finder {
         let origin = first.unwrap_or(0) as i64 - self.window as i64 - 1;
         let by = u32::try_from(origin - self.origin).unwrap_or(POSITION);
         for table in &mut self.tables {
-            for entry in table.rows.iter_mut().flat_map(|row| &mut row.0) {
+            for entry in &mut table.words {
                 *entry = (*entry & !POSITION) | (*entry & POSITION).saturating_sub(by);
             }
         }
@@ -480,11 +489,12 @@ mod tests {
 
     /// How far in front of `end` the entries of each row are that lie in the
     /// window and in the data.
-    fn entries(finder: &Finder, end: usize) -> Vec<Vec<i64>> {
+    fn entries<'a>(finder: &'a Finder, end: usize) -> Vec<Vec<i64>> {
         let last = end as i64 - finder.origin;
-        let rows = finder.tables.iter().flat_map(|table| &table.rows);
-        let row = |row: &Row| {
-            let positions = row.0.iter().map(|entry| i64::from(entry & POSITION));
+        let rows = |table: &'a Table| table.words[table.start..].as_chunks::<WAYS>().0;
+        let rows = finder.tables.iter().flat_map(rows);
+        let row = |row: &[u32; WAYS]| {
+            let positions = row.iter().map(|entry| i64::from(entry & POSITION));
             positions
                 .filter(|&position| position != 0)
                 .map(|position| last - position)
