@@ -136,12 +136,17 @@ impl Coder {
         &self.layout
     }
 
-    /// Gets ready for segments anywhere behind those that this coder wrote.
-    /// The last of these ended at a byte boundary. The marker of a stripe
-    /// that starts in front of the next segment counts only from there on.
+    /// Gets ready for a segment anywhere in the same input, which starts at
+    /// `start`. The last one that this coder wrote ended at `end`. A marker
+    /// behind the next segment counts only from the start of that one on.
     #[cfg(feature = "std")]
-    pub(in crate::brotli) const fn start_job(&mut self) {
+    pub(in crate::brotli) fn go_to(&mut self, start: usize, end: usize) {
         self.written = 0;
+        if start < end {
+            // The tables can only go forward. So this is like more input
+            // behind `end`, which starts with the same bytes again.
+            self.rebase(end);
+        }
     }
 
     /// Writes the header of a stream of `len` bytes, if that is known. It

@@ -195,26 +195,84 @@ fn levels_have_the_windows_and_stripes_of_their_table() {
 
 #[cfg(feature = "std")]
 mod parallel {
-    use super::super::parallel::{compress_jobs, job_len};
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    use std::thread::sleep;
+    use std::time::Duration;
+
+    use super::super::parallel::{
+        Piece, Places, Queue, compress_queue, longest_run, share, takes_last, writer,
+    };
     use super::*;
 
     #[test]
-    fn jobs_of_any_length_give_the_same_stream() {
+    fn runs_of_any_length_give_the_same_stream() {
         for layout in LAYOUTS {
             let data = sample(3 * layout.stripe + 1);
             for level in [1, 3, 6, 10].map(|n| Level::new(n).unwrap()) {
                 for len in [1, layout.stripe, layout.stripe + 1, data.len()] {
                     let data = &data[..len];
                     let whole = compress_with(Coder::with_layout(level, layout), data);
-                    let stripe = layout.stripe / layout.segment;
-                    // Parts of a stripe, a whole one, and two.
-                    for job in [1, 2, 4, stripe, 2 * stripe] {
-                        if stripe % job == 0 || job % stripe == 0 {
-                            let threads = 1 + job % 3;
-                            let job = job * layout.segment;
-                            let out = compress_jobs(data, level, layout, threads, job);
-                            assert!(out == whole, "{level:?} {layout:?} {len} {job}");
+                    let segments = len.div_ceil(layout.segment);
+                    for (threads, longest) in [(1, 1), (2, 3), (3, 1), (3, 100), (5, 2)] {
+                        let queue = Queue::new(segments, threads, longest, threads % 2 == 0);
+                        let out = compress_queue(data, level, layout, queue);
+                        assert!(out == whole, "{level:?} {layout:?} {len} {threads}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A thread that takes over segments can go back in the input.
+    #[test]
+    fn segments_in_any_order_give_the_same_stream() {
+        let mut random = random(8);
+        for level in levels() {
+            for layout in LAYOUTS {
+                let data = sample(2 * layout.stripe + 1);
+                let whole = compress_with(Coder::with_layout(level, layout), &data);
+                let mut order: Vec<_> = (0..data.len().div_ceil(layout.segment)).collect();
+                for i in 1..order.len() {
+                    order.swap(i, random(i + 1));
+                }
+                let mut out = vec![0; whole.len() + 1];
+                let mut places = Places::new(&mut out, 1);
+                let mut write = writer(&data, level, layout);
+                for &segment in &order {
+                    places.settle(0, segment, write(segment, Vec::new()));
+                }
+                assert_eq!(places.rest.len(), 1);
+                for (place, bytes) in places.settled.remove(0) {
+                    place.copy_from_slice(&bytes);
+                }
+                assert!(
+                    out[..whole.len()] == whole,
+                    "{level:?} {layout:?} {order:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_segment_is_taken_once() {
+        let mut random = random(9);
+        for segments in [1, 2, 3, 10, 33, 203, 1000] {
+            for threads in [1, 2, 3, 4, 16, 30, 500] {
+                for longest in [1, 2, 8, 32] {
+                    for takes_last in [false, true] {
+                        let mut queue = Queue::new(segments, threads, longest, takes_last);
+                        // The system may have refused some of the threads.
+                        let mut threads: Vec<_> = (0..1 + random(threads.min(segments))).collect();
+                        let mut taken = vec![0; segments];
+                        while !threads.is_empty() {
+                            let i = random(threads.len());
+                            if let Some(segment) = queue.next(threads[i]) {
+                                taken[segment] += 1;
+                            } else {
+                                threads.swap_remove(i);
+                            }
                         }
+                        assert!(taken.iter().all(|&n| n == 1), "{queue:?}");
                     }
                 }
             }
@@ -222,22 +280,115 @@ mod parallel {
     }
 
     #[test]
-    fn jobs_get_longer_with_more_input_for_a_thread() {
-        let layout = layout(10, 1000, 8000);
-        for (segments, threads, expected) in [
-            (0, 1, 1),
-            (1, 1, 1),
-            (15, 4, 1),
-            (16, 4, 2),
-            (64, 4, 4),
-            (63, 4, 2),
-            (1000, 4, 8),
-            (1000, 1000, 1),
-            (100_000, 1000, 8),
-            (3, usize::MAX, 1),
-        ] {
-            let job = job_len(segments * 1000 + 999, &layout, threads);
-            assert_eq!(job, expected * 1000, "{segments} {threads}");
+    fn a_thread_without_a_run_takes_half_of_another_one() {
+        for takes_last in [false, true] {
+            let mut queue = Queue::new(12, 3, 32, takes_last);
+            let mut next = |thread| queue.next(thread);
+            assert_eq!([0, 1, 2, 0].map(&mut next), [0, 4, 8, 1].map(Some));
+            assert_eq!([2; 3].map(&mut next), [9, 10, 11].map(Some));
+            // Thread 0 has 2 and 3 left, and thread 1 has 5, 6 and 7.
+            let first = if takes_last { 6 } else { 7 };
+            assert_eq!(next(2), Some(first));
+        }
+        // Whether a single segment that is left goes to another thread.
+        for takes_last in [false, true] {
+            let mut queue = Queue::new(4, 2, 32, takes_last);
+            assert_eq!(
+                [0, 1, 1].map(|thread| queue.next(thread)),
+                [0, 2, 3].map(Some)
+            );
+            assert_eq!(queue.next(1), takes_last.then_some(1));
+            assert_eq!(queue.next(1), None);
+            assert_eq!(queue.next(0), (!takes_last).then_some(1));
+            assert_eq!(queue.next(0), None);
+        }
+    }
+
+    #[test]
+    fn equally_fast_threads_enter_one_window_each() {
+        let mut queue = Queue::new(203, 16, 32, false);
+        let mut last = [None; 16];
+        let mut starts = 0;
+        loop {
+            let next: [_; 16] = core::array::from_fn(|thread| queue.next(thread));
+            if next == [None; 16] {
+                break;
+            }
+            for (last, next) in last.iter_mut().zip(next) {
+                starts += usize::from(next.is_some() && next != last.map(|n: usize| n + 1));
+                *last = next;
+            }
+        }
+        assert_eq!(starts, 16);
+    }
+
+    #[test]
+    fn runs_have_the_length_for_their_level() {
+        let expected = [4, 4, 16, 16, 16, 32, 32, 32, 32, 32, 64, 64];
+        for (level, expected) in levels().zip(expected) {
+            let layout = Layout::new(level);
+            let longest = longest_run(&layout);
+            assert_eq!(longest, expected);
+            // Long inputs have runs of this length, so that from level 2 on
+            // each run is a stripe and needs no window.
+            assert!(layout.stripe.is_multiple_of(longest * layout.segment));
+            let starts = |segments, threads| {
+                let mut queue = Queue::new(segments, threads, longest, takes_last(level));
+                (0..threads).map(move |thread| queue.next(thread).unwrap())
+            };
+            assert!(starts(4 * 64, 4).eq((0..4).map(|run| run * longest)));
+            // Short ones have a run for each thread.
+            assert!(starts(7, 4).eq([0, 1, 3, 5]));
+        }
+    }
+
+    /// The piece of a segment, for tests without a coder: its number, up to
+    /// 20 times.
+    fn numbers(segment: usize, mut bytes: Vec<u8>) -> Piece {
+        assert!(bytes.is_empty());
+        bytes.resize(segment * 7 % 21, segment as u8);
+        Piece {
+            bytes,
+            marker: None,
+        }
+    }
+
+    #[test]
+    fn threads_join_their_pieces() {
+        for segments in [1, 2, 10, 200] {
+            let expected: Vec<u8> = (0..segments)
+                .flat_map(|segment| numbers(segment, Vec::new()).bytes)
+                .collect();
+            for threads in [1, 2, 3, 8] {
+                for longest in [1, 4, 100] {
+                    let mut out = vec![0; expected.len() + 5];
+                    let queue = Queue::new(segments, threads, longest, true);
+                    let len = share(&mut out, queue, || numbers);
+                    assert!(out[..len] == expected, "{segments} {threads} {longest}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_panic_of_one_thread_ends_the_call() {
+        for threads in [1, 2, 5] {
+            for failing in [0, 5, 11] {
+                let queue = Queue::new(12, threads, 2, true);
+                let worker = || {
+                    move |segment, bytes| {
+                        if segment == failing {
+                            // The others are most likely waiting by then.
+                            sleep(Duration::from_millis(20));
+                            resume_unwind(Box::new("failed"));
+                        }
+                        numbers(segment, bytes)
+                    }
+                };
+                let call = || share(&mut [0; 300], queue, worker);
+                let panic = catch_unwind(AssertUnwindSafe(call)).unwrap_err();
+                assert_eq!(panic.downcast_ref(), Some(&"failed"));
+            }
         }
     }
 }

@@ -487,11 +487,27 @@ Decompression:
 `brotli::compress_parallel` and `brotli::decompress_parallel` do the same for
 Brotli, in `brotli/encode/parallel.rs` and `brotli/decode/parallel.rs`.
 
-- Compression: a job is one or more [segments](#brotli-encoder), more with
-  the size of the input for each thread. A thread enters the window before a
-  job into its tables first, at the higher levels up to 4 MiB, or 16 MiB at
-  10 and 11, so jobs of several segments pay for that once. The outputs go to
-  their places as with DEFLATE.
+- Compression: a thread that goes on behind its last
+  [segment](#brotli-encoder) has the window in its tables. Elsewhere it
+  first has to enter the window, unless the segment starts a stripe. That
+  takes up to a third of the time for a segment at most levels, and 0.4 to
+  1.4 times that time at 6, 10 and 11. So a thread gets a run of segments:
+  its share of the input, but at most a stripe, and at levels 0 and 1,
+  whose windows are short, at most 4 segments.
+- When no run is left, a thread takes over the second half of what the
+  thread with the most segments left has not begun yet, at levels 6, 10 and
+  11 only if that is more than one segment. So at the end threads are idle
+  for the time of about one to three segments, by a simulation with the
+  measured times for the segments of the Silesia corpus on 4 to 64 threads.
+- The place of an output is known once all segments before it are done.
+  Each thread copies its own outputs there: after each segment those whose
+  places are known by then, and the rest when it is out of work and waits
+  for the other threads. One after the other, the threads do only a few
+  operations for each segment.
+- The cost is memory: the output of a run waits for all runs before it.
+  That is mostly about the output of one stripe for each thread, or nearly
+  the whole stream if each thread has only one run, and never more than the
+  stream.
 - Decompression: Brotli leaves no room for the method used for DEFLATE. The
   code of a literal can depend on the two bytes before it, so a thread that
   does not know them cannot even find the ends of the symbols. Instead the

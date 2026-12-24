@@ -6,20 +6,26 @@
 //! the segments at the same time, and the output is that of the serial
 //! encoder.
 //!
-//! A job is a number of segments in a row. The threads take the jobs in
-//! order and write each one into a buffer of its own. The place of its
-//! output is known once all jobs in front of it are done. The thread that
-//! finds this out gives the places away and copies the output of these jobs,
-//! outside the lock and while the others compress on. So there is no step
-//! at the end that joins the output.
+//! A thread that goes on behind its last segment has the window in its
+//! tables. Anywhere else it first has to enter the window, which can take as
+//! long as a segment. So a thread gets some segments in a row, a run. When
+//! no run is left, it takes over half of what another thread has not begun
+//! yet ([`Queue`]).
+//!
+//! The place of an output is known once all segments in front of it are done
+//! ([`Places`]). Each thread copies its own outputs there, outside the lock:
+//! after each segment those whose places are known by then, and the others
+//! when it has no more segments. So there is no step at the end in which one
+//! thread joins the output.
 
 use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::mem::{forget, take};
 use core::num::NonZeroUsize;
 use core::ops::Range;
 use core::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex, PoisonError};
 
 use super::segment::{Coder, Layout, SEGMENT_OVERHEAD};
 use super::{Level, compress_with};
@@ -32,8 +38,10 @@ use crate::deflate::parallel::{lock, on_threads};
 /// The stream is the same as that of [`compress`](super::compress) for any
 /// number of threads. More threads than processors save no more time. Input
 /// of up to 1 MiB takes the time of one thread. Each thread needs tables of
-/// its own, as large as those of an [`Encoder`](super::Encoder), and room
-/// for the output of its part.
+/// its own, as large as those of an [`Encoder`](super::Encoder). What it has
+/// written waits in memory for all that comes in front of it. That is mostly
+/// the output of at most one [stripe](super::Encoder#stripes) for each
+/// thread, and never more than the stream.
 ///
 /// ```
 /// use std::thread::available_parallelism;
@@ -51,135 +59,304 @@ pub fn compress_parallel(input: &[u8], level: Level, threads: NonZeroUsize) -> V
     if threads.get() == 1 || input.len() <= layout.segment {
         return compress_with(Coder::new(level), input);
     }
-    let job = job_len(input.len(), &layout, threads.get());
-    compress_jobs(input, level, layout, threads.get(), job)
+    let segments = input.len().div_ceil(layout.segment);
+    let queue = Queue::new(
+        segments,
+        threads.get(),
+        longest_run(&layout),
+        takes_last(level),
+    );
+    compress_queue(input, level, layout, queue)
 }
 
-/// The input of a job when `threads` threads compress `len` bytes: a number
-/// of segments that is a power of two.
-///
-/// At the start of a job, a thread first has to enter the window in front
-/// of it into its tables, which takes some fraction of the time for a
-/// segment. Longer jobs save this, but then some threads have nothing to do
-/// for longer at the end. The sum of both is the least where the square of
-/// the segments in a job is about that of the segments for each thread,
-/// times twice this fraction.
-pub(super) fn job_len(len: usize, layout: &Layout, threads: usize) -> usize {
-    let per_thread = len / layout.segment / threads.max(1);
-    let segments = per_thread.max(1).isqrt();
-    layout.segment << segments.ilog2()
+/// The most segments of a run: those of a stripe, since no window has to be
+/// entered at its start. But the output of a run waits for that of the runs
+/// in front of it. So a run is at most 16 windows long, which is less at
+/// levels 0 and 1: to enter a window for each of these takes hardly any time.
+pub(super) fn longest_run(layout: &Layout) -> usize {
+    let len = layout.stripe.min(16 * layout.window());
+    len.div_ceil(layout.segment)
 }
+
+/// Whether a thread takes over even the only segment that another one has
+/// left. The other one would begin it after half the time for a segment, on
+/// average. The thread first has to enter the window: that takes at most a
+/// third of the time for a segment, but 0.4 to 1.4 times that time at levels
+/// 6, 10 and 11.
+pub(super) const fn takes_last(level: Level) -> bool {
+    !matches!(level.get(), 6 | 10 | 11)
+}
+
+/// The segments that no thread has begun yet, and who gets them.
+#[derive(Debug)]
+pub(super) struct Queue {
+    segments: usize,
+    /// The most segments of a run.
+    longest: usize,
+    /// Whether a thread takes over even the only segment that another one
+    /// has left.
+    takes_last: bool,
+    /// The number of runs that threads have got.
+    runs: usize,
+    /// For each thread, what is left of its run.
+    left: Vec<Range<usize>>,
+}
+
+impl Queue {
+    pub(super) fn new(segments: usize, threads: usize, longest: usize, takes_last: bool) -> Self {
+        Self {
+            segments,
+            longest,
+            takes_last,
+            runs: 0,
+            left: vec![0..0; threads.min(segments)],
+        }
+    }
+
+    /// The segment that `thread` compresses next, if possible the one behind
+    /// its last one. `None` if the others do the rest. Each run is for the
+    /// thread that comes first, so it does not matter if some never come.
+    pub(super) fn next(&mut self, thread: usize) -> Option<usize> {
+        if self.left[thread].is_empty() {
+            self.left[thread] = self.run().or_else(|| self.half())?;
+        }
+        self.left[thread].next()
+    }
+
+    /// The first run that no thread has got.
+    fn run(&mut self) -> Option<Range<usize>> {
+        let run = self.start(self.runs)..self.start(self.runs + 1);
+        if run.is_empty() {
+            return None;
+        }
+        self.runs += 1;
+        Some(run)
+    }
+
+    /// Where a run starts. There is one for each thread, all of about the same
+    /// length, or more of them if they would get too long.
+    fn start(&self, run: usize) -> usize {
+        let even = run * self.segments / self.left.len();
+        even.min(run * self.longest).min(self.segments)
+    }
+
+    /// The second half of what the thread with the most segments has left.
+    fn half(&mut self) -> Option<Range<usize>> {
+        let left = self.left.iter_mut().max_by_key(|left| left.len())?;
+        let half = (left.len() + usize::from(self.takes_last)) / 2;
+        let end = left.end;
+        left.end -= half;
+        (half > 0).then_some(left.end..end)
+    }
+}
+
+/// The output of a segment.
+pub(super) struct Piece {
+    pub(super) bytes: Vec<u8>,
+    /// Where the marker behind a stripe ends, if the segment ends one.
+    pub(super) marker: Option<usize>,
+}
+
+/// A piece and its place in the output, to be copied there.
+type Settled<'a> = (&'a mut [u8], Vec<u8>);
 
 /// The output, in which every piece gets the place behind the one before.
-struct Places<'a> {
-    /// The job whose piece gets the next place.
+pub(super) struct Places<'a> {
+    /// The segment whose piece gets the next place.
     next: usize,
     /// The output from that place on.
-    rest: &'a mut [u8],
-    /// The pieces of later jobs that are already done.
-    waiting: BTreeMap<usize, Piece>,
-    /// The bytes since the start of the stripe that the next job is in, or
-    /// starts.
+    pub(super) rest: &'a mut [u8],
+    /// The pieces of later segments that are already done, with the threads
+    /// that wrote them.
+    waiting: BTreeMap<usize, (usize, Piece)>,
+    /// The bytes since the start of the stripe that the next segment is in,
+    /// or starts.
     stripe: usize,
-}
-
-/// The output of a job.
-struct Piece {
-    bytes: Vec<u8>,
-    /// Where the marker behind the last stripe of the job ends, if the job
-    /// ends with a stripe.
-    marker: Option<usize>,
+    /// For each thread, those of its pieces whose places are known.
+    pub(super) settled: Vec<Vec<Settled<'a>>>,
 }
 
 impl<'a> Places<'a> {
-    /// Takes note of the piece of a job and returns the pieces whose place
-    /// this settles, to be copied there.
-    fn settle(&mut self, job: usize, piece: Piece) -> Vec<(&'a mut [u8], Vec<u8>)> {
-        self.waiting.insert(job, piece);
-        let mut settled = Vec::new();
-        while let Some(Piece { mut bytes, marker }) = self.waiting.remove(&self.next) {
+    pub(super) fn new(output: &'a mut [u8], threads: usize) -> Self {
+        Self {
+            next: 0,
+            rest: output,
+            waiting: BTreeMap::new(),
+            stripe: 0,
+            settled: (0..threads).map(|_| Vec::new()).collect(),
+        }
+    }
+
+    /// Takes note of the piece of a segment that `thread` has written, and
+    /// settles all places that are known now. Returns whether other threads
+    /// have pieces among them.
+    pub(super) fn settle(&mut self, thread: usize, segment: usize, piece: Piece) -> bool {
+        self.waiting.insert(segment, (thread, piece));
+        let mut others = false;
+        while let Some((owner, piece)) = self.waiting.remove(&self.next) {
+            let Piece { mut bytes, marker } = piece;
             self.next += 1;
             if let Some(end) = marker {
-                // The coder did not know the jobs in front of it.
+                // The coder did not count the segments in front of it.
                 Marker::lengthen_stripe(&mut bytes[..end], self.stripe);
                 self.stripe = 0;
             } else {
                 self.stripe += bytes.len();
             }
-            let (place, rest) = core::mem::take(&mut self.rest).split_at_mut(bytes.len());
+            let (place, rest) = take(&mut self.rest).split_at_mut(bytes.len());
             self.rest = rest;
-            settled.push((place, bytes));
+            self.settled[owner].push((place, bytes));
+            others |= owner != thread;
         }
-        settled
+        others
     }
 }
 
-/// Compresses `input` in jobs of `job_len` bytes, which has to be a multiple
-/// of the length of a segment, and of that of a stripe or a divisor of it.
-pub(super) fn compress_jobs(
-    input: &[u8],
-    level: Level,
-    layout: Layout,
-    threads: usize,
-    job_len: usize,
-) -> Vec<u8> {
-    debug_assert!(job_len.is_multiple_of(layout.segment));
-    debug_assert!(job_len.is_multiple_of(layout.stripe) || layout.stripe.is_multiple_of(job_len));
-    let segments = input.len().div_ceil(layout.segment);
-    // The part of it that stays empty is never touched, so it takes no
-    // memory where the system hands out zeroed pages on demand.
-    let mut output = vec![0; input.len() + segments * SEGMENT_OVERHEAD];
+/// What the threads share.
+struct Shared<'a> {
+    state: Mutex<State<'a>>,
+    /// Wakes the threads that wait for places.
+    changed: Condvar,
+}
+
+struct State<'a> {
+    queue: Queue,
+    places: Places<'a>,
+    /// Whether a thread has panicked. Then some places never get known.
+    failed: bool,
+}
+
+impl<'a> Shared<'a> {
+    /// The segment that `thread` compresses next. `None` if there is none for
+    /// it, or if another thread has panicked.
+    fn next(&self, thread: usize) -> Option<usize> {
+        let mut state = lock(&self.state);
+        if state.failed {
+            return None;
+        }
+        state.queue.next(thread)
+    }
+
+    /// Takes note of a piece that `thread` has written. Returns those of its
+    /// pieces whose places are known now.
+    fn settle(&self, thread: usize, segment: usize, piece: Piece) -> Vec<Settled<'a>> {
+        let mut state = lock(&self.state);
+        let others = state.places.settle(thread, segment, piece);
+        let own = take(&mut state.places.settled[thread]);
+        drop(state);
+        if others {
+            self.changed.notify_all();
+        }
+        own
+    }
+
+    /// Waits until more places are known for pieces of `thread`, and returns
+    /// these. `None` if another thread has panicked.
+    fn wait(&self, thread: usize) -> Option<Vec<Settled<'a>>> {
+        let is_early =
+            |state: &mut State<'_>| !state.failed && state.places.settled[thread].is_empty();
+        let state = self.changed.wait_while(lock(&self.state), is_early);
+        let mut state = state.unwrap_or_else(PoisonError::into_inner);
+        (!state.failed).then(|| take(&mut state.places.settled[thread]))
+    }
+}
+
+/// Keeps the others from waiting for a thread that panics, which drops this.
+/// A thread that gets to its end forgets it.
+struct Alarm<'a, 'b>(&'a Shared<'b>);
+
+impl Drop for Alarm<'_, '_> {
+    fn drop(&mut self) {
+        lock(&self.0.state).failed = true;
+        self.0.changed.notify_all();
+    }
+}
+
+/// Joins the pieces of all segments of `queue` at the start of `output` and
+/// returns their length. For each thread, `worker` makes the function that
+/// writes the piece of a segment into an empty vector.
+pub(super) fn share<W: FnMut(usize, Vec<u8>) -> Piece>(
+    output: &mut [u8],
+    queue: Queue,
+    worker: impl Fn() -> W + Sync,
+) -> usize {
     let room = output.len();
-    let places = Mutex::new(Places {
-        next: 0,
-        rest: &mut output,
-        waiting: BTreeMap::new(),
-        stripe: 0,
-    });
-    let jobs = input.len().div_ceil(job_len);
-    let next = AtomicUsize::new(0);
-    on_threads(threads.min(jobs), || {
-        let mut coder = None;
+    let threads = queue.left.len();
+    let shared = Shared {
+        state: Mutex::new(State {
+            queue,
+            places: Places::new(output, threads),
+            failed: false,
+        }),
+        changed: Condvar::new(),
+    };
+    let number = AtomicUsize::new(0);
+    on_threads(threads, || {
+        let alarm = Alarm(&shared);
+        let thread = number.fetch_add(1, Ordering::Relaxed);
+        let mut write = worker();
         let mut buffers = Vec::new();
-        loop {
-            let job = next.fetch_add(1, Ordering::Relaxed);
-            if job >= jobs {
-                break;
-            }
-            let coder = coder.get_or_insert_with(|| Coder::with_layout(level, layout));
-            let start = job * job_len;
-            let range = start..input.len().min(start + job_len);
-            let bytes = buffers.pop().unwrap_or_default();
-            let piece = compress_job(coder, input, range, bytes);
-            let settled = lock(&places).settle(job, piece);
-            for (place, mut bytes) in settled {
+        // The number of pieces of this thread that are not at their places.
+        let mut waiting = 0;
+        while let Some(segment) = shared.next(thread) {
+            let piece = write(segment, buffers.pop().unwrap_or_default());
+            waiting += 1;
+            for (place, mut bytes) in shared.settle(thread, segment, piece) {
                 place.copy_from_slice(&bytes);
                 bytes.clear();
                 buffers.push(bytes);
+                waiting -= 1;
             }
         }
+        // The tables are not needed any more.
+        drop((write, buffers));
+        while waiting > 0
+            && let Some(settled) = shared.wait(thread)
+        {
+            waiting -= settled.len();
+            for (place, bytes) in settled {
+                place.copy_from_slice(&bytes);
+            }
+        }
+        forget(alarm);
     });
-    let left = lock(&places).rest.len();
-    drop(places);
-    output.truncate(room - left);
+    let left = lock(&shared.state).places.rest.len();
+    room - left
+}
+
+/// Compresses the segments of `input` as `queue` shares them out.
+pub(super) fn compress_queue(input: &[u8], level: Level, layout: Layout, queue: Queue) -> Vec<u8> {
+    // The part of it that stays empty is never touched, so it takes no
+    // memory where the system hands out zeroed pages on demand.
+    let mut output = vec![0; input.len() + queue.segments * SEGMENT_OVERHEAD];
+    let len = share(&mut output, queue, || writer(input, level, layout));
+    output.truncate(len);
     output
 }
 
-/// Compresses the segments of `input` in `range` into the empty vector
-/// `bytes`. The coder may have written jobs in front of this one.
-fn compress_job(coder: &mut Coder, input: &[u8], range: Range<usize>, mut bytes: Vec<u8>) -> Piece {
-    coder.start_job();
-    if range.start == 0 {
-        coder.start(Some(input.len()), &mut bytes);
+/// A function that writes the pieces of segments of `input`, in any order.
+pub(super) fn writer(
+    input: &[u8],
+    level: Level,
+    layout: Layout,
+) -> impl FnMut(usize, Vec<u8>) -> Piece {
+    let mut coder = Coder::with_layout(level, layout);
+    // Where the last segment ended.
+    let mut end = 0;
+    move |segment, mut bytes| {
+        let start = segment * layout.segment;
+        coder.go_to(start, end);
+        end = input.len().min(start + layout.segment);
+        if start == 0 {
+            coder.start(Some(input.len()), &mut bytes);
+        }
+        coder.segments(input, start..end, &mut bytes);
+        let marker = if end == input.len() {
+            // Behind the marker is the end of the stream, in one byte.
+            (end > layout.stripe).then(|| bytes.len() - 1)
+        } else {
+            end.is_multiple_of(layout.stripe).then_some(bytes.len())
+        };
+        Piece { bytes, marker }
     }
-    let end = range.end;
-    coder.segments(input, range, &mut bytes);
-    let stripe = coder.layout().stripe;
-    let marker = if end == input.len() {
-        // Behind the marker is the end of the stream, in one byte.
-        (end > stripe).then(|| bytes.len() - 1)
-    } else {
-        end.is_multiple_of(stripe).then_some(bytes.len())
-    };
-    Piece { bytes, marker }
 }
