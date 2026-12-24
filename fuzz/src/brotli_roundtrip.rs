@@ -4,6 +4,7 @@ use std::num::NonZeroUsize;
 
 use titanium_press::brotli::{
     DecodeOptions, Decoder, Encoder, Level, compress, compress_parallel, decompress,
+    decompress_parallel,
 };
 use titanium_press::deflate::Status;
 
@@ -17,7 +18,8 @@ const MAX_DATA: usize = 1 << 17;
 /// Compresses data from the input at a level, with input pieces and flushes
 /// from the input, and checks that:
 ///
-/// - the output decodes back to the data, one-shot and streaming;
+/// - the output decodes back to the data, one-shot, streaming and on several
+///   threads;
 /// - after each flush, the output so far decodes to all the data so far, and
 ///   another flush adds nothing;
 /// - without flushes, the output is the same as that of the one-shot function
@@ -70,6 +72,8 @@ pub fn brotli_roundtrip(data: &[u8]) {
         decompress(&out, &options).as_ref() == Ok(&data),
         "{level:?}"
     );
+    let several = decompress_parallel(&out, &options, threads);
+    assert!(several.as_ref() == Ok(&data), "{threads} threads");
     let again = decode_split(&mut Decoder::new(), &out, sizes, flushes, None);
     assert!(again.as_ref() == Ok(&data));
 

@@ -26,9 +26,12 @@
 //!
 //! # Threads
 //!
-//! With the feature `std`, `compress_parallel` uses several threads for one
-//! call, which work on segments of 1 MiB at the same time. The result is that
-//! of [`compress`].
+//! With the feature `std`, `compress_parallel` and `decompress_parallel` use
+//! several threads for one call. The results are those of [`compress`] and
+//! [`decompress`]. The encoder works on segments of 1 MiB at the same time.
+//! The decoder can only start where the encoder made a new
+//! [stripe](Encoder#stripes), so it is faster than one thread only for
+//! streams of this encoder that have several of them.
 //!
 //! # Memory and untrusted input
 //!
@@ -45,9 +48,6 @@
 //! Streams with a window of more than 24 bits, an extension of the format,
 //! are not supported ([`FormatError::InvalidWindowBits`]).
 
-// Not everything here is used yet: the rest of the format follows.
-#![allow(dead_code)]
-
 mod codes;
 mod context;
 mod decode;
@@ -56,6 +56,8 @@ mod encode;
 mod error;
 mod marker;
 
+#[cfg(feature = "std")]
+pub use decode::decompress_parallel;
 pub use decode::{DecodeOptions, Decoder, decompress};
 #[cfg(feature = "std")]
 pub use encode::compress_parallel;

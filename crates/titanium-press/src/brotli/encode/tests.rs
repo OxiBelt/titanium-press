@@ -1,3 +1,6 @@
+#[cfg(feature = "std")]
+pub(in crate::brotli) mod by_hand;
+
 use alloc::vec;
 use alloc::vec::Vec;
 
