@@ -119,14 +119,21 @@ impl<'a> Sequences<'a> {
 /// Writes a token with the match length `code` and the literals after it to
 /// `out[at..]`. Returns the end of them.
 pub(super) fn put_run(out: &mut [u8], at: usize, literals: &[u8], code: u8) -> usize {
-    let run = literals.len();
+    let at = put_token(out, at, literals.len(), code);
+    let end = at + literals.len();
+    out[at..end].copy_from_slice(literals);
+    end
+}
+
+/// Writes a token for `run` literals and the match length `code` to
+/// `out[at..]`, and the rest of the literal length. Returns the end of it.
+pub(in crate::lz4) fn put_token(out: &mut [u8], at: usize, run: usize, code: u8) -> usize {
     out[at] = (run.min(MAX_CODE) as u8) << 4 | code;
-    let mut at = at + 1;
-    if run >= MAX_CODE {
-        at = put_length(out, at, run - MAX_CODE);
+    if run < MAX_CODE {
+        at + 1
+    } else {
+        put_length(out, at + 1, run - MAX_CODE)
     }
-    out[at..at + run].copy_from_slice(literals);
-    at + run
 }
 
 /// Writes the part of a length that is not in the token. Returns the end of

@@ -695,6 +695,30 @@ blocks of 64 KiB. Independent blocks have no history before their start.
   of the search, which is all that differs between these levels, is not
   spent on the positions inside of a match.
 
+### Encoding on several threads
+
+`lz4::compress_parallel` (feature `std`, `lz4/parallel/encode.rs`) gives the
+bytes of `lz4::compress` on any number of threads. The threads take the
+segments in order, as jobs.
+
+- If the blocks are not longer than a job, a job writes whole blocks.
+- A block of 4 MiB has 4 segments, and its length comes before its bytes. So
+  each job writes the sequences of its segment as if that was a block. Where
+  two segments meet, the first sequence of the second one also takes the
+  literals after the last match of the first one. Only the token of this
+  sequence and the rest of its literal length change, all other bytes stay.
+  The thread that ends the last job of a block writes those, adds up the
+  length, decides whether the block is stored as it is, and computes its
+  checksum over the parts without joining them.
+- A block gets its place in the output once all before it are done. The
+  thread that finds this out copies the parts there, while the others go on.
+  This is as for [DEFLATE](#several-threads): no pass over the output at the
+  end, a few operations per job one after the other, and longer jobs for
+  many threads, so the throughput has no upper limit of its own.
+- The checksum of the content is the exception. Each step of xxHash32 needs
+  the one before, so one thread computes it, while the others compress.
+  It is off by default for that reason.
+
 ## Several threads
 
 With the `std` feature, `deflate::deflate_parallel`,

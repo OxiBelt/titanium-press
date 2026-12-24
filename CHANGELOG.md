@@ -6,6 +6,8 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: `lz4::compress_parallel` compresses one input on several
+  threads, to the bytes of `lz4::compress`.
 - `titanium-press`: `lz4::compress` and the streaming `lz4::Encoder` write
   LZ4 frames at 12 levels. `lz4::EncodeOptions` chooses the level, the
   block size, linked blocks and the checksums.

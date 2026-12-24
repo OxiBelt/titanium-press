@@ -1,14 +1,20 @@
 //! `lz4_roundtrip`: the LZ4 frame encoders over any data.
 
+use std::num::NonZeroUsize;
+
 use titanium_press::deflate::Status;
 use titanium_press::lz4::{self, BlockSize, DecodeOptions, EncodeOptions, Level};
 
 use crate::input::Input;
 use crate::split;
 
-/// The most data that is encoded: more than a segment of the encoder and
-/// several of the smaller blocks.
-const MAX_DATA: usize = (1 << 20) + (1 << 17);
+/// The most data that is encoded: more than a segment of the encoder, which
+/// is shorter with `--cfg fuzzing`, and several of the smaller blocks.
+const MAX_DATA: usize = if cfg!(fuzzing) {
+    1 << 18
+} else {
+    (1 << 20) + (1 << 17)
+};
 
 /// Reads encoder options: the level, then a byte with the block size in its
 /// lowest 2 bits and a flag in each of the next 4.
@@ -98,7 +104,8 @@ fn check_block(block: &[u8]) {
 /// - both outputs decode back to the data;
 /// - every block ends as the format asks for;
 /// - after each flush, the output so far decodes to all the data so far;
-/// - without flushes, both outputs are the same, but for the content size.
+/// - without flushes, both outputs are the same, but for the content size;
+/// - on 2 to 4 threads, the output is the same as on one.
 ///
 /// Input: the options, the piece sizes and flush bits (8-bit
 /// length-prefixed fields; bit `i` of the flush bits flushes after piece
@@ -114,6 +121,8 @@ pub fn lz4_roundtrip(data: &[u8]) {
     let decoded = lz4::decompress(&whole, &DecodeOptions::default());
     assert!(decoded.is_ok_and(|decoded| decoded == data), "{options:?}");
     check_blocks(&whole, &options);
+    let threads = NonZeroUsize::MIN.saturating_add(1 + sizes.len() % 3);
+    assert!(lz4::compress_parallel(&data, &options, threads) == whole);
 
     let mut encoder = lz4::Encoder::with_options(options);
     let mut decoder = lz4::Decoder::new();

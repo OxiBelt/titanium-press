@@ -18,7 +18,7 @@ fn levels() -> impl Iterator<Item = Level> {
 
 /// `len` bytes with matches of many lengths and distances, and with parts
 /// that have none.
-pub(super) fn mixed(len: usize, seed: u64) -> Vec<u8> {
+pub(in crate::lz4) fn mixed(len: usize, seed: u64) -> Vec<u8> {
     let mut random = Random(seed);
     let mut data = Vec::with_capacity(len);
     while data.len() < len {
