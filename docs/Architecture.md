@@ -625,10 +625,12 @@ bytes long, and 0.3% fewer if they are 50,000 bytes long.
 
 ## LZ4 frames
 
-`titanium_press::lz4` reads LZ4 frames (version 1.6 of the
+`titanium_press::lz4` reads and writes LZ4 frames (version 1.6 of the
 [frame format](https://github.com/lz4/lz4/blob/dev/doc/lz4_Frame_format.md)).
 The frames of an input decode as one stream by default, and skippable frames
 are passed over. Frames that need a dictionary and legacy frames are errors.
+
+### Decoding
 
 - `block.rs` decodes the data of a block, which is a list of sequences: a
   literal run, then a match. A state machine takes any split of the input
@@ -653,6 +655,33 @@ The one-shot function takes the content size as a hint for the room. It
 ignores one that the input could not decode to (more than 255 times its
 length), and reserves at most 64 MiB, or 32 times the length of the input,
 without touching it.
+
+### Encoding
+
+The defaults are independent blocks of up to 4 MiB, each with a checksum of
+its stored bytes, and no checksum of the content. The blocks of the `lz4`
+tool have that size too. A match reaches back at most 64 KiB, so larger
+blocks lose little to the ones whose matches may reach into earlier blocks.
+A checksum of the content goes through all data in order, so it would limit
+the speed of any number of threads. One-shot functions store the content
+size, and the smallest block size that holds a short input.
+
+The encoder cuts its input into segments of 1 MiB (`encode/mod.rs`), as the
+DEFLATE encoder does. At the start of each one the parser starts over with
+the last 64 KiB as its history, and no match goes past the end of a segment.
+So the matches in a segment depend only on the segment and the 64 KiB before
+it. A block of 4 MiB is made of up to 4 segments, and a segment of up to 16
+blocks of 64 KiB. Independent blocks have no history before their start.
+
+- Every segment ends as a block has to (`encode/sequence.rs`): its last 5
+  bytes are literals, and no match starts in the last 11. So a block ends
+  that way wherever its last segment starts. The reference decoder relies on
+  this and refuses other blocks.
+- A block that would not get smaller is stored as it is.
+- Levels 1 and 2 (`encode/fast.rs`) are greedy: they take the match with the
+  last position of the same hash. The hash covers 5 bytes, because a match
+  of 4 gains only one byte. After 64 positions without a match the steps
+  grow, so data without matches goes fast.
 
 ## Several threads
 

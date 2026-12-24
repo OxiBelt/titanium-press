@@ -1,18 +1,23 @@
-//! The LZ4 frame format, version 1.6 of its description: decoding.
+//! The LZ4 frame format, version 1.6 of its description.
 //!
 //! A frame is a header and blocks of up to 4 MiB of data, which store their
-//! length. [`Decoder`] is a streaming decoder without I/O and
-//! [`decompress`] decodes a whole input at once. Both read the frames of an
-//! input one after the other and pass over skippable frames. They check
-//! every checksum and the content size.
+//! length. [`Encoder`] and [`Decoder`] are streaming codecs without I/O.
+//! [`compress`] and [`decompress`] work on a whole input at once.
 //!
+//! The decoders read the frames of an input one after the other and pass
+//! over skippable frames. They check every checksum and the content size.
 //! Frames that need a dictionary are refused with
 //! [`DecodeError::DictionaryRequired`](crate::deflate::DecodeError), and
 //! legacy frames, from before the frame format, with
 //! [`FormatError::NotLz4`].
 //!
 //! ```
-//! use titanium_press::lz4::{DecodeOptions, Decoder, decompress};
+//! use titanium_press::lz4::{DecodeOptions, Decoder, EncodeOptions};
+//! use titanium_press::lz4::{compress, decompress};
+//!
+//! let stream = compress(b"hello, world", &EncodeOptions::default());
+//! let data = decompress(&stream, &DecodeOptions::default()).unwrap();
+//! assert_eq!(data, b"hello, world");
 //!
 //! // "hello hello hello hello" as the `lz4` tool writes it.
 //! let stream = [
@@ -21,9 +26,6 @@
 //!     0x65, 0x6c, 0x6c, 0x6f, 0x00, 0x00, 0x00, 0x00, 0xf2, 0x6b, 0x94,
 //!     0x0b,
 //! ];
-//! let data = decompress(&stream, &DecodeOptions::default()).unwrap();
-//! assert_eq!(data, b"hello hello hello hello");
-//!
 //! let mut decoder = Decoder::new();
 //! let mut out = [0u8; 64];
 //! let progress = decoder.decompress(&stream, &mut out).unwrap();
@@ -32,6 +34,10 @@
 //! ```
 //!
 //! # Memory and untrusted input
+//!
+//! The streaming encoder holds the input of a block, or of 1 MiB if the
+//! blocks are smaller and linked, up to 64 KiB before it, and about as much
+//! for the output of the block: 8.5 MiB in all for blocks of 4 MiB.
 //!
 //! The streaming decoder holds up to 64 KiB of history, whatever the size of
 //! the blocks. Matches are checked against the history that exists, and a
@@ -42,10 +48,12 @@
 mod block;
 mod copy;
 mod decode;
+mod encode;
 mod error;
 mod header;
 
 pub use decode::{DecodeOptions, Decoder, decompress};
+pub use encode::{EncodeOptions, Encoder, Level, compress};
 pub use error::FormatError;
 pub use header::Header;
 

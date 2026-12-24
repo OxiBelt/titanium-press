@@ -52,6 +52,7 @@ pub const TARGETS: &[Target] = &[
     ("bzip2_roundtrip", crate::bzip2_roundtrip, bzip2_roundtrip),
     ("io_adapters", crate::io_adapters, io_adapters),
     ("lz4_decode", crate::lz4_decode, lz4_decode),
+    ("lz4_roundtrip", crate::lz4_roundtrip, lz4_roundtrip),
     ("pool_contexts", crate::pool_contexts, pool_contexts),
 ];
 
@@ -167,6 +168,24 @@ fn lz4_decode() -> Vec<Vec<u8>> {
             seed.extend_from_slice(&[[0; 4], [0, 0, 0, 90]][i % 2]);
             splits(&mut seed, i);
             seed.extend_from_slice(&stream);
+            seeds.push(seed);
+        }
+    }
+    seeds
+}
+
+fn lz4_roundtrip() -> Vec<Vec<u8>> {
+    let mut seeds = Vec::new();
+    for (i, (_, data)) in payloads().into_iter().enumerate() {
+        // One seed is longer than a segment.
+        let most = if i == 1 { [255, 255] } else { [3, 0] };
+        for (j, repeats) in [[0, 0], [40, 0], most].into_iter().enumerate() {
+            // The level, the other options and the piece sizes.
+            let mut seed = vec![(5 * i + j) as u8, (11 * i + 23 * j) as u8];
+            put_short_field(&mut seed, &[1, 200, 0, 13, 0, 0][..2 * j]);
+            put_short_field(&mut seed, &[0b0010_1010][..j % 2]);
+            seed.extend_from_slice(&repeats);
+            seed.extend_from_slice(&data);
             seeds.push(seed);
         }
     }

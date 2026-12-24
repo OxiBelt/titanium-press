@@ -176,6 +176,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "lz4_roundtrip"
+path = "fuzz_targets/lz4_roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "pool_contexts"
 path = "fuzz_targets/pool_contexts.rs"
 test = false
