@@ -176,11 +176,6 @@ impl Optimal {
         }
     }
 
-    /// Gets ready for another stream.
-    pub(super) fn reset(&mut self) {
-        self.finder.reset();
-    }
-
     /// Moves all positions down after the caller dropped the first `by`
     /// bytes of its data.
     pub(super) fn rebase(&mut self, by: usize) {

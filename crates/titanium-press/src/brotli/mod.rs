@@ -1,19 +1,19 @@
 //! Brotli (RFC 7932).
 //!
-//! [`Decoder`] is a streaming decoder without I/O: it takes input and
-//! output slices of any size and gives the same result however they are
-//! split. [`decompress`] decodes a whole stream at once into a growing
-//! buffer, which is faster because the buffer is its own history.
+//! [`Encoder`] and [`Decoder`] are streaming and without I/O. The encoder
+//! takes input in pieces of any size and appends to a vector; the decoder
+//! takes input and output slices of any size. Neither result depends on how
+//! the data is split. [`compress`] and [`decompress`] take a whole input at
+//! once, which is faster, because a buffer that holds everything is its own
+//! history.
 //!
 //! ```
-//! use titanium_press::brotli::{DecodeOptions, Decoder, decompress};
+//! use titanium_press::brotli::{
+//!     DecodeOptions, Decoder, Level, compress, decompress,
+//! };
 //! use titanium_press::deflate::Status;
 //!
-//! // "hello hello hello", compressed.
-//! let stream = [
-//!     0x1b, 0x10, 0x00, 0x00, 0x24, 0x40, 0x6a, 0x10, 0x64, 0xea, 0xf0,
-//!     0x9c, 0x1e,
-//! ];
+//! let stream = compress(b"hello hello hello", Level::DEFAULT);
 //! let data = decompress(&stream, &DecodeOptions::default()).unwrap();
 //! assert_eq!(data, b"hello hello hello");
 //!
@@ -23,6 +23,15 @@
 //! assert_eq!(progress.status, Status::Done);
 //! assert_eq!(&out[..progress.produced], b"hello hello hello");
 //! ```
+//!
+//! # Threads
+//!
+//! With the feature `std`, `compress_parallel` and `decompress_parallel` use
+//! several threads for one call. The results are those of [`compress`] and
+//! [`decompress`]. The encoder works on segments of 1 MiB at the same time.
+//! The decoder can only start where the encoder made a new
+//! [stripe](Encoder#stripes), so it is faster than one thread only for
+//! streams of this encoder that have several of them.
 //!
 //! # Memory and untrusted input
 //!
@@ -38,9 +47,6 @@
 //!
 //! Streams with a window of more than 24 bits, an extension of the format,
 //! are not supported ([`FormatError::InvalidWindowBits`]).
-
-// Until every part is in place.
-#![allow(dead_code)]
 
 mod codes;
 mod context;

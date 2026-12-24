@@ -19,12 +19,6 @@ const OPTIMAL: u8 = 10;
 const OPTIMAL_WINDOW_BITS: u32 = 24;
 /// The smallest window whose header is short.
 const MIN_WINDOW_BITS: u32 = 16;
-/// The length of a stripe, in windows. The first window of a stripe
-/// compresses worse because it has less data in front of it, so shorter
-/// stripes would make the output larger. Longer ones would keep fewer
-/// threads busy when the stream is decoded.
-const WINDOWS_PER_STRIPE: usize = 4;
-
 /// The most bytes by which a segment can get longer, with what is behind it.
 /// A meta-block takes at most 6 bytes more than its input, a marker takes at
 /// most 21, and the end of the stream takes one.
@@ -50,10 +44,19 @@ impl Layout {
         } else {
             level.settings().window_bits
         };
+        // The start of a stripe compresses worse because it has less data in
+        // front of it. With at least 4 windows, mostly 8 or more, the output
+        // is about 0.1% larger than without stripes. Longer ones would keep
+        // fewer threads busy when a stream is decoded.
+        let stripe = match level.get() {
+            0..5 => 16 << 20,
+            5..OPTIMAL => 32 << 20,
+            _ => 64 << 20,
+        };
         Self {
             window_bits,
             segment: 1 << 20,
-            stripe: WINDOWS_PER_STRIPE << window_bits,
+            stripe,
         }
     }
 

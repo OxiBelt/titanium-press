@@ -49,6 +49,18 @@ pub(super) use {command::Command, segment::Layout};
 /// encoder.finish(&mut out);
 /// assert_eq!(out, compress(b"hello, hello, hello", Level::DEFAULT));
 /// ```
+///
+/// # Stripes
+///
+/// Long input is divided into stripes of 16 to 64 MiB, as the table of
+/// [`Level`] shows. The copies in a stripe never go back over its start,
+/// which makes the output about 0.1% larger, and between two stripes the
+/// stream has 21 bytes of metadata that tell where they are. Decoders skip
+/// that, but with the feature `std` [`decompress_parallel`] can decode the
+/// stripes at the same time. Input that fits into one stripe has none of
+/// this.
+///
+/// [`decompress_parallel`]: super#threads
 pub struct Encoder {
     coder: Coder,
     /// Whether the header of the stream is written.

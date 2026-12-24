@@ -279,17 +279,6 @@ impl Finder {
         }
     }
 
-    /// Forgets all positions: the next one to enter is 0.
-    pub(super) fn reset(&mut self) {
-        // Old entries stay, but in front of the data, where no distance
-        // leads.
-        self.origin -= self.end as i64;
-        self.end = 0;
-        for table in &mut self.tables {
-            table.next = 0;
-        }
-    }
-
     /// Moves all positions down by `by`.
     pub(super) fn rebase(&mut self, by: usize) {
         self.origin -= by as i64;
@@ -509,25 +498,6 @@ mod tests {
         (0..len)
             .map(|i| ((i * i / 7 + seed) % 61 % 5) as u8)
             .collect()
-    }
-
-    #[test]
-    fn old_entries_stay_in_front_of_the_data_when_the_positions_run_out() {
-        let window = (1 << 20) - 16;
-        let new = || Finder::new(&SHAPES, window, 2000);
-        let mut old = new();
-        for round in 0..30 {
-            if round % 10 == 3 {
-                // Room for this round, but not for the next one.
-                old.origin = 5000 - i64::from(POSITION);
-            }
-            let data = data(round, 1500 + round);
-            let mut fresh = new();
-            fresh.prime(&data, data.len(), window);
-            old.reset();
-            old.prime(&data, data.len(), window);
-            assert!(entries(&old, data.len()) == entries(&fresh, data.len()));
-        }
     }
 
     #[test]

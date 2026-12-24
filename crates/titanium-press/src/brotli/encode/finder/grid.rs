@@ -30,12 +30,6 @@ impl<const K: usize> Grid<K> {
         Self { table }
     }
 
-    /// Prepares for a stream of another length. Returns whether the table
-    /// is empty; if not, all that it has must be in front of the stream.
-    pub(super) fn reset(&mut self, settings: &Settings, len_hint: Option<usize>) -> bool {
-        self.table.resize(Self::bits(settings, len_hint))
-    }
-
     fn bits(settings: &Settings, len_hint: Option<usize>) -> u32 {
         let len = len_hint.unwrap_or(usize::MAX);
         settings.row_bits.min(len.max(256).ilog2())

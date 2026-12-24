@@ -1,5 +1,5 @@
 use super::*;
-use crate::brotli::encode::tests::{LAYOUTS, Stream, lengths, random, sample};
+use crate::brotli::encode::tests::{LAYOUTS, Stream, cases, longest_sample, random, sample};
 use crate::brotli::encode::{Coder, Command, Layout, Level, compress_with};
 use crate::brotli::marker::MARKER_LEN;
 use crate::brotli::window_size;
@@ -14,41 +14,36 @@ fn decode_parallel(input: &[u8], min_len: usize) -> Option<Vec<u8>> {
 
 #[test]
 fn stripes_make_the_data() {
-    for layout in LAYOUTS {
-        let data = sample(3 * layout.stripe + 1);
-        for level in (0..=11).map(|n| Level::new(n).unwrap()) {
-            for len in lengths(&layout) {
-                let data = &data[..len];
-                let stream = compress_with(Coder::with_layout(level, layout), data);
-                let stripes = find_stripes(&stream, len, layout.stripe);
-                let count = stripes.as_ref().map_or(1, Vec::len);
-                assert_eq!(count, len.div_ceil(layout.stripe).max(1));
-                if let Some(stripes) = stripes {
-                    for (i, stripe) in stripes.iter().enumerate() {
-                        let start = i * layout.stripe;
-                        assert_eq!(stripe.output, start..len.min(start + layout.stripe));
-                    }
-                    assert_eq!(stripes[count - 1].input.end, stream.len());
-                    for threads in 1..4 {
-                        let threads = NonZeroUsize::new(threads).unwrap();
-                        let out = decode_stripes(&stream, &stripes, threads);
-                        assert!(out.as_deref() == Some(data), "{level:?} {layout:?} {len}");
-                    }
-                }
-            }
+    let data = longest_sample();
+    for (level, layout, len) in cases() {
+        let data = &data[..len];
+        let stream = compress_with(Coder::with_layout(level, layout), data);
+        let stripes = find_stripes(&stream, len, layout.stripe);
+        let count = stripes.as_ref().map_or(1, Vec::len);
+        assert_eq!(count, len.div_ceil(layout.stripe).max(1));
+        let Some(stripes) = stripes else {
+            continue;
+        };
+        for (i, stripe) in stripes.iter().enumerate() {
+            let start = i * layout.stripe;
+            assert_eq!(stripe.output, start..len.min(start + layout.stripe));
+        }
+        assert_eq!(stripes[count - 1].input.end, stream.len());
+        for threads in 1..4 {
+            let threads = NonZeroUsize::new(threads).unwrap();
+            let out = decode_stripes(&stream, &stripes, threads);
+            assert!(out.as_deref() == Some(data), "{level:?} {layout:?} {len}");
         }
     }
 }
 
 #[test]
 fn the_function_decodes_like_one_thread() {
-    // At level 0 a stripe is as short as it can be.
-    let data = sample(5 << 19);
+    // At level 0 a stripe has 16 MiB.
+    let data = sample(100_000).repeat(400);
     let mut stream = crate::brotli::compress(&data, Level::FASTEST);
-    assert_eq!(
-        find_stripes(&stream, data.len(), MIN_STRIPE).unwrap().len(),
-        3
-    );
+    let stripes = find_stripes(&stream, data.len(), MIN_STRIPE).unwrap();
+    assert_eq!(stripes.len(), 3);
     let options = |max_output| DecodeOptions { max_output };
     let len = data.len() as u64;
     for max in [None, Some(len), Some(len - 1), Some(1 << 20), Some(0)] {

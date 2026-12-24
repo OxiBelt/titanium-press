@@ -2,13 +2,10 @@
 
 use alloc::vec::Vec;
 
-use crate::brotli::codes::COMMAND_SYMBOLS;
 use crate::deflate::encode::huffman::assign_lengths;
 
 use super::bits::Bits;
 
-/// The largest alphabet of a prefix code, that of the commands.
-pub(super) const MAX_ALPHABET: usize = COMMAND_SYMBOLS;
 /// The bits of the longest code.
 pub(super) const MAX_CODE_BITS: u32 = 15;
 /// The bits of the longest code of a code length.
@@ -310,8 +307,8 @@ struct Scratch {
 
 impl PrefixCode {
     /// Makes a code for symbols that occur `counts` times. The alphabet has
-    /// as many symbols as there are counts, at most [`MAX_ALPHABET`], and
-    /// the counts add up to less than 2^32.
+    /// as many symbols as there are counts, at most 704, and the counts add
+    /// up to less than 2^32.
     pub(super) fn build(&mut self, counts: &[u32], effort: Effort) {
         self.symbol_width = usize::BITS - (counts.len() - 1).leading_zeros();
         let used = self.scratch.lengths(counts);

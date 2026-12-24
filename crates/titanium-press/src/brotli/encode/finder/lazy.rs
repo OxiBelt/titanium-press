@@ -25,12 +25,6 @@ impl<const N: usize> Lazy<N> {
         Self { rows }
     }
 
-    /// Prepares for a stream of another length. Returns whether the tables
-    /// are empty; if not, all that they have has to be in front of it.
-    pub(super) fn reset(&mut self, settings: &Settings, len_hint: Option<usize>) -> bool {
-        self.rows.resize(Self::row_bits(settings, len_hint))
-    }
-
     /// As many rows as the level has, or fewer if the stream is so short
     /// that it does not fill them.
     fn row_bits(settings: &Settings, len_hint: Option<usize>) -> u32 {

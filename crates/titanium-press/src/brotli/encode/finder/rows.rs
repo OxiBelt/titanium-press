@@ -63,17 +63,6 @@ impl<const N: usize, const K: usize> Rows<N, K> {
         }
     }
 
-    /// Uses `1 << bits` rows from now on. They have what they had, or are
-    /// new and empty: then it returns true.
-    pub(super) fn resize(&mut self, bits: u32) -> bool {
-        self.bits = bits;
-        let short = self.words.len() < (N << bits) + LINE - 1;
-        if short {
-            *self = Self::new(bits);
-        }
-        short
-    }
-
     /// Moves every entry that is more than `window` in front of `position`
     /// to just outside the window, so that it does not look new after a
     /// [`PERIOD`]. Its tag is lost.

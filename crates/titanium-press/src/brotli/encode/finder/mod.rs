@@ -171,14 +171,6 @@ impl Finder {
         }
     }
 
-    /// Makes the finder as good as a new one, but keeps its memory.
-    pub(super) fn reset(&mut self, len_hint: Option<usize>) {
-        self.skip(0);
-        if with!(&mut self.tables, table => table.reset(&self.settings, len_hint)) {
-            (self.base, self.swept) = (Self::FIRST, 0);
-        }
-    }
-
     /// Tells that the first `by` bytes of the data are gone, so that all
     /// indices are less by as much.
     pub(super) fn rebase(&mut self, by: usize) {
@@ -194,7 +186,8 @@ impl Finder {
     /// least its history. What is behind the segment does not matter.
     ///
     /// The finder first enters the positions of the history that it has not
-    /// seen. So any segment can be the first one of a new or reset finder.
+    /// seen. So any segment can be the first one of a new finder, and
+    /// segments can be left out.
     pub(super) fn parse(
         &mut self,
         data: &[u8],

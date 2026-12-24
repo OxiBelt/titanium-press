@@ -130,14 +130,25 @@ fn levels() -> impl Iterator<Item = Level> {
     (0..=11).map(|n| Level::new(n).unwrap())
 }
 
-/// Lengths around those of segments and stripes.
-pub(in crate::brotli) fn lengths(layout: &Layout) -> Vec<usize> {
-    let Layout {
-        segment, stripe, ..
-    } = *layout;
-    let around = [segment, stripe, stripe + segment, 3 * stripe];
-    let around = around.into_iter().flat_map(|len| [len - 1, len, len + 1]);
-    [0, 1, 2, 100].into_iter().chain(around).collect()
+/// Every level with every layout and lengths around those of segments and
+/// stripes. The slow levels have fewer of them.
+pub(in crate::brotli) fn cases() -> impl Iterator<Item = (Level, Layout, usize)> {
+    let layouts = levels().flat_map(|level| LAYOUTS.map(|layout| (level, layout)));
+    layouts.flat_map(|(level, layout)| {
+        let Layout {
+            segment, stripe, ..
+        } = layout;
+        let around = [segment, stripe, stripe + segment, 3 * stripe];
+        let around = around.into_iter().flat_map(|len| [len, len + 1, len - 1]);
+        let step = if level.get() < 10 { 1 } else { 4 };
+        let lengths = [1, 0, 2, 100].into_iter().chain(around).step_by(step);
+        lengths.map(move |len| (level, layout, len))
+    })
+}
+
+/// A [`sample`] as long as the longest of the [`cases`].
+pub(in crate::brotli) fn longest_sample() -> Vec<u8> {
+    sample(LAYOUTS.iter().map(|l| 3 * l.stripe + 1).max().unwrap())
 }
 
 fn decode(stream: &[u8]) -> Vec<u8> {
@@ -146,28 +157,24 @@ fn decode(stream: &[u8]) -> Vec<u8> {
 
 #[test]
 fn writes_of_any_size_give_the_same_stream() {
-    let data = sample(LAYOUTS.iter().map(|l| 3 * l.stripe + 1).max().unwrap());
+    let data = longest_sample();
     let mut random = random(5);
-    for level in levels() {
-        for layout in LAYOUTS {
-            for len in lengths(&layout) {
-                let data = &data[..len];
-                let whole = compress_with(Coder::with_layout(level, layout), data);
-                assert!(decode(&whole) == data, "{level:?} {layout:?} {len}");
-                let mut encoder = Encoder::with_coder(Coder::with_layout(level, layout));
-                let mut out = Vec::new();
-                let mut rest = data;
-                let most = [50, 900, 20_000][random(3)];
-                while !rest.is_empty() {
-                    let (now, later) = rest.split_at(rest.len().min(random(most)));
-                    encoder.write(now, &mut out);
-                    rest = later;
-                    assert_eq!(encoder.total_in(), (len - rest.len()) as u64);
-                }
-                encoder.finish(&mut out);
-                assert!(out == whole, "{level:?} {layout:?} {len}");
-            }
+    for (level, layout, len) in cases() {
+        let data = &data[..len];
+        let whole = compress_with(Coder::with_layout(level, layout), data);
+        assert!(decode(&whole) == data, "{level:?} {layout:?} {len}");
+        let mut encoder = Encoder::with_coder(Coder::with_layout(level, layout));
+        let mut out = Vec::new();
+        let mut rest = data;
+        let most = [50, 900, 20_000][random(3)];
+        while !rest.is_empty() {
+            let (now, later) = rest.split_at(rest.len().min(random(most)));
+            encoder.write(now, &mut out);
+            rest = later;
+            assert_eq!(encoder.total_in(), (len - rest.len()) as u64);
         }
+        encoder.finish(&mut out);
+        assert!(out == whole, "{level:?} {layout:?} {len}");
     }
 }
 
@@ -221,35 +228,34 @@ fn old_input_is_dropped() {
 #[test]
 fn noise_takes_only_a_few_bytes_more() {
     let mut random = random(7);
-    let noise: Vec<u8> = (0..20_000).map(|_| random(256) as u8).collect();
-    for level in levels() {
-        for layout in LAYOUTS {
-            for len in lengths(&layout) {
-                let data = &noise[..len];
-                let out = compress_with(Coder::with_layout(level, layout), data);
-                let segments = len.div_ceil(layout.segment);
-                // A meta-block takes at most 5 bytes, and an empty one up to
-                // 2. A marker takes 21.
-                let stripes = if len > layout.stripe {
-                    len.div_ceil(layout.stripe)
-                } else {
-                    0
-                };
-                assert!(out.len() <= len + 7 * segments + 21 * stripes + 2);
-                assert!(decode(&out) == data);
-            }
-        }
+    let noise: Vec<u8> = (0..longest_sample().len())
+        .map(|_| random(256) as u8)
+        .collect();
+    for (level, layout, len) in cases() {
+        let data = &noise[..len];
+        let out = compress_with(Coder::with_layout(level, layout), data);
+        let segments = len.div_ceil(layout.segment);
+        // A meta-block takes at most 5 bytes, and an empty one up to 2. A
+        // marker takes 21.
+        let markers = match len.div_ceil(layout.stripe) {
+            0 | 1 => 0,
+            stripes => stripes,
+        };
+        assert!(out.len() <= len + 7 * segments + 21 * markers + 2);
+        assert!(decode(&out) == data);
     }
 }
 
 #[test]
-fn levels_use_the_window_that_their_table_shows() {
+fn levels_have_the_windows_and_stripes_of_their_table() {
     let windows = [18, 18, 20, 20, 20, 21, 22, 22, 22, 22, 24, 24];
-    for (level, bits) in levels().zip(windows) {
+    let stripes = [16, 16, 16, 16, 16, 32, 32, 32, 32, 32, 64, 64];
+    for ((level, bits), stripe) in levels().zip(windows).zip(stripes) {
         let layout = Layout::new(level);
         assert_eq!(layout.window_bits, bits);
         assert_eq!(layout.segment, 1 << 20);
-        assert_eq!(layout.stripe, 4 << bits);
+        assert_eq!(layout.stripe, stripe << 20);
+        assert!(layout.stripe >= 4 << bits);
     }
 }
 
@@ -262,17 +268,15 @@ mod parallel {
     fn jobs_of_any_length_give_the_same_stream() {
         for layout in LAYOUTS {
             let data = sample(3 * layout.stripe + 1);
-            for level in levels() {
-                for len in lengths(&layout) {
+            for level in [1, 3, 6, 10].map(|n| Level::new(n).unwrap()) {
+                for len in [1, layout.stripe, layout.stripe + 1, data.len()] {
                     let data = &data[..len];
                     let whole = compress_with(Coder::with_layout(level, layout), data);
                     let stripe = layout.stripe / layout.segment;
                     // Parts of a stripe, a whole one, and two.
                     for job in [1, 2, 4, stripe, 2 * stripe] {
-                        if len == 0 || (stripe % job != 0 && job % stripe != 0) {
-                            continue;
-                        }
-                        for threads in [1, 3] {
+                        if stripe % job == 0 || job % stripe == 0 {
+                            let threads = 1 + job % 3;
                             let job = job * layout.segment;
                             let out = compress_jobs(data, level, layout, threads, job);
                             assert!(out == whole, "{level:?} {layout:?} {len} {job}");

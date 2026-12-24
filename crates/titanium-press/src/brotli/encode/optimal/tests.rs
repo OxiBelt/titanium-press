@@ -96,9 +96,10 @@ fn kinds(len: usize) -> [(&'static str, Vec<u8>); 5] {
     ]
 }
 
-/// Follows the commands for `data[range]`, which starts at `position`, as a
+/// Follows the commands for `data[range]`, which has this place, as a
 /// decoder that knows only the last window, and checks each of them.
-fn replay(data: &[u8], range: Range<usize>, position: u64, window: usize, commands: &[Command]) {
+fn replay(data: &[u8], range: Range<usize>, place: Place, window: usize, commands: &[Command]) {
+    let Place { position, history } = place;
     let mut ring = if position == 0 { FIRST_RING } else { [0; 4] };
     let mut at = range.start;
     for (i, command) in commands.iter().enumerate() {
@@ -131,6 +132,8 @@ fn replay(data: &[u8], range: Range<usize>, position: u64, window: usize, comman
         let before = position as usize + (at - range.start);
         let reach = before.min(window);
         if distance <= reach {
+            let there = history + (at - range.start);
+            assert!(distance <= there, "a copy from another stripe");
             assert_eq!(command.copy, command.output);
             for i in at..end {
                 assert_eq!(data[i - distance], data[i]);
@@ -153,10 +156,8 @@ fn replay(data: &[u8], range: Range<usize>, position: u64, window: usize, comman
     assert_eq!(at, range.end);
 }
 
-/// Parses a segment of a stream of one stripe.
-fn parse(optimal: &mut Optimal, data: &[u8], range: Range<usize>, position: u64) -> Vec<Command> {
+fn parse(optimal: &mut Optimal, data: &[u8], range: Range<usize>, place: Place) -> Vec<Command> {
     let mut commands = Vec::new();
-    let place = Place::new(position, u64::MAX, optimal.window);
     optimal.parse(data, range, place, &mut commands);
     commands
 }
@@ -165,20 +166,18 @@ fn parse(optimal: &mut Optimal, data: &[u8], range: Range<usize>, position: u64)
 fn commands_make_the_data_of_each_segment() {
     for level in LEVELS {
         for (kind, data) in kinds(3000) {
-            for (window_bits, segment) in [(10, 700), (16, 3000)] {
+            for (window_bits, segment, stripe) in
+                [(10, 700, u64::MAX), (10, 700, 1400), (16, 3000, u64::MAX)]
+            {
+                let window = window_size(window_bits);
                 let mut optimal = Optimal::new(level, window_bits, Some(data.len()));
                 let mut literals = 0;
                 for start in (0..data.len()).step_by(segment) {
                     let range = start..data.len().min(start + segment);
-                    let commands = parse(&mut optimal, &data, range.clone(), start as u64);
+                    let place = Place::new(start as u64, stripe, window);
+                    let commands = parse(&mut optimal, &data, range.clone(), place);
                     literals += commands.iter().map(|c| c.insert as usize).sum::<usize>();
-                    replay(
-                        &data,
-                        range,
-                        start as u64,
-                        window_size(window_bits),
-                        &commands,
-                    );
+                    replay(&data, range, place, window, &commands);
                 }
                 if kind != "noise" {
                     assert!(literals < data.len() * 2 / 3, "{kind} {literals}");
@@ -191,66 +190,54 @@ fn commands_make_the_data_of_each_segment() {
 #[test]
 fn segments_of_a_few_bytes_have_commands() {
     let data = b"aaaaaaaaaaaabcabcabcabc";
+    let window = window_size(10);
     for level in LEVELS {
         for start in 0..data.len() {
             for end in start + 1..=data.len() {
                 let mut optimal = Optimal::new(level, 10, None);
-                let commands = parse(&mut optimal, data, start..end, start as u64);
-                replay(data, start..end, start as u64, window_size(10), &commands);
+                let place = Place::new(start as u64, u64::MAX, window);
+                let commands = parse(&mut optimal, data, start..end, place);
+                replay(data, start..end, place, window, &commands);
             }
         }
         let mut optimal = Optimal::new(level, 10, None);
-        assert_eq!(parse(&mut optimal, data, 5..5, 5), []);
+        let place = Place::new(5, u64::MAX, window);
+        assert_eq!(parse(&mut optimal, data, 5..5, place), []);
     }
 }
 
 #[test]
-fn commands_depend_on_the_last_window_only() {
+fn commands_depend_on_the_history_only() {
     let segment = 700;
     for level in LEVELS {
         for (kind, data) in kinds(5 * segment) {
-            for window_bits in [10, 11] {
+            for (window_bits, stripe) in [(10, u64::MAX), (11, u64::MAX), (11, 1400)] {
                 let window = window_size(window_bits);
                 let new = || Optimal::new(level, window_bits, Some(data.len()));
                 let mut serial = new();
                 let mut moving = new();
-                let mut again = new();
                 let mut dropped = 0;
                 for start in (0..data.len()).step_by(segment) {
-                    let position = start as u64;
+                    let place = Place::new(start as u64, stripe, window);
                     let range = start..data.len().min(start + segment);
-                    let expected = parse(&mut serial, &data, range.clone(), position);
+                    let expected = parse(&mut serial, &data, range.clone(), place);
                     let check = |commands: Vec<Command>, how: &str| {
                         assert!(commands == expected, "{kind} {window_bits} {start} {how}");
                     };
-                    // One that never saw what is before the window, which
-                    // the data does not even have.
-                    let before = start.saturating_sub(window);
-                    let mut primed = new();
+                    // One that never saw what is before the history. The
+                    // data has two bytes of that for the contexts.
+                    let before = start - place.history.max(2).min(start);
                     let front = &data[before..range.end];
-                    check(
-                        parse(&mut primed, front, start - before..front.len(), position),
-                        "primed",
-                    );
+                    let segment_there = start - before..front.len();
+                    check(parse(&mut new(), front, segment_there, place), "new");
                     // One whose data moves.
+                    let before = start.saturating_sub(window);
                     if start.is_multiple_of(2 * segment) && before > dropped {
                         moving.rebase(before - dropped);
                         dropped = before;
                     }
-                    check(
-                        parse(
-                            &mut moving,
-                            &data[dropped..],
-                            start - dropped..range.end - dropped,
-                            position,
-                        ),
-                        "moved",
-                    );
-                    // One that parsed something else before.
-                    again.reset();
-                    parse(&mut again, &data, range.clone(), position);
-                    again.reset();
-                    check(parse(&mut again, &data, range, position), "reset");
+                    let range = start - dropped..range.end - dropped;
+                    check(parse(&mut moving, &data[dropped..], range, place), "moved");
                 }
             }
         }

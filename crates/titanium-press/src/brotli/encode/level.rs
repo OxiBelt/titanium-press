@@ -5,26 +5,30 @@
 /// Higher levels search harder for matches and for a cheaper way to code
 /// them: they compress better and run slower.
 ///
-/// | Level  | Parsing | Candidates | Window  |
-/// |--------|---------|------------|---------|
-/// | 0      | greedy  | 1          | 256 KiB |
-/// | 1      | greedy  | 1          | 256 KiB |
-/// | 2      | lazy    | 1          | 1 MiB   |
-/// | 3      | greedy  | 8          | 1 MiB   |
-/// | 4      | lazy    | 8          | 1 MiB   |
-/// | 5      | lazy    | 16         | 2 MiB   |
-/// | 6      | lazy    | 16         | 4 MiB   |
-/// | 7      | lazy    | 64         | 4 MiB   |
-/// | 8      | lazy    | 128        | 4 MiB   |
-/// | 9      | lazy    | 256        | 4 MiB   |
-/// | 10, 11 | optimal |            |         |
+/// | Level | Parsing | Candidates | Window  | Stripe |
+/// |-------|---------|------------|---------|--------|
+/// | 0     | greedy  | 1          | 256 KiB | 16 MiB |
+/// | 1     | greedy  | 1          | 256 KiB | 16 MiB |
+/// | 2     | lazy    | 1          | 1 MiB   | 16 MiB |
+/// | 3     | greedy  | 8          | 1 MiB   | 16 MiB |
+/// | 4     | lazy    | 8          | 1 MiB   | 16 MiB |
+/// | 5     | lazy    | 16         | 2 MiB   | 32 MiB |
+/// | 6     | lazy    | 16         | 4 MiB   | 32 MiB |
+/// | 7     | lazy    | 64         | 4 MiB   | 32 MiB |
+/// | 8     | lazy    | 128        | 4 MiB   | 32 MiB |
+/// | 9     | lazy    | 256        | 4 MiB   | 32 MiB |
+/// | 10    | optimal | 48         | 16 MiB  | 64 MiB |
+/// | 11    | optimal | 64         | 16 MiB  | 64 MiB |
 ///
 /// A search looks at the candidates, the latest positions with the same
 /// hash, and at some of the last distances. Levels 0 and 1 have only each
 /// fourth or second position as a candidate. Greedy levels take the first
 /// match or the best one at a position. Lazy levels take the match at the
-/// next position instead if it is clearly better. Words of the static
-/// dictionary count from level 2 on, near the start of a stream.
+/// next position instead if it is clearly better. Optimal levels choose the
+/// commands of a whole segment of 1 MiB so that they take the fewest bits,
+/// by the prices of the pass before. Words of the static dictionary count
+/// from level 2 on, up to level 9 only near the start of a
+/// [stripe](super::Encoder#stripes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Level(u8);
 
