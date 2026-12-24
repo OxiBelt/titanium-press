@@ -30,6 +30,8 @@ mod x86_64;
 
 pub use level::Level;
 pub use one_shot::compress;
+#[cfg(feature = "std")]
+pub use one_shot::compress_parallel;
 pub use stream::{Encoder, EncoderBuilder};
 
 /// `literals` bytes of literals, then a match.
