@@ -2,7 +2,7 @@
 # Only for the experiment: measures `zstd::decompress_parallel` with other
 # settings, against another build of the benchmark tool.
 #
-#   two-level.sh DIR explore|times|scale|machine|limit|table
+#   two-level.sh DIR explore|times|scale|machine|limit|leave|frames|table
 #
 # DIR has `bench-main` and `bench-two` (builds of the tool from `main` and
 # from here), `test-two` (the unit tests from here, built with `--release`),
@@ -151,6 +151,39 @@ limit)
     done
   done
   table
+  ;;
+leave)
+  # Threads leave when they mostly wait.
+  two="TP_SET=4 TP_PORTION=1 TP_OWN=3 TP_AHEAD=175"
+  for _ in 1 2 3; do
+    for file in silesia.1.zst silesia.3.zst silesia.9.zst; do
+      # shellcheck disable=SC2086
+      m() { measure "$1" 8,12,16,20,24,30 5 "$file" $2 ${3:-}; }
+      m main NONE=1
+      m 1 "TP_SET=1 TP_OWN=3"
+      m 1-leave3 "TP_SET=1 TP_OWN=3" TP_LEAVE=3
+      m 1-leave7 "TP_SET=1 TP_OWN=3" TP_LEAVE=7
+      m 1-leave15 "TP_SET=1 TP_OWN=3" TP_LEAVE=15
+      m 1-leave7-soon "TP_SET=1 TP_OWN=3" "TP_LEAVE=7 TP_LEAST=300"
+      m 4 "$two"
+      m 4-leave7 "$two" TP_LEAVE=7
+    done
+  done
+  table
+  ;;
+frames)
+  # The other way out: frames of so many MiB that do not need each other.
+  for level in 1 3 9; do
+    for size in 300 32 16 8 4 2; do
+      echo "== level $level, frames of $size MiB"
+      threads=30
+      [[ $size != 300 ]] || threads=1
+      flock "$lock" env FILES=silesia.bin THREADS=$threads SIZE=$size \
+        LEVEL=$level ROUNDS=5 MALLOC_MMAP_THRESHOLD_=1048576 ./test-two \
+        zstd::decode::parallel::stats::apart --ignored --nocapture |
+        grep threads | sed 's/, fill.*//'
+    done
+  done
   ;;
 table)
   read -ra settings <<<"${SETTINGS:-TP_SET=4 TP_PORTION=1 TP_OWN=3 TP_AHEAD=175}"

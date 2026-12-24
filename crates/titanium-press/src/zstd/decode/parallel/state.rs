@@ -26,8 +26,10 @@ pub(super) struct Plan {
     /// About how many bytes a portion decodes to.
     pub(super) portion: usize,
     /// The most portions that are taken and whose place is not reached, and
-    /// the most groups in drafts.
-    pub(super) ahead: usize,
+    /// the most groups in drafts: so many percent of the threads that are
+    /// there, and some more.
+    pub(super) percent: usize,
+    pub(super) more: usize,
     /// Whether the first group that waits is left for the output.
     pub(super) leave: bool,
     /// So many groups in a row are a set. The drafts of a set complete each
@@ -273,6 +275,8 @@ pub(super) struct State<'i, 'o> {
     memories: Vec<Vec<Memory>>,
     spare: Vec<Vec<Draft>>,
 
+    /// The number of threads that are there.
+    threads: usize,
     /// The number of threads that wait, of those that were called and are not
     /// awake yet, and of those that will look for work again soon.
     waiting: usize,
@@ -399,6 +403,7 @@ impl<'i, 'o> State<'i, 'o> {
             hashing: false,
             memories: (0..plan.threads).map(|_| Vec::new()).collect(),
             spare: (0..plan.threads).map(|_| Vec::new()).collect(),
+            threads: plan.threads,
             waiting: 0,
             called: 0,
             looking: 0,
@@ -467,14 +472,27 @@ impl<'i, 'o> State<'i, 'o> {
         if self.stopped || self.walk.ended {
             return 0;
         }
-        self.plan.ahead.saturating_sub(self.active)
+        self.ahead().saturating_sub(self.active)
     }
 
     /// The number of groups that may be copied to drafts.
     fn may_draft(&self) -> usize {
         // One of them is left out, or will be.
         let waiting = self.waits.saturating_sub(usize::from(self.plan.leave));
-        waiting.min(self.plan.ahead.saturating_sub(self.drafted))
+        waiting.min(self.ahead().saturating_sub(self.drafted))
+    }
+
+    const fn ahead(&self) -> usize {
+        self.threads * self.plan.percent / 100 + self.plan.more
+    }
+
+    /// Takes a thread away that finds no work, if there are more than `stay`.
+    pub(super) const fn leave(&mut self, stay: usize) -> bool {
+        let leaves = self.threads > stay;
+        if leaves {
+            self.threads -= 1;
+        }
+        leaves
     }
 
     /// The number of threads that would find work, and whether others wait for
@@ -968,7 +986,7 @@ impl<'i, 'o> State<'i, 'o> {
     pub(super) fn copied(&mut self, group: Group<'_>, me: usize) {
         let me = if self.plan.own_memory { me } else { 0 };
         let count: usize = self.memories.iter().map(Vec::len).sum();
-        if count < self.plan.ahead {
+        if count < self.ahead() {
             self.memories[me].push(group.into_memory());
         }
     }

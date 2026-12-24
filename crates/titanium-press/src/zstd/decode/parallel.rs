@@ -153,7 +153,8 @@ pub(super) fn decode(
         portion: env("TP_PORTION", PORTION),
         // Some more than there are threads, so that none has to wait for the
         // group before its own.
-        ahead: threads * env("TP_AHEAD", 125) / 100 + env("TP_MORE", 2),
+        percent: env("TP_AHEAD", 125),
+        more: env("TP_MORE", 2),
         leave: threads <= FEW,
         set,
         early: env("TP_EARLY", (2 * set).max(4)),
@@ -203,6 +204,11 @@ struct Run<'i, 'o> {
     every: usize,
     /// Whether threads do urgent work in the middle of other work.
     helps: bool,
+    /// A thread leaves if it waited for more than so many percent of its time,
+    /// and at least for so long, while there are more than so many threads.
+    leave: u32,
+    least: Duration,
+    stay: usize,
 }
 
 impl<'i, 'o> Run<'i, 'o> {
@@ -219,7 +225,17 @@ impl<'i, 'o> Run<'i, 'o> {
             look: Duration::from_micros(env("TP_LOOK", LOOK.as_micros() as usize) as u64),
             every: env("TP_EVERY", 1 << 20),
             helps: env("TP_HELP", 1) > 0,
+            leave: env("TP_LEAVE", 0) as u32,
+            least: Duration::from_micros(env("TP_LEAST", 1000) as u64),
+            stay: env("TP_STAY", 8),
         }
+    }
+
+    /// Whether a thread that waited for so long of its time leaves, so that
+    /// the others share fewer drafts among fewer caches.
+    fn leaves(&self, state: &mut State<'_, '_>, waited: Duration, all: Duration) -> bool {
+        let much = waited >= self.least && waited * 100 > all * self.leave;
+        self.leave > 0 && much && state.leave(self.stay)
     }
 
     /// Works until there is nothing left.
@@ -229,6 +245,8 @@ impl<'i, 'o> Run<'i, 'o> {
         worker.me = self.ids.fetch_add(1, Ordering::Relaxed);
         let mut before = Before::default();
         let mut looked = false;
+        let begun = Instant::now();
+        let mut waited = Duration::ZERO;
         let mut state = lock(&self.state);
         loop {
             if let Some(work) = state.next(worker.me) {
@@ -256,9 +274,15 @@ impl<'i, 'o> Run<'i, 'o> {
                 state = lock(&self.state);
                 state.looking -= 1;
                 looked = !self.ready.load(Ordering::Relaxed);
+            } else if self.leaves(&mut state, waited, begun.elapsed()) {
+                drop(state);
+                mem::forget(alarm);
+                return;
             } else {
                 state.sleep();
+                let since = Instant::now();
                 state = state.wait(&self.wake);
+                waited += since.elapsed();
                 state.wake_up();
                 looked = false;
             }
@@ -426,11 +450,14 @@ mod tests {
 
     /// Does the steps of `threads` threads in any order. When all that were
     /// taken are done, there has to be a new one, or nothing left.
-    fn run(run: &Run<'_, '_>, threads: usize, below: &mut impl FnMut(usize) -> usize) {
+    fn run(run: &Run<'_, '_>, mut threads: usize, below: &mut impl FnMut(usize) -> usize) {
         let mut worker = Worker::new();
         let mut taken = Vec::new();
         loop {
             let mut state = lock(&run.state);
+            if below(50) == 0 && taken.len() < threads && state.leave(1) {
+                threads -= 1;
+            }
             let more = taken.is_empty() || taken.len() < threads && below(3) > 0;
             if more && let Some(work) = state.next(worker.me) {
                 let mut before = Before::default();
@@ -520,7 +547,8 @@ mod tests {
                 size,
                 room,
                 portion: [1000, 1000, 30_000][below(3)],
-                ahead: [1, 2, 1 + below(10)][below(3)],
+                percent: [0, 125][below(2)],
+                more: [1, 2, 1 + below(10)][below(3)],
                 leave: below(4) == 0,
                 set: 1 + below(5),
                 early: 1 + below(8),
