@@ -139,7 +139,7 @@ impl Statistics {
         let mut contexts = MODES.map(|_| vec![[0; 256]; context::LITERAL_CONTEXTS]);
         let mut at = 0;
         for command in commands {
-            let mut before = segment.before(at);
+            let mut before = segment.last_two(at);
             let copy = at + command.insert as usize;
             for (i, &byte) in (at..copy).zip(&bytes[at..copy]) {
                 regions[i >> REGION_BITS].literals[usize::from(byte)] += 1;
@@ -369,7 +369,7 @@ impl Prices {
             })
             .collect();
         let mode = statistics.mode;
-        let mut before = segment.before(0);
+        let mut before = segment.last_two(0);
         // Both what is near and the context change the price.
         let price = |(i, &byte): (usize, &u8)| {
             let context = &contexts[literal_context(mode, before)];

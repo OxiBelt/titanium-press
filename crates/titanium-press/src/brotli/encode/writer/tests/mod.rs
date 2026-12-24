@@ -11,11 +11,8 @@ use crate::brotli::window_size;
 
 const WINDOW_BITS: u32 = 24;
 
-fn options(level: u8, contexts: bool) -> Options {
-    Options {
-        level: Level::new(level).unwrap(),
-        contexts,
-    }
+fn level(level: u8) -> Level {
+    Level::new(level).unwrap()
 }
 
 /// Pseudo-random numbers.
@@ -80,16 +77,16 @@ fn mixed(len: usize) -> Vec<u8> {
 }
 
 /// Writes `data` as one meta-block and checks that it comes back.
-fn check(data: &[u8], commands: &[Command], options: &Options) -> Vec<u8> {
+fn check(data: &[u8], commands: &[Command], level: Level) -> Vec<u8> {
     let mut out = Vec::new();
     let mut writer = Writer::new();
     writer.stream_header(WINDOW_BITS, &mut out);
-    writer.meta_block(data, 0..data.len(), commands, options, true, &mut out);
+    writer.meta_block(data, 0..data.len(), commands, level, true, &mut out);
     let decoded = decode(&out);
     assert_eq!(decoded.window_bits, WINDOW_BITS);
-    assert!(decoded.data == data, "{options:?}");
+    assert!(decoded.data == data, "{level:?}");
     let block = &decoded.blocks[0];
-    assert!(options.contexts || block.context_free);
+    assert!(level.get() >= 5 || block.context_free);
     if block.kind == Kind::Compressed {
         assert_eq!(block.commands, commands);
     }
@@ -98,10 +95,8 @@ fn check(data: &[u8], commands: &[Command], options: &Options) -> Vec<u8> {
 }
 
 fn check_levels(data: &[u8], commands: &[Command]) {
-    for level in 0..=11 {
-        for contexts in [false, true] {
-            check(data, commands, &options(level, contexts));
-        }
+    for n in 0..=11 {
+        check(data, commands, level(n));
     }
 }
 
@@ -138,18 +133,11 @@ fn random_data_is_written_as_it_is() {
         insert: 70_000,
         ..Command::default()
     }];
-    for level in [0, 5, 11] {
-        let out = check(&data, &commands, &options(level, true));
+    for level in [0, 5, 11].map(level) {
+        let out = check(&data, &commands, level);
         assert!(out.len() <= data.len() + 7, "{}", out.len());
         let mut out = Vec::new();
-        Writer::new().meta_block(
-            &data,
-            0..70_000,
-            &commands,
-            &options(level, true),
-            false,
-            &mut out,
-        );
+        Writer::new().meta_block(&data, 0..70_000, &commands, level, false, &mut out);
         assert!(out.len() <= data.len() + 4);
     }
 }
@@ -180,7 +168,7 @@ fn metadata_is_skipped_and_ends_at_a_byte() {
             insert: 3,
             ..Command::default()
         };
-        writer.meta_block(b"abc", 0..3, &[single], &options(3, false), false, &mut out);
+        writer.meta_block(b"abc", 0..3, &[single], level(3), false, &mut out);
         writer.finish(&mut out);
         let decoded = decode(&out);
         assert_eq!(decoded.data, b"abc");
@@ -192,34 +180,19 @@ fn metadata_is_skipped_and_ends_at_a_byte() {
 fn a_writer_leaves_nothing_behind() {
     let (long, short) = (mixed(30_000), mixed(300));
     let (long_commands, short_commands) = (parse(&long, 0), parse(&short, 0));
-    for level in 0..=11 {
-        let options = options(level, true);
+    for level in (0..=11).map(level) {
         let (mut used, mut new) = (Writer::new(), Writer::new());
         used.meta_block(
             &long,
             0..long.len(),
             &long_commands,
-            &options,
+            level,
             true,
             &mut Vec::new(),
         );
         let (mut a, mut b) = (Vec::new(), Vec::new());
-        used.meta_block(
-            &short,
-            0..short.len(),
-            &short_commands,
-            &options,
-            true,
-            &mut a,
-        );
-        new.meta_block(
-            &short,
-            0..short.len(),
-            &short_commands,
-            &options,
-            true,
-            &mut b,
-        );
+        used.meta_block(&short, 0..short.len(), &short_commands, level, true, &mut a);
+        new.meta_block(&short, 0..short.len(), &short_commands, level, true, &mut b);
         assert_eq!(a, b);
     }
 }
@@ -264,8 +237,8 @@ fn every_command_symbol_and_long_distances_come_back() {
         insert,
         ..Command::default()
     });
-    for level in [1, 5] {
-        check(&zeros, &commands, &options(level, true));
+    for level in [1, 5].map(level) {
+        check(&zeros, &commands, level);
     }
 }
 
@@ -280,10 +253,10 @@ fn meta_blocks_follow_each_other() {
     let mut kinds = Vec::new();
     while at < data.len() {
         let end = data.len().min(at + 1 + random.below(9000));
-        let options = options(random.below(12) as u8, random.below(2) == 0);
+        let level = level(random.below(12) as u8);
         // The distances of the last meta-block are not known here.
         let commands = parse(&data[..end], at);
-        writer.meta_block(&data, at..end, &commands, &options, false, &mut out);
+        writer.meta_block(&data, at..end, &commands, level, false, &mut out);
         if random.below(4) == 0 {
             writer.metadata(&data[..random.below(3)], &mut out);
         }
@@ -304,14 +277,12 @@ fn blocks_and_contexts_are_used_where_they_help() {
     let data = mixed(60_000);
     let commands = parse(&data, 0);
     let mut sizes = Vec::new();
-    for (level, contexts) in [(3, true), (4, true), (5, true), (9, true), (11, true)] {
-        let out = check(&data, &commands, &options(level, contexts));
+    for n in [3, 4, 5, 9, 11] {
+        let out = check(&data, &commands, level(n));
         let block = &decode(&out).blocks[0];
-        assert_eq!(block.types[0] > 1, level >= 4, "level {level}");
-        assert_eq!(block.trees[0] > block.types[0], level >= 5, "level {level}");
+        assert_eq!(block.types[0] > 1, n >= 4, "level {n}");
+        assert_eq!(block.trees[0] > block.types[0], n >= 5, "level {n}");
         sizes.push(out.len());
-        let plain = check(&data, &commands, &options(level, false));
-        assert!(out.len() <= plain.len());
     }
     assert!(sizes.is_sorted_by(|a, b| a >= b), "{sizes:?}");
 }
@@ -330,7 +301,7 @@ fn as_many_types_as_possible_come_back() {
         insert: data.len() as u32,
         ..Command::default()
     };
-    let out = check(&data, &[command], &options(5, true));
+    let out = check(&data, &[command], level(5));
     assert_eq!(decode(&out).blocks[0].types[0], 256);
 }
 
@@ -366,9 +337,9 @@ fn the_longest_distances_come_back() {
     let mut out = Vec::new();
     let mut writer = Writer::new();
     writer.stream_header(WINDOW_BITS, &mut out);
-    let options = options(5, true);
-    writer.meta_block(&data, 0..start, &first, &options, false, &mut out);
-    writer.meta_block(&data, start..data.len(), &second, &options, true, &mut out);
+    let level = level(5);
+    writer.meta_block(&data, 0..start, &first, level, false, &mut out);
+    writer.meta_block(&data, start..data.len(), &second, level, true, &mut out);
     let decoded = decode(&out);
     assert!(decoded.data == data);
     assert_eq!(decoded.blocks[1].commands, second);

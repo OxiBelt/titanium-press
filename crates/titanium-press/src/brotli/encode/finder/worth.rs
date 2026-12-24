@@ -38,30 +38,36 @@ pub(super) struct Words {
 
 impl Words {
     pub(super) fn new(settings: &Settings, input: Input<'_>) -> Self {
-        let end = u64::from(settings.words).saturating_sub(input.offset);
+        // Within the first window of a stripe, the data starts with it.
+        let end = if input.start < input.window {
+            settings.words
+        } else {
+            0
+        };
         Self {
-            end: end.min(input.data.len() as u64) as u32,
+            end: end.min(input.data.len() as u32),
             lookups: 0,
             found: 0,
         }
     }
 
     /// Replaces `best` with a better word that makes the bytes of `next`,
-    /// if there is one. The first 8 of them are in `here`.
+    /// if there is one. The first 8 of them are in `here`. The distances of
+    /// the words start behind `far`.
     #[inline(always)]
-    pub(super) fn search(&mut self, next: &[u8], here: u64, reach: u32, best: &mut Copy) {
+    pub(super) fn search(&mut self, next: &[u8], here: u64, far: u32, best: &mut Copy) {
         let forms = words::forms(here);
         if forms == 0 || self.lookups / 128 > self.found {
             return;
         }
         self.lookups += 1;
-        let worth = |word: Word| score(word.output, reach + word.beyond);
+        let worth = |word: Word| score(word.output, far + word.beyond);
         if let Some(word) = words::find(next, forms, best.score, worth) {
             self.found += 1;
             *best = Copy {
                 len: word.output,
                 word: word.copy,
-                distance: reach + word.beyond,
+                distance: far + word.beyond,
                 score: worth(word),
             };
         }

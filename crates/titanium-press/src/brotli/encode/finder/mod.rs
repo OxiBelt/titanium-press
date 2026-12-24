@@ -16,6 +16,7 @@ use core::ops::Range;
 
 use super::command::Command;
 use super::level::{Method, Settings};
+use super::parse::Place;
 use crate::brotli::window_size;
 use grid::Grid;
 use lazy::Lazy;
@@ -27,7 +28,7 @@ const MAX_SEGMENT: usize = 4 << 20;
 /// The input of a parse.
 #[derive(Clone, Copy)]
 struct Input<'a> {
-    /// The window in front of the segment and the segment, so that a copy
+    /// The history in front of the segment and the segment, so that a copy
     /// may reach back to the first byte, and at most a window.
     data: &'a [u8],
     /// Where the segment starts.
@@ -40,10 +41,20 @@ struct Input<'a> {
     base: u32,
 }
 
+impl Input<'_> {
+    /// The greatest distance at `at` that does not stand for a word of the
+    /// static dictionary. Decoders do not know of stripes, so it can be
+    /// beyond the history.
+    #[inline(always)]
+    fn far(&self, at: u32) -> u32 {
+        (self.offset + u64::from(at)).min(u64::from(self.window)) as u32
+    }
+}
+
 /// Turns segments into commands.
 ///
-/// The commands of a segment depend only on its bytes and on the window in
-/// front of it, not on what the finder has seen before.
+/// The commands of a segment depend only on its bytes, on its history and on
+/// its place, not on what the finder has seen before.
 #[derive(Clone, Debug)]
 pub(super) struct Finder {
     settings: Settings,
@@ -179,34 +190,30 @@ impl Finder {
     }
 
     /// Appends the commands of the segment `data[range]`, which has at most
-    /// [`MAX_SEGMENT`] bytes, to `commands`.
+    /// [`MAX_SEGMENT`] bytes, to `commands`. In front of it, `data` has at
+    /// least its history. What is behind the segment does not matter.
     ///
-    /// `position` is the offset of the segment in the stream. In front of
-    /// it `data` has the last window, or all bytes of the stream if they
-    /// are fewer. What is behind the segment does not matter.
-    ///
-    /// The finder first enters the positions of the window that it has not
+    /// The finder first enters the positions of the history that it has not
     /// seen. So any segment can be the first one of a new or reset finder.
     pub(super) fn parse(
         &mut self,
         data: &[u8],
         range: Range<usize>,
-        position: u64,
+        place: Place,
         commands: &mut Vec<Command>,
     ) {
         debug_assert!(range.len() <= MAX_SEGMENT);
         let window = window_size(self.settings.window_bits);
-        let before = position.min(window as u64) as usize;
-        let from = range.start - before;
+        let from = range.start - place.history;
         if self.entered < from {
             self.skip(from);
         }
         self.sweep(range.end, window as u32);
         let input = Input {
             data: &data[from..range.end],
-            start: before as u32,
+            start: place.history as u32,
             window: window as u32,
-            offset: position - before as u64,
+            offset: place.position - place.history as u64,
             base: self.number(from),
         };
         let entered = (self.entered - from) as u32;

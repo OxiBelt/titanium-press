@@ -2,6 +2,27 @@
 
 use super::command::{Command, SHORT_CODES};
 
+/// Where a segment is in its stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Place {
+    /// Its offset in the stream.
+    pub(super) position: u64,
+    /// The bytes in front of it that copies may come from: back to the start
+    /// of its stripe, and at most a window.
+    pub(super) history: usize,
+}
+
+impl Place {
+    /// The place of a segment at `position` in a stream with stripes of
+    /// `stripe` bytes and a window of `window` bytes.
+    pub(super) fn new(position: u64, stripe: u64, window: usize) -> Self {
+        Self {
+            position,
+            history: (position % stripe).min(window as u64) as usize,
+        }
+    }
+}
+
 /// A copy that a command may have.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Copy {

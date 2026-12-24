@@ -48,9 +48,10 @@ mod decode;
 mod dictionary;
 mod encode;
 mod error;
+mod marker;
 
 pub use decode::{DecodeOptions, Decoder, decompress};
-pub use encode::Level;
+pub use encode::{Encoder, Level, compress};
 pub use error::FormatError;
 
 /// The distances of the static dictionary start behind this many bytes of

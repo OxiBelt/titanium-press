@@ -319,20 +319,21 @@ impl Finder {
         self.origin = origin;
     }
 
-    /// Enters the last window of positions in front of `end`, but for those
+    /// Enters the last `history` positions in front of `end`, but for those
     /// that are entered.
-    pub(super) fn prime(&mut self, data: &[u8], end: usize) {
+    fn prime(&mut self, data: &[u8], end: usize, history: usize) {
         for table in &mut self.tables {
-            table.next = table.next.max(end.saturating_sub(self.window));
+            table.next = table.next.max(end.saturating_sub(history));
         }
         self.reserve(end);
         self.enter(&data[..end], end);
     }
 
     /// Gets ready to search the positions from `start` to the end of the
-    /// data.
-    pub(super) fn begin(&mut self, data: &[u8], start: usize) {
-        self.prime(data, start);
+    /// data, among the last `history` positions in front of `start` and those
+    /// behind it.
+    pub(super) fn begin(&mut self, data: &[u8], start: usize, history: usize) {
+        self.prime(data, start, history);
         self.reserve(data.len());
         // The keys that go on behind `start`.
         self.enter(data, start);
@@ -522,9 +523,9 @@ mod tests {
             }
             let data = data(round, 1500 + round);
             let mut fresh = new();
-            fresh.prime(&data, data.len());
+            fresh.prime(&data, data.len(), window);
             old.reset();
-            old.prime(&data, data.len());
+            old.prime(&data, data.len(), window);
             assert!(entries(&old, data.len()) == entries(&fresh, data.len()));
         }
     }
@@ -538,9 +539,9 @@ mod tests {
         old.origin -= i64::from(POSITION) - 2500;
         let mut dropped = 0;
         for end in (500..data.len()).step_by(500) {
-            old.prime(&data[dropped..], end - dropped);
+            old.prime(&data[dropped..], end - dropped, window);
             let mut fresh = Finder::new(&SHAPES, window, data.len());
-            fresh.prime(&data, end);
+            fresh.prime(&data, end, window);
             assert!(entries(&old, end - dropped) == entries(&fresh, end));
             if end > dropped + 2 * window {
                 old.rebase(window);
@@ -555,7 +556,7 @@ mod tests {
         // The rows have room for all positions with the same key.
         let shapes = [Shape { key: 3, bits: 16 }];
         let mut finder = Finder::new(&shapes, 100, 1 << 19);
-        finder.begin(&data, 0);
+        finder.begin(&data, 0, 0);
         for at in 0..data.len() {
             let mut found = Vec::new();
             let longest = finder.search(&data, at, at.min(100), 40, &mut found);

@@ -84,8 +84,9 @@ pub(super) struct Settings {
     pub(super) row_bits: u32,
     /// Behind `1 << calm` literals in a row the search gets sparse.
     pub(super) calm: u32,
-    /// How many bytes at the start of a stream may come from the static
-    /// dictionary. Behind them the window mostly has better copies.
+    /// How many bytes at the start of a stripe may come from the static
+    /// dictionary, at most a window. Behind them the window mostly has better
+    /// copies.
     pub(super) words: u32,
     /// How many short distance codes a search tries: 2, 4, 10 or 16.
     pub(super) recent: usize,

@@ -109,7 +109,7 @@ impl<const N: usize> Lazy<N> {
                 );
             }
             if best.copy.len == 0 && at < words.end {
-                words.search(&data[at as usize..], here, reach, &mut best.copy);
+                words.search(&data[at as usize..], here, input.far(at), &mut best.copy);
             }
             let best = best.copy;
             rows.enter(place);

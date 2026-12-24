@@ -62,13 +62,7 @@ const fn rounds(level: Level, types: usize, switch: u64) -> Rounds {
 impl Writer {
     /// Divides the literals and the commands into blocks where that makes
     /// them smaller. They must be there with one block already.
-    pub(super) fn code_blocks(
-        &mut self,
-        literals: Literals<'_>,
-        level: Level,
-        effort: Effort,
-        contexts: bool,
-    ) {
+    pub(super) fn code_blocks(&mut self, literals: Literals<'_>, level: Level, effort: Effort) {
         if self.symbols.literals != 0 {
             self.planner.start(self.counts[0].row(0));
             // Many rounds take long, and find nothing in random literals. So
@@ -76,26 +70,20 @@ impl Writer {
             let plain_bits = self.literal.bits();
             let random = 200 * plain_bits > 1599 * literals.count as u64;
             if level.get() < 10 || random {
-                self.literals_in_one_pass(literals, level, effort, contexts);
+                self.literals_in_one_pass(literals, level, effort);
             }
             if level.get() >= 10 && (!random || self.literal.bits() < plain_bits) {
                 let rounds = rounds(level, 96, 16);
-                self.literals_in_rounds(literals, rounds, effort, contexts);
+                self.literals_in_rounds(literals, rounds, effort);
             }
         }
         self.command_blocks(level, effort);
     }
 
-    fn literals_in_one_pass(
-        &mut self,
-        literals: Literals<'_>,
-        level: Level,
-        effort: Effort,
-        contexts: bool,
-    ) {
+    fn literals_in_one_pass(&mut self, literals: Literals<'_>, level: Level, effort: Effort) {
         let mut groups = [0; LITERAL_CONTEXTS];
         let mut mode = None;
-        if contexts {
+        if level.get() >= 5 {
             let most = GROUPS[usize::from(level.get() >= 7)];
             let grouping = self.contexts.choose(literals, most);
             groups = grouping.group_of;
@@ -112,22 +100,12 @@ impl Writer {
         self.take_literals(mode);
     }
 
-    fn literals_in_rounds(
-        &mut self,
-        literals: Literals<'_>,
-        rounds: Rounds,
-        effort: Effort,
-        contexts: bool,
-    ) {
+    fn literals_in_rounds(&mut self, literals: Literals<'_>, rounds: Rounds, effort: Effort) {
         number_literals(&mut self.planner, literals, None, &[0; LITERAL_CONTEXTS]);
         self.planner.divide(rounds);
-        let mode = contexts.then(|| self.best_mode(literals, effort));
-        let groups = if contexts {
-            number_literals(&mut self.planner, literals, mode, &EVERY_LITERAL_CONTEXT);
-            &EVERY_LITERAL_CONTEXT
-        } else {
-            &[0; LITERAL_CONTEXTS]
-        };
+        let mode = Some(self.best_mode(literals, effort));
+        let groups = &EVERY_LITERAL_CONTEXT;
+        number_literals(&mut self.planner, literals, mode, groups);
         let search = Search {
             groups,
             rounds,

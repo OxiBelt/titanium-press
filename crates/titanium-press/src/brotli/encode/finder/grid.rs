@@ -91,7 +91,7 @@ impl<const K: usize> Grid<K> {
                         score: FLOOR,
                         ..Copy::default()
                     };
-                    words.search(&data[at as usize..], here, reach, &mut word);
+                    words.search(&data[at as usize..], here, input.far(at), &mut word);
                     if word.len != 0 {
                         commands.push(recent.command(at - literals, word));
                         at += word.len;

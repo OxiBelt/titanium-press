@@ -1,8 +1,7 @@
 //! The optimal parse of levels 10 and 11.
 //!
-//! A segment is parsed on its own: its commands depend on its bytes, on the
-//! last window of bytes in front of it and, in the first window of the
-//! stream, on its position, but not on earlier calls. So several threads
+//! A segment is parsed on its own: its commands depend on its bytes, on its
+//! history and on its place, but not on earlier calls. So several threads
 //! can parse segments of one stream at the same time.
 //!
 //! First every match that may be of use is found ([`matches`], [`index`]).
@@ -24,6 +23,7 @@ use core::ops::Range;
 use super::super::window_size;
 use super::command::Command;
 use super::level::Level;
+use super::parse::Place;
 use index::MAX_WORDS;
 use matches::{Finder, Match, Shape};
 use path::{Effort, Path, Ring};
@@ -87,8 +87,10 @@ struct Segment<'a> {
     /// Where the segment starts and ends in the data.
     start: usize,
     end: usize,
-    /// How far back a distance reaches at the start.
-    reach: usize,
+    /// How far back copies reach at the start.
+    history: usize,
+    /// The bytes of the stream in front of the start, but at most a window.
+    before: usize,
     window: usize,
 }
 
@@ -101,17 +103,24 @@ impl Segment<'_> {
         self.end - self.start
     }
 
-    /// How far back a distance reaches at the position `i` of the segment.
+    /// How far back copies reach at the position `i` of the segment.
     #[inline(always)]
     fn max_distance(&self, i: usize) -> usize {
-        (self.reach + i).min(self.window)
+        (self.history + i).min(self.window)
+    }
+
+    /// The greatest distance at the position `i` that does not stand for a
+    /// word of the static dictionary.
+    #[inline(always)]
+    fn far(&self, i: usize) -> usize {
+        (self.before + i).min(self.window)
     }
 
     /// The two bytes in front of the position `i`, the last one first, and
     /// 0 for those in front of the stream.
-    fn before(&self, i: usize) -> [u8; 2] {
+    fn last_two(&self, i: usize) -> [u8; 2] {
         [1, 2].map(|back| {
-            if self.reach + i >= back {
+            if self.before + i >= back {
                 self.data[self.start + i - back]
             } else {
                 0
@@ -172,38 +181,30 @@ impl Optimal {
         self.finder.reset();
     }
 
-    /// Enters the positions in front of `end` that are not entered, at most
-    /// a window of them. Afterwards the segment that starts there can be
-    /// parsed as if those before it had been parsed.
-    pub(super) fn prime(&mut self, data: &[u8], end: usize) {
-        self.finder.prime(data, end);
-    }
-
     /// Moves all positions down after the caller dropped the first `by`
     /// bytes of its data.
     pub(super) fn rebase(&mut self, by: usize) {
         self.finder.rebase(by);
     }
 
-    /// Appends the commands for the segment `data[range]`, of at most 1 MiB,
-    /// which starts at `position` in the stream. The data in front of it ends
-    /// with the last window of bytes before `position`, or with all of them.
+    /// Appends the commands for the segment `data[range]`, of at most 1 MiB.
+    /// In front of it, `data` has at least its history, and two bytes unless
+    /// the stream starts later.
     pub(super) fn parse(
         &mut self,
         data: &[u8],
         range: Range<usize>,
-        position: u64,
+        place: Place,
         commands: &mut Vec<Command>,
     ) {
         debug_assert!(range.len() <= 1 << 20);
+        let Place { position, history } = place;
         let segment = Segment {
             data,
             start: range.start,
             end: range.end,
-            reach: usize::try_from(position)
-                .unwrap_or(usize::MAX)
-                .min(self.window)
-                .min(range.start),
+            history,
+            before: position.min(self.window as u64) as usize,
             window: self.window,
         };
         self.find(&segment);
@@ -229,7 +230,7 @@ impl Optimal {
         list.clear();
         starts.clear();
         starts.reserve(segment.len() + 1);
-        self.finder.begin(data, segment.start);
+        self.finder.begin(data, segment.start, segment.history);
         let mut skip_to = 0;
         for i in 0..segment.len() {
             starts.push(list.len() as u32);
@@ -237,12 +238,13 @@ impl Optimal {
                 continue;
             }
             let at = segment.start + i;
-            let max_distance = segment.max_distance(i);
-            let longest = self.finder.search(data, at, max_distance, long, list);
+            let longest = self
+                .finder
+                .search(data, at, segment.max_distance(i), long, list);
             if longest > long {
                 skip_to = i + longest;
             } else {
-                add_words(&data[at..], max_distance, longest, list);
+                add_words(&data[at..], segment.far(i), longest, list);
             }
         }
         starts.push(list.len() as u32);
@@ -250,8 +252,8 @@ impl Optimal {
 }
 
 /// Appends the words of the static dictionary that make more than `longest`
-/// bytes at the start of `data`.
-fn add_words(data: &[u8], max_distance: usize, longest: usize, list: &mut Vec<Match>) {
+/// bytes at the start of `data`. Their distances start behind `far`.
+fn add_words(data: &[u8], far: usize, longest: usize, list: &mut Vec<Match>) {
     if longest >= MAX_WORDS {
         return;
     }
@@ -259,7 +261,7 @@ fn add_words(data: &[u8], max_distance: usize, longest: usize, list: &mut Vec<Ma
     let most = index::find(data, &mut words);
     for (len, word) in words.iter().enumerate().take(most + 1).skip(longest + 1) {
         if word.len != 0 {
-            let distance = max_distance as u32 + 1 + word.id;
+            let distance = far as u32 + 1 + word.id;
             list.push(Match::of_word(distance, len, word.len));
         }
     }

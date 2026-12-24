@@ -64,17 +64,6 @@ pub(super) const MAX_META_BLOCK: usize = 1 << 24;
 /// below 4.
 const DISTANCE_SAMPLE: usize = 1 << 13;
 
-/// How a meta-block is to be written.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Options {
-    /// How much work goes into the meta-block.
-    pub(super) level: Level,
-    /// Whether the code of a literal may depend on the two bytes before it.
-    /// Without this, a decoder can read the symbols of the meta-block
-    /// without knowing any bytes of the data in front of it.
-    pub(super) contexts: bool,
-}
-
 /// Writes the parts of a stream.
 ///
 /// What is written depends on the arguments only, and on how many bits of
@@ -128,12 +117,15 @@ impl Writer {
     /// Data that would not get smaller is written as it is. So a meta-block
     /// takes at most 5 bytes more than its data, and one more if it is the
     /// `last` one. That one ends at a byte boundary.
+    ///
+    /// From level 5 on, the code of a literal may depend on the two bytes in
+    /// front of it.
     pub(super) fn meta_block(
         &mut self,
         data: &[u8],
         range: Range<usize>,
         commands: &[Command],
-        options: &Options,
+        level: Level,
         last: bool,
         out: &mut Vec<u8>,
     ) {
@@ -146,7 +138,6 @@ impl Writer {
                 .sum::<usize>()
         );
         self.symbols.set(commands);
-        let level = options.level;
         let effort = if level.get() < 2 {
             Effort::Plain
         } else {
@@ -155,14 +146,13 @@ impl Writer {
         self.modes.clear();
         self.code_plain(data, range.start, commands, effort);
         if level.get() >= 4 {
-            let contexts = options.contexts && level.get() >= 5;
             let literals = Literals {
                 data,
                 start: range.start,
                 commands,
                 count: self.symbols.literals,
             };
-            self.code_blocks(literals, level, effort, contexts);
+            self.code_blocks(literals, level, effort);
         }
         let (distance_code, mut extra_bits) = self.code_distances(level, effort);
         for (lengths, &count) in LENGTHS.iter().zip(self.counts[1].row(0)) {
@@ -204,7 +194,7 @@ impl Writer {
 
     /// Writes a meta-block of metadata, which decoders skip, at most
     /// [`MAX_META_BLOCK`] bytes. The payload and what follows it start at a
-    /// byte boundary, so an empty one flushes the stream.
+    /// byte boundary.
     pub(super) fn metadata(&mut self, payload: &[u8], out: &mut Vec<u8>) {
         debug_assert!(payload.len() <= MAX_META_BLOCK);
         // Not the last one, the length of metadata, and a reserved bit.
@@ -219,6 +209,16 @@ impl Writer {
         }
         self.bits.align(out);
         out.extend_from_slice(payload);
+    }
+
+    /// Fills up the last byte with an empty meta-block if it is not full,
+    /// so that everything so far can be decoded.
+    pub(super) fn flush(&mut self, out: &mut Vec<u8>) {
+        if self.bits.bit_offset() == 0 {
+            self.bits.align(out);
+        } else {
+            self.metadata(&[], out);
+        }
     }
 
     /// Ends the stream with an empty meta-block.

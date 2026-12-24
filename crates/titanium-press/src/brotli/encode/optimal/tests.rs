@@ -153,9 +153,11 @@ fn replay(data: &[u8], range: Range<usize>, position: u64, window: usize, comman
     assert_eq!(at, range.end);
 }
 
+/// Parses a segment of a stream of one stripe.
 fn parse(optimal: &mut Optimal, data: &[u8], range: Range<usize>, position: u64) -> Vec<Command> {
     let mut commands = Vec::new();
-    optimal.parse(data, range, position, &mut commands);
+    let place = Place::new(position, u64::MAX, optimal.window);
+    optimal.parse(data, range, place, &mut commands);
     commands
 }
 
@@ -226,7 +228,6 @@ fn commands_depend_on_the_last_window_only() {
                     let before = start.saturating_sub(window);
                     let mut primed = new();
                     let front = &data[before..range.end];
-                    primed.prime(front, start - before);
                     check(
                         parse(&mut primed, front, start - before..front.len(), position),
                         "primed",
@@ -249,7 +250,6 @@ fn commands_depend_on_the_last_window_only() {
                     again.reset();
                     parse(&mut again, &data, range.clone(), position);
                     again.reset();
-                    again.prime(&data, start);
                     check(parse(&mut again, &data, range, position), "reset");
                 }
             }
