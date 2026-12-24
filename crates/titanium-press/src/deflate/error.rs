@@ -4,7 +4,7 @@
 
 use core::fmt;
 
-use crate::{brotli, bzip2, zstd};
+use crate::{brotli, bzip2, lz4, zstd};
 
 /// Why a compressed stream could not be decoded.
 ///
@@ -105,6 +105,8 @@ pub enum DecodeError {
     Brotli(brotli::FormatError),
     /// The input is not a valid bzip2 stream.
     Bzip2(bzip2::FormatError),
+    /// An LZ4 frame is malformed in a way that only LZ4 has.
+    Lz4(lz4::FormatError),
 }
 
 impl fmt::Display for DecodeError {
@@ -158,6 +160,7 @@ impl fmt::Display for DecodeError {
             Self::Zstd(error) => return write!(f, "invalid Zstandard frame: {error}"),
             Self::Brotli(error) => return error.fmt(f),
             Self::Bzip2(error) => return error.fmt(f),
+            Self::Lz4(error) => return error.fmt(f),
         };
         f.write_str(message)
     }

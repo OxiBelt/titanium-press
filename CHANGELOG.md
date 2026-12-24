@@ -6,6 +6,10 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: `lz4::decompress` and the streaming `lz4::Decoder` decode
+  LZ4 frames, with independent or linked blocks, and check every checksum.
+  `DecodeError::Lz4` holds the errors that only this format has.
+- Fuzzing: the `lz4_decode` target checks both decoders over any frames.
 - `titanium-press`: `checksum::Xxh32` is xxHash32 with the seed 0, the
   checksum of LZ4 frames.
 - `titanium-press`: the `brotli` module decodes and encodes Brotli (RFC

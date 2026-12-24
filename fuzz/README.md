@@ -3,9 +3,9 @@
 A [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) project for the
 untrusted-input surfaces of titanium-press: the format detection of
 `titanium_press::Format`, the DEFLATE, zlib and gzip decoders and encoders,
-those of Zstandard, Brotli and bzip2, the I/O adapters over the first three,
-the pool that uses them for one stream after another, and the other formats
-as they land ([Roadmap](../docs/Roadmap.md)).
+those of Zstandard, Brotli and bzip2, the LZ4 decoders, the I/O adapters
+over the first three, the pool that uses them for one stream after another,
+and the other formats as they land ([Roadmap](../docs/Roadmap.md)).
 
 The project is not a member of the workspace (the root `Cargo.toml`
 excludes it). It has its own `Cargo.toml` and `Cargo.lock`, depends on the
@@ -38,6 +38,7 @@ returns without panicking.
 | `bzip2_parallel` | bzip2 | a number of threads, a mode, an output limit, a number of copies, changes and a length to cut off, then a bzip2 stream | `bzip2::decompress_parallel` gives the output or the error of `bzip2::decompress` for copies of the stream that are changed and cut |
 | `bzip2_roundtrip` | bzip2 | a level, a number of threads, a repeat count, piece sizes and flush points, then data, as it is or as runs of a byte with their lengths | the output decodes back to the data, one-shot and streaming; after each `flush` the output so far decodes to all the data so far; without flushes the output equals that of `bzip2::compress` and `bzip2::compress_parallel` |
 | `io_adapters` | io | a container (raw, zlib, gzip), reading or writing, decoder options, piece sizes and `WouldBlock` or `Interrupted` errors of the source or sink and of the calls, a level, flush points, then a stream or data | an `io::DecodeReader` gives the one-shot decoder's data or error and leaves the bytes after a stream in the source; an `io::EncodeWriter` without flushes gives the one-shot encoder's stream; after a flush all data so far decodes from the sink; what it writes reads back as the data |
+| `lz4_decode` | lz4 | the multi-frame bit, whether to make the checksums of the headers and blocks right, an output limit, input and output split sizes, then LZ4 frames | the same agreement between `lz4::decompress` and `lz4::Decoder`; the output limit is exact |
 | `pool_contexts` | pool | the number of contexts a `pool::ContextPool` keeps, then several streams, each with a container (raw, zlib, gzip), encoding or decoding, whether it stops half-way, piece sizes, a level, flush points and data, or decoder options, output buffer sizes and a stream | an encoder that was used for the streams before writes the bytes of a new one; such a decoder gives the output, the progress or the error of a new one in every call |
 
 `src/lib.rs` holds the shared helpers: `input::Input` reads a fuzz input as
