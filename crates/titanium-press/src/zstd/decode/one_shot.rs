@@ -1,10 +1,14 @@
 //! The one-shot decoder.
 
 use alloc::vec::Vec;
+#[cfg(feature = "std")]
+use std::num::NonZeroUsize;
 
 use super::DecodeOptions;
 use super::block::BlockDecoder;
 use super::execute::{History, SLACK};
+#[cfg(feature = "std")]
+use super::parallel::{Checksum, Front, INPUT_PER_THREAD, Limits, PER_THREAD, decode};
 use crate::checksum::Xxh64;
 use crate::deflate::DecodeError;
 use crate::zstd::frame::{BLOCK_HEADER, Block, BlockKind, Frame, Header, Parsed, read_header};
@@ -40,7 +44,7 @@ const SURE: usize = 1 << 20;
 /// input ends too early or goes on with something else than a frame, or an
 /// option does not allow it.
 pub fn decompress(input: &[u8], options: &DecodeOptions) -> Result<Vec<u8>, DecodeError> {
-    decompress_all(input, options, None)
+    OneShot::new(input, options, None).run()
 }
 
 /// Decodes all frames of `input` like [`decompress`], with a dictionary.
@@ -54,43 +58,40 @@ pub fn decompress_with_dictionary(
     options: &DecodeOptions,
     dictionary: &Dictionary,
 ) -> Result<Vec<u8>, DecodeError> {
-    decompress_all(input, options, Some(dictionary))
+    OneShot::new(input, options, Some(dictionary)).run()
 }
 
-fn decompress_all(
+/// Decodes all frames of `input` like [`decompress`], on up to `threads`
+/// threads, one of which is the calling one.
+///
+/// The result, or the error, is the same as that of [`decompress`]. The
+/// frames may come from any encoder. They are decoded one after the other,
+/// and small ones on one thread: those of less than 8 KiB, and those whose
+/// blocks cannot decode to 512 KiB.
+///
+/// ```
+/// use std::num::NonZeroUsize;
+/// use titanium_press::zstd::{DecodeOptions, Level, compress, decompress_parallel};
+///
+/// let input = b"hello, hello ".repeat(200_000);
+/// let frame = compress(&input, Level::DEFAULT);
+/// let threads = NonZeroUsize::new(3).unwrap();
+/// let output = decompress_parallel(&frame, &DecodeOptions::default(), threads);
+/// assert!(output == Ok(input));
+/// ```
+///
+/// # Errors
+///
+/// As [`decompress`].
+#[cfg(feature = "std")]
+pub fn decompress_parallel(
     input: &[u8],
     options: &DecodeOptions,
-    dictionary: Option<&Dictionary>,
+    threads: NonZeroUsize,
 ) -> Result<Vec<u8>, DecodeError> {
-    let mut decoder = OneShot {
-        input,
-        at: 0,
-        out: Vec::new(),
-        len: 0,
-        options,
-        dictionary,
-        blocks: BlockDecoder::new(),
-    };
-    decoder.reserve();
-    loop {
-        match next_header(&mut decoder.at, input, options)? {
-            Header::Frame(frame) => decoder.frame(&frame)?,
-            Header::Skippable(len) => {
-                let rest = input.len() - decoder.at;
-                let len = usize::try_from(len).unwrap_or(usize::MAX);
-                if len > rest {
-                    return Err(DecodeError::Truncated);
-                }
-                decoder.at += len;
-            }
-        }
-        if decoder.at == input.len() {
-            return Ok(decoder.finish());
-        }
-        if !options.multi_frame {
-            return Err(DecodeError::TrailingData);
-        }
-    }
+    let mut decoder = OneShot::new(input, options, None);
+    decoder.threads = threads.get();
+    decoder.run()
 }
 
 /// Reads the header of the frame at `at`, and moves `at` past it.
@@ -205,10 +206,37 @@ struct OneShot<'a> {
     len: usize,
     options: &'a DecodeOptions,
     dictionary: Option<&'a Dictionary>,
+    /// The most threads for a frame.
+    #[cfg(feature = "std")]
+    threads: usize,
     blocks: BlockDecoder,
 }
 
 impl OneShot<'_> {
+    /// Decodes all frames.
+    fn run(mut self) -> Result<Vec<u8>, DecodeError> {
+        self.reserve();
+        loop {
+            match next_header(&mut self.at, self.input, self.options)? {
+                Header::Frame(frame) => self.frame(&frame)?,
+                Header::Skippable(len) => {
+                    let rest = self.input.len() - self.at;
+                    let len = usize::try_from(len).unwrap_or(usize::MAX);
+                    if len > rest {
+                        return Err(DecodeError::Truncated);
+                    }
+                    self.at += len;
+                }
+            }
+            if self.at == self.input.len() {
+                return Ok(self.finish());
+            }
+            if !self.options.multi_frame {
+                return Err(DecodeError::TrailingData);
+            }
+        }
+    }
+
     /// Decodes a frame after its header.
     fn frame(&mut self, frame: &Frame) -> Result<(), DecodeError> {
         check_dictionary(frame, self.dictionary)?;
@@ -222,8 +250,14 @@ impl OneShot<'_> {
             later: false,
         };
         let start = self.len;
-        let mut hash = Xxh64::new();
-        loop {
+        // The checksum of the output up to `hashed`.
+        let (mut hash, mut hashed) = (Xxh64::new(), start);
+        let mut ended = false;
+        #[cfg(feature = "std")]
+        if self.threads > 1 && self.dictionary.is_none() {
+            ended = self.on_threads(frame, &mut budget, &mut hash, &mut hashed)?;
+        }
+        while !ended {
             let header = self.take(BLOCK_HEADER)?;
             let header = header.first_chunk().ok_or(DecodeError::Truncated)?;
             let block = Block::read(*header, block_max)?;
@@ -263,15 +297,15 @@ impl OneShot<'_> {
                     self.len += size;
                 }
             }
-            if frame.checksum {
-                hash.update(&self.out[from..self.len]);
+            if frame.checksum && hashed < self.len {
+                hash.update(&self.out[hashed..self.len]);
+                hashed = self.len;
             }
-            if block.last {
-                break;
-            }
+            ended = block.last;
         }
         budget.finish()?;
         if frame.checksum {
+            hash.update(&self.out[hashed..self.len]);
             let bytes = self.take(4)?;
             let bytes = bytes.first_chunk().ok_or(DecodeError::Truncated)?;
             check_hash(*bytes, &hash)?;
@@ -291,6 +325,73 @@ pub(super) fn check_hash(bytes: [u8; 4], hash: &Xxh64) -> Result<(), DecodeError
 }
 
 impl<'a> OneShot<'a> {
+    fn new(
+        input: &'a [u8],
+        options: &'a DecodeOptions,
+        dictionary: Option<&'a Dictionary>,
+    ) -> Self {
+        Self {
+            input,
+            at: 0,
+            out: Vec::new(),
+            len: 0,
+            options,
+            dictionary,
+            #[cfg(feature = "std")]
+            threads: 1,
+            blocks: BlockDecoder::new(),
+        }
+    }
+
+    /// Decodes blocks of a frame on several threads, as far as that is
+    /// possible, if the frame is long enough and may decode to enough.
+    /// Returns whether that was the whole frame.
+    #[cfg(feature = "std")]
+    fn on_threads(
+        &mut self,
+        frame: &Frame,
+        budget: &mut Budget,
+        hash: &mut Xxh64,
+        hashed: &mut usize,
+    ) -> Result<bool, DecodeError> {
+        let (most, len) = frame_max(&self.input[self.at..], frame);
+        let most = usize::try_from(most / PER_THREAD as u64).unwrap_or(usize::MAX);
+        let threads = self.threads.min(most).min(len / INPUT_PER_THREAD);
+        if threads < 2 {
+            return Ok(false);
+        }
+        let start = self.len;
+        let limits = Limits {
+            size: budget.room(usize::MAX),
+            window: usize::try_from(frame.window).unwrap_or(usize::MAX),
+        };
+        let mut front = Front::new(self.input, self.at, frame.block_max());
+        let mut checksum = frame.checksum.then_some(Checksum {
+            hash: *hash,
+            len: 0,
+        });
+        while let Some(needed) = decode(
+            &mut front,
+            &mut checksum,
+            &mut self.out[start..],
+            limits,
+            threads,
+        ) {
+            self.grow_to(start + needed, start + front.place.start);
+        }
+        self.at = front.walk.at;
+        self.len = start + front.place.start;
+        budget.take(front.place.start)?;
+        if let Some(checksum) = checksum {
+            *hash = checksum.hash;
+            *hashed = start + checksum.len;
+        }
+        if !front.walk.ended {
+            self.blocks.start(Some(&front.start()?));
+        }
+        Ok(front.walk.ended)
+    }
+
     /// The output, without much memory after it.
     fn finish(self) -> Vec<u8> {
         let mut out = self.out;
@@ -320,10 +421,14 @@ impl<'a> OneShot<'a> {
 
     /// Makes room for `size` more bytes and what may be written after them.
     fn grow(&mut self, size: usize) {
-        let len = self.len + size + SLACK;
+        self.grow_to(self.len + size + SLACK, self.len);
+    }
+
+    /// Makes room for `len` bytes, or for twice the output so far of `done`
+    /// bytes if there is as much memory.
+    fn grow_to(&mut self, len: usize, done: usize) {
         if len > self.out.len() {
-            // Twice the output so far, if there is as much memory.
-            let twice = len.max(self.len.saturating_mul(2));
+            let twice = len.max(done.saturating_mul(2));
             let more = twice - self.out.len();
             let enough = self.out.try_reserve_exact(more).is_ok();
             self.out.resize(if enough { twice } else { len }, 0);

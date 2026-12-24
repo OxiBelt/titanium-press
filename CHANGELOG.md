@@ -6,6 +6,11 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: `zstd::decompress_parallel` decodes Zstandard frames of
+  any encoder on several threads, with the output or the error of
+  `zstd::decompress`.
+- Fuzzing: the `zstd_parallel` target checks that function against the
+  serial one.
 - `titanium-press`: `zstd::compress_parallel` compresses one input on
   several threads, into the frame of `zstd::compress`.
 - `titanium-press`: `zstd::compress` and `zstd::Encoder` write Zstandard

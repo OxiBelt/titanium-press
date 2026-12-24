@@ -1,0 +1,117 @@
+//! `zstd_parallel`: decoding Zstandard on several threads against decoding
+//! on one, over any bytes.
+
+use std::num::NonZeroUsize;
+
+use titanium_press::deflate::DecodeError;
+use titanium_press::zstd::{self, DecodeOptions, Level};
+
+use crate::input::Input;
+use crate::split;
+
+/// The most bytes of the frames, or of the data for one, in the input.
+const MAX_FRAMES: usize = 1 << 16;
+
+/// The most bytes of data that are compressed.
+const MAX_DATA: usize = 1 << 18;
+
+/// The most output of a run.
+const MAX_OUTPUT: u64 = 1 << 20;
+
+/// Decodes Zstandard frames on one thread and on several, and checks that
+/// the outputs or the errors are the same.
+///
+/// With `--cfg fuzzing`, as `cargo fuzz` builds it, the library cuts the
+/// work more than thirty times finer than otherwise: then a frame of 32
+/// bytes that may decode to 16 KiB takes several threads.
+///
+/// The frames are the input itself, or data from the input, repeated and
+/// compressed with flushes. They are then optionally corrupted, truncated
+/// and followed by a copy of themselves.
+///
+/// Input: the number of threads (byte modulo 4, plus 2), an output limit
+/// (byte: 0 for the most; below 128 the limit in units of 1021 bytes; from
+/// 128 on the size of the output, 64 bytes fewer and up to 63 more), a mode
+/// byte (bit 0: compress the data; bit 1: corrupt it; bit 2: truncate it;
+/// bit 3: append a copy; bit 4: with a checksum), the level (byte modulo
+/// 12, plus one), a repeat count (byte, plus one), the piece sizes between
+/// flushes (8-bit length-prefixed field), three corruptions, each a 16-bit
+/// position and a byte to XOR, a 16-bit truncation length, then the frames
+/// or the data.
+pub fn zstd_parallel(data: &[u8]) {
+    let mut input = Input::new(data);
+    let threads = NonZeroUsize::MIN.saturating_add(input.choose(4) + 1);
+    let limit = input.byte();
+    let mode = input.byte();
+    let level = Level::new(input.choose(12) as u8 + 1).unwrap();
+    let repeat = usize::from(input.byte()) + 1;
+    let sizes = input.short_field();
+    let corruptions: [(u16, u8); 3] = std::array::from_fn(|_| (input.u16(), input.byte()));
+    let truncate = usize::from(input.u16());
+    let rest = input.rest();
+    if rest.len() > MAX_FRAMES {
+        return;
+    }
+
+    let mut frames = Vec::new();
+    if mode & 1 == 0 {
+        frames.extend_from_slice(rest);
+    } else {
+        let len = (rest.len() * repeat).min(MAX_DATA);
+        let source: Vec<u8> = rest.iter().copied().cycle().take(len).collect();
+        let checksum = mode & 16 != 0;
+        let mut encoder = zstd::Encoder::builder().checksum(checksum).build(level);
+        for piece in split(&source, sizes) {
+            encoder.write(piece, &mut frames);
+            encoder.flush(&mut frames);
+        }
+        encoder.finish(&mut frames);
+    }
+    let len = frames.len();
+    if mode & 2 != 0 && len > 0 {
+        for (at, x) in corruptions {
+            frames[usize::from(at) % len] ^= x;
+        }
+    }
+    if mode & 4 != 0 {
+        frames.truncate(truncate % (len + 1));
+    }
+    if mode & 8 != 0 {
+        frames.extend_from_within(..);
+    }
+
+    let limit = match limit {
+        0 => MAX_OUTPUT,
+        1..128 => u64::from(limit) * 1021,
+        _ => {
+            let output = decode(&frames, MAX_OUTPUT, None);
+            let len = output.map_or(0, |output| output.len() as u64);
+            (len + u64::from(limit - 128)).saturating_sub(64)
+        }
+    };
+    let one = decode(&frames, limit, None);
+    let several = decode(&frames, limit, Some(threads));
+    assert!(
+        several == one,
+        "{threads} threads: {:?} instead of {:?}",
+        several.map(|out| out.len()),
+        one.map(|out| out.len())
+    );
+}
+
+/// Decodes at most `limit` bytes from `frames` on this thread or on
+/// `threads`.
+fn decode(
+    frames: &[u8],
+    limit: u64,
+    threads: Option<NonZeroUsize>,
+) -> Result<Vec<u8>, DecodeError> {
+    let options = &DecodeOptions {
+        max_output: Some(limit),
+        ..DecodeOptions::default()
+    };
+    match threads {
+        None => zstd::decompress(frames, options),
+        Some(threads) => zstd::decompress_parallel(frames, options, threads),
+    }
+}

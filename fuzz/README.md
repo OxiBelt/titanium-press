@@ -30,6 +30,7 @@ returns without panicking.
 | `inflate_accel` | deflate | a container (raw, zlib, gzip), decoder options, a mode, a level, a zlib dictionary, input and output split sizes, per-call policy choices, corruptions and a truncation length, then a stream or data to compress into one | under every `accel::Policy` (portable, all kinds, no SIMD, no dedicated instructions) the one-shot functions give the portable code's output or error, and a streaming decoder fed fuzzed input pieces and exact-size output buffers gives the portable code's progress or error on every call and its output, also with the policy changed on every call; nothing is written past the output limit |
 | `deflate_accel` | deflate | a container (raw, zlib, gzip), a level, a repeat count, piece sizes and sync flush points, per-step policy choices and a zlib dictionary, then data | under every `accel::Policy`, and with the policy changed on every write and flush, the encoder gives exactly the portable code's output, as do the one-shot functions; the output decodes back to the data |
 | `inflate_parallel` | deflate | a container (raw, zlib, gzip), a number of threads, an output limit, a mode, a level, a zlib window size, a repeat count, the bytes between flushes, corruptions and a truncation length, then a stream or data to compress into one | `inflate_parallel` and `decompress_parallel` give the output or the error of the serial functions |
+| `zstd_parallel` | zstd | a number of threads, an output limit, a mode, a level, a repeat count, the bytes between flushes, corruptions and a truncation length, then frames or data to compress into one | `zstd::decompress_parallel` gives the output or the error of `zstd::decompress` |
 | `io_adapters` | io | a container (raw, zlib, gzip), reading or writing, decoder options, piece sizes and `WouldBlock` or `Interrupted` errors of the source or sink and of the calls, a level, flush points, then a stream or data | an `io::DecodeReader` gives the one-shot decoder's data or error and leaves the bytes after a stream in the source; an `io::EncodeWriter` without flushes gives the one-shot encoder's stream; after a flush all data so far decodes from the sink; what it writes reads back as the data |
 | `pool_contexts` | pool | the number of contexts a `pool::ContextPool` keeps, then several streams, each with a container (raw, zlib, gzip), encoding or decoding, whether it stops half-way, piece sizes, a level, flush points and data, or decoder options, output buffer sizes and a stream | an encoder that was used for the streams before writes the bytes of a new one; such a decoder gives the output, the progress or the error of a new one in every call |
 
@@ -52,7 +53,8 @@ much more), re-encode at most 64 KiB of decoded data and compress at most
 64 KiB. `inflate_parallel` compresses at most 128 KiB, some of it twice
 and with up to 4,096 flushes, and decodes all that comes out; built with
 `--cfg fuzzing`, the library cuts the work of these functions hundreds of
-times finer, so that such streams take several threads. `deflate_segments`
+times finer, so that such streams take several threads. `zstd_parallel`
+does the same with at most 256 KiB of data. `deflate_segments`
 needs a whole segment, 1 MiB, before its data: its runs start from copies
 of encoders that have taken all of it but the last 64 KiB, as zeros. It
 compresses at most 128 KiB with each and decodes the stream once, without

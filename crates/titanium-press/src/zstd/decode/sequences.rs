@@ -199,6 +199,31 @@ impl Tables {
         Ok(len)
     }
 
+    /// Reads the table of number `kind`, in the order of [`Header::modes`],
+    /// that a block gives, from what follows the header of the section.
+    #[cfg(feature = "std")]
+    pub(crate) fn read_one(
+        &mut self,
+        kind: usize,
+        modes: [Mode; 3],
+        input: &[u8],
+    ) -> Result<(), FormatError> {
+        // A mode that takes no bytes stands for the tables that the block
+        // does not give.
+        let modes = modes.map(|mode| match mode {
+            Mode::Repeat => Mode::Predefined,
+            mode => mode,
+        });
+        let mut all = Self::new();
+        all.read(modes, input)?;
+        match kind {
+            0 => self.literal_lengths = all.literal_lengths,
+            1 => self.offsets = all.offsets,
+            _ => self.match_lengths = all.match_lengths,
+        }
+        Ok(())
+    }
+
     /// Starts to decode the sequences of `stream` with the current tables.
     pub(crate) fn start<'a>(
         &'a self,
@@ -252,6 +277,66 @@ impl Tables {
         *offsets = reader.finish()?;
         Ok((literals, matches))
     }
+
+    /// [`Tables::decode`] with offsets that may be [`UNKNOWN_OFFSETS`], and
+    /// so may those of the sequences, which it appends.
+    #[cfg(feature = "std")]
+    pub(crate) fn decode_unknown(
+        &self,
+        stream: &[u8],
+        count: usize,
+        offsets: &mut [u32; 3],
+        sequences: &mut Vec<Sequence>,
+    ) -> Result<(u64, u64), FormatError> {
+        let mut reader = self.start(stream, *offsets)?;
+        sequences.reserve(count);
+        let (mut literals, mut matches) = (0_u64, 0_u64);
+        let mut valid = true;
+        for left in (0..count).rev() {
+            let (value, literal_len, match_len) = reader.values(left == 0);
+            let offset = resolve(&mut reader.offsets, value, literal_len);
+            valid &= offset != 0 && value < VALUES;
+            literals += u64::from(literal_len);
+            matches += u64::from(match_len);
+            sequences.push(Sequence {
+                literals: literal_len,
+                match_len,
+                offset,
+            });
+        }
+        if !valid {
+            return Err(FormatError::Offset);
+        }
+        *offsets = reader.finish()?;
+        Ok((literals, matches))
+    }
+}
+
+/// Stand for the three repeat offsets before the first block that a thread
+/// decodes, which it does not know. A block can ask for an offset that is
+/// one less, so each has numbers below it that belong to it: 2^28, more than
+/// a thread decodes sequences at a time.
+#[cfg(feature = "std")]
+pub(crate) const UNKNOWN_OFFSETS: [u32; 3] = [0x9000_0000, 0xA000_0000, 0xB000_0000];
+
+/// The values for offsets from here on are refused where offsets may be
+/// unknown.
+#[cfg(feature = "std")]
+const VALUES: u32 = 1 << 31;
+
+/// The offset that `offset` stands for, which may come from one of
+/// [`UNKNOWN_OFFSETS`], once these are known. It is 0 if there is none.
+#[cfg(feature = "std")]
+#[inline(always)]
+pub(crate) fn known_offset(offset: u32, known: [u32; 3]) -> u32 {
+    if offset <= VALUES {
+        return offset;
+    }
+    let index = (offset - VALUES - 1) as usize >> 28;
+    match (UNKNOWN_OFFSETS.get(index), known.get(index)) {
+        (Some(unknown), Some(known)) => known.saturating_sub(unknown - offset),
+        _ => 0,
+    }
 }
 
 /// The offset that `value` stands for in a sequence with this number of
@@ -299,6 +384,19 @@ impl Reader<'_> {
     /// The offset is 0 if it is a repeat offset that is.
     #[inline(always)]
     pub(crate) fn next(&mut self, last: bool) -> Sequence {
+        let (value, literals, match_len) = self.values(last);
+        let offset = resolve(&mut self.offsets, value, literals);
+        Sequence {
+            literals,
+            match_len,
+            offset,
+        }
+    }
+
+    /// The next sequence as it is stored: the value for the offset, the
+    /// number of literals and the length of the match.
+    #[inline(always)]
+    fn values(&mut self, last: bool) -> (u32, u32, u32) {
         let bits = &mut self.bits;
         let ll = self.ll_table.cell(self.ll_state);
         let of = self.of_table.cell(self.of_state);
@@ -321,13 +419,7 @@ impl Reader<'_> {
             self.ml_state = ml.next() + bits.read(ml.bits()) as usize;
             self.of_state = of.next() + bits.read(of.bits()) as usize;
         }
-
-        let offset = resolve(&mut self.offsets, value, literals);
-        Sequence {
-            literals,
-            match_len,
-            offset,
-        }
+        (value, literals, match_len)
     }
 
     /// Checks that the stream ends after the last sequence, and returns the
@@ -378,6 +470,34 @@ mod tests {
         // One less than the first one can be nothing.
         offsets = FIRST_OFFSETS;
         assert_eq!(resolve(&mut offsets, 3, 0), 0);
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn unknown_offsets_become_known() {
+        // Any values, with offsets that are known only afterwards.
+        let start = [70_u32, 9, 3];
+        for values in 0..4_u32.pow(5) {
+            let (mut offsets, mut unknown) = (start, UNKNOWN_OFFSETS);
+            for step in 0..5 {
+                let digit = values >> (2 * step) & 3;
+                let (value, literals) = [(1, 1), (3, 0), (2, 0), (40, 1)][digit as usize];
+                let offset = resolve(&mut offsets, value, literals);
+                let other = resolve(&mut unknown, value, literals);
+                if offset == 0 {
+                    assert_eq!(known_offset(other, start), 0);
+                    break;
+                }
+                assert_eq!(known_offset(other, start), offset);
+                assert_eq!(unknown.map(|offset| known_offset(offset, start)), offsets);
+            }
+        }
+        // Far below an unknown one is none.
+        assert_eq!(known_offset(UNKNOWN_OFFSETS[1] - 8, start), 1);
+        assert_eq!(known_offset(UNKNOWN_OFFSETS[1] - 9, start), 0);
+        assert_eq!(known_offset(UNKNOWN_OFFSETS[0] + 1, start), 0);
+        assert_eq!(known_offset(u32::MAX, start), 0);
+        assert_eq!(known_offset(VALUES - 1, start), VALUES - 1);
     }
 
     #[test]

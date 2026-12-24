@@ -57,7 +57,7 @@ fn load(from: &[u8], at: usize) -> [u8; CHUNK] {
 
 /// Copies `len` bytes in chunks. Both sides have [`SLACK`] after them.
 #[inline(always)]
-fn copy_literals(from: &[u8], at: usize, out: &mut [u8], to: usize, len: usize) {
+pub(super) fn copy_literals(from: &[u8], at: usize, out: &mut [u8], to: usize, len: usize) {
     out[to..to + CHUNK].copy_from_slice(&load(from, at));
     if len > CHUNK {
         if len >= LONG {
@@ -74,7 +74,7 @@ fn copy_literals(from: &[u8], at: usize, out: &mut [u8], to: usize, len: usize) 
 
 /// Copies a match within `out`, which has [`SLACK`] after it.
 #[inline(always)]
-fn copy_match(out: &mut [u8], at: usize, offset: usize, len: usize) {
+pub(super) fn copy_match(out: &mut [u8], at: usize, offset: usize, len: usize) {
     let end = at + len;
     let (mut from, mut to) = (at - offset, at);
     if offset >= CHUNK {

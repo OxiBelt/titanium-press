@@ -7,6 +7,9 @@
 //!
 //! [`compress`] encodes a whole input into one frame, and [`Encoder`] input
 //! that comes in pieces, at a [`Level`] from 1 to 12.
+//!
+//! With the `std` feature, `compress_parallel` and `decompress_parallel` do
+//! the same as [`compress`] and [`decompress`] on several threads.
 
 mod codes;
 mod decode;
@@ -14,7 +17,10 @@ mod dictionary;
 mod encode;
 mod error;
 mod frame;
+mod prefetch;
 
+#[cfg(feature = "std")]
+pub use decode::decompress_parallel;
 pub use decode::{DecodeOptions, Decoder, decompress, decompress_with_dictionary};
 pub use dictionary::Dictionary;
 #[cfg(feature = "std")]
