@@ -11,22 +11,6 @@ use alloc::vec::Vec;
 use super::Sequence;
 use crate::zstd::frame::BLOCK_MAX;
 
-#[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "sse",
-    not(titanium_press_force_soft)
-))]
-pub(super) use super::x86_64::prefetch;
-
-/// Does nothing: there is no hint for this processor.
-#[cfg(not(all(
-    target_arch = "x86_64",
-    target_feature = "sse",
-    not(titanium_press_force_soft)
-)))]
-#[inline(always)]
-pub(super) const fn prefetch<T: ?Sized>(_: &T) {}
-
 /// The bytes that a finder loads at once. It does not start a match, or
 /// insert a position, with fewer left.
 pub(super) const LOAD: usize = 8;

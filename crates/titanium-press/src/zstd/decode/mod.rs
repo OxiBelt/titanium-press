@@ -7,9 +7,13 @@ mod fse;
 mod huffman;
 pub(crate) mod literals;
 mod one_shot;
+#[cfg(feature = "std")]
+mod parallel;
 pub(crate) mod sequences;
 mod stream;
 
+#[cfg(feature = "std")]
+pub use one_shot::decompress_parallel;
 pub use one_shot::{decompress, decompress_with_dictionary};
 pub use stream::Decoder;
 

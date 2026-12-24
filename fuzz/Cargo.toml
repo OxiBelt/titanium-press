@@ -106,6 +106,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "zstd_parallel"
+path = "fuzz_targets/zstd_parallel.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "io_adapters"
 path = "fuzz_targets/io_adapters.rs"
 test = false

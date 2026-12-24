@@ -21,12 +21,6 @@ mod sequences;
 #[cfg(test)]
 mod spec;
 mod stream;
-#[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "sse",
-    not(titanium_press_force_soft)
-))]
-mod x86_64;
 
 pub use level::Level;
 pub use one_shot::compress;

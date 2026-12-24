@@ -14,8 +14,9 @@
 use alloc::vec::Vec;
 
 use super::matches::{
-    FOUND_MIN, LOAD, Parse, common, common_before, hash, load_u32, load_u64, prefetch, repeat,
+    FOUND_MIN, LOAD, Parse, common, common_before, hash, load_u32, load_u64, repeat,
 };
+use crate::zstd::prefetch::prefetch;
 
 /// After every `1 << SKIP` bytes without a match, the steps get longer.
 const SKIP: u32 = 8;

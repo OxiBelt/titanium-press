@@ -111,18 +111,27 @@ impl Code {
         }
     }
 
-    /// Decodes literals that are not raw into the start of `out`, which gets
-    /// [`SLACK`] after them.
+    /// Decodes literals into the start of `out`, which gets [`SLACK`] after
+    /// them.
     pub(crate) fn decode(
         &mut self,
         header: &Header,
-        mut payload: &[u8],
+        payload: &[u8],
         out: &mut Vec<u8>,
     ) -> Result<(), FormatError> {
         if out.len() < header.size + SLACK {
             out.resize(header.size + SLACK, 0);
         }
-        let out = &mut out[..header.size];
+        self.decode_to(header, payload, &mut out[..header.size])
+    }
+
+    /// Decodes literals to `out`, which has their size.
+    pub(crate) fn decode_to(
+        &mut self,
+        header: &Header,
+        mut payload: &[u8],
+        out: &mut [u8],
+    ) -> Result<(), FormatError> {
         match header.kind {
             Kind::Raw => {
                 out.copy_from_slice(payload);

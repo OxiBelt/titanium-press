@@ -39,6 +39,7 @@ pub const TARGETS: &[Target] = &[
         crate::inflate_parallel,
         inflate_parallel,
     ),
+    ("zstd_parallel", crate::zstd_parallel, zstd_parallel),
     ("io_adapters", crate::io_adapters, io_adapters),
     ("pool_contexts", crate::pool_contexts, pool_contexts),
 ];
@@ -582,4 +583,36 @@ fn zstd_roundtrip() -> Vec<Vec<u8>> {
             seed
         })
         .collect()
+}
+
+/// Data that is compressed at different levels, with flushes, damage and
+/// copies, and frames of the reference library.
+fn zstd_parallel() -> Vec<Vec<u8>> {
+    const FRAMES: [&[u8]; 2] = [
+        include_bytes!("../../crates/titanium-press/tests/data/zstd/fast.zst"),
+        include_bytes!("../../crates/titanium-press/tests/data/zstd/flushed.zst"),
+    ];
+    let mut seeds = Vec::new();
+    for i in 0..12_u8 {
+        // Data (mode 1), corrupted (2), truncated (4), doubled (8) and with
+        // a checksum (16).
+        let mode = [1, 17, 25, 1, 19, 5][usize::from(i % 6)];
+        let mut seed = vec![i, [0, 0, 191, 0, 60, 0][usize::from(i % 6)], mode, i, i];
+        put_short_field(
+            &mut seed,
+            [&[][..], &[200; 100], &[9; 250]][usize::from(i) % 3],
+        );
+        // Three corruptions, then the truncation length.
+        seed.extend_from_slice(&[9, 40, 0x10, 90, 0x00, 0x81, 2, 3, 4, 0x20, 0x00]);
+        seed.extend(sample(20_000 + 2000 * usize::from(i)));
+        seeds.push(seed);
+    }
+    for frame in FRAMES {
+        let mut seed = vec![1, 0, 0, 0, 0];
+        put_short_field(&mut seed, &[]);
+        seed.extend_from_slice(&[0; 11]);
+        seed.extend_from_slice(frame);
+        seeds.push(seed);
+    }
+    seeds
 }

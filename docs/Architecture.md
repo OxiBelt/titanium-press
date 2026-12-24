@@ -267,6 +267,57 @@ window, and streams of bits that do not end exactly with their last symbol.
 tables or only content is in reach until the output of a frame is longer
 than its window.
 
+### Blocks on several threads
+
+`zstd::decompress_parallel` decodes the blocks of a frame on several
+threads, whichever encoder wrote it. The code is in `decode/parallel`.
+
+- The literals and the sequences of a block can be decoded without the
+  output before it. What they may need from earlier blocks is the last
+  Huffman code and the last FSE tables. The headers tell which blocks have
+  these, and a thread reads them there. So each thread takes the next
+  blocks, a portion of about 128 KiB of output, and decodes both sections
+  of each. An offset that comes from before the portion is left open.
+- Once the portions before it are decoded as well, its place in the output
+  is known, and the last offsets there. Then it can be copied. If the
+  output is complete up to there, the portion goes right to it. If not, it
+  goes to a draft, with a number of 16 bits for each byte. The numbers
+  below 256 are the bytes themselves. Each of the others stands for a byte
+  that is missing, because it comes from before the portion. A match
+  copies numbers. So a number leads out of the portion in one step, through
+  however many matches it came.
+- When all bytes before a portion are known, whether in the output or in
+  drafts, the missing ones can be found there. Then the portion is known
+  as well, and any thread can write its bytes to the output, one lookup
+  for each, at any time.
+- So to find the missing bytes is all that goes from portion to portion.
+  Those of a draft are sorted by how far before it they are. Once more of
+  the output is known, threads find the ones that come from there, in each
+  of the next few portions. When it is the turn of a portion, only those
+  that come from the portion just before it are left, and several threads
+  share them. Such work goes first, and a thread that is busy with other
+  blocks looks for it after each one. Up to four threads that have nothing
+  to do look for new work for some microseconds before they sleep.
+- With up to four threads, the first portion that waits is left for the
+  output, because a draft takes about three times as long.
+- Nothing of this makes an error. If a block is malformed, a match reaches
+  too far back or the output gets too long, the output ends before that
+  portion, and the serial decoder goes on from there. So the output, the
+  errors and the limits are those of one thread.
+- XXH64 has no way to join the checksums of parts. One thread at a time
+  moves it on over the output that is complete.
+- At most 5/4 portions for each thread, and two more, are decoded and not
+  known, and as many are in drafts. Portions that decode to more than twice
+  the expected size are divided. A draft takes two bytes for each of its
+  bytes, and up to about 0.6 MiB for its missing ones. There are at most
+  65,280 of these, so a portion may need several drafts. In all, common
+  frames took 1.5 to 6 MiB for each thread, and frames that are made to
+  take much up to 15 MiB, in measurements with 2 to 32 threads.
+
+A frame of less than 8 KiB, one that cannot decode to 512 KiB and one with
+a dictionary are decoded on one thread. So are the frames of an input, one
+after the other.
+
 ## Zstandard encoder
 
 `zstd::Encoder` takes the input in pieces and `zstd::compress` as a whole.
@@ -282,7 +333,7 @@ modules, in `encode`:
   of vectors tells which ones are worth a look. The best match of a few
   positions in a row is taken. On x86-64 the encoder asks the processor in
   advance for the rows and candidates that it will need; that hint is all
-  that the `x86_64.rs` file there does.
+  that `zstd/prefetch/x86_64.rs` does.
 - `matches`: what the parsers share, and the literals, sequences and last
   offsets that they produce.
 - `block`, `literals`, `sequences`, `huffman`, `fse` and `bits`: write a
@@ -418,7 +469,9 @@ on several threads, and `deflate::inflate_parallel`,
 stream on several. They start scoped threads that end with the call, take
 part with the calling thread, and give the output or the error of the
 serial functions: the number of threads changes only the time. The code is
-in `deflate/parallel/`.
+in `deflate/parallel/`. The same holds for the functions of Zstandard,
+which divide the work in other ways: into [segments](#segments) and
+[blocks](#blocks-on-several-threads).
 
 Compression:
 
