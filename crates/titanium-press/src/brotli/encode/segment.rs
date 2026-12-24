@@ -24,6 +24,11 @@ const MIN_WINDOW_BITS: u32 = 16;
 /// most 21, and the end of the stream takes one.
 pub(in crate::brotli) const SEGMENT_OVERHEAD: usize = 32;
 
+/// A fuzzer has short inputs. For its sake, `--cfg fuzzing` makes segments
+/// and stripes 1024 times shorter, and windows 256 times.
+const FINER: u32 = if cfg!(fuzzing) { 10 } else { 0 };
+const FINER_WINDOW: u32 = if cfg!(fuzzing) { 8 } else { 0 };
+
 /// How a level divides the input.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::brotli) struct Layout {
@@ -54,9 +59,9 @@ impl Layout {
             _ => 64 << 20,
         };
         Self {
-            window_bits,
-            segment: 1 << 20,
-            stripe,
+            window_bits: window_bits - FINER_WINDOW,
+            segment: 1 << (20 - FINER),
+            stripe: stripe >> FINER,
         }
     }
 
@@ -74,6 +79,8 @@ enum Parser {
 
 impl Parser {
     fn new(level: Level, window_bits: u32, len: Option<usize>) -> Self {
+        // Tables that have room for a window are large enough.
+        let len = len.or(Some(1 << window_bits));
         if level.get() >= OPTIMAL {
             Self::Optimal(Box::new(Optimal::new(level, window_bits, len)))
         } else {

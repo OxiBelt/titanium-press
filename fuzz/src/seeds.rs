@@ -38,6 +38,12 @@ pub const TARGETS: &[Target] = &[
         inflate_parallel,
     ),
     ("brotli_decode", crate::brotli_decode, brotli_decode),
+    (
+        "brotli_roundtrip",
+        crate::brotli_roundtrip,
+        brotli_roundtrip,
+    ),
+    ("brotli_parallel", crate::brotli_parallel, brotli_parallel),
     ("io_adapters", crate::io_adapters, io_adapters),
     ("pool_contexts", crate::pool_contexts, pool_contexts),
 ];
@@ -549,6 +555,54 @@ fn brotli_decode() -> Vec<Vec<u8>> {
             seed.extend_from_slice(stream);
             seeds.push(seed);
         }
+    }
+    seeds
+}
+
+fn brotli_roundtrip() -> Vec<Vec<u8>> {
+    let mut seeds = Vec::new();
+    for level in 0u8..12 {
+        let i = usize::from(level) % 4;
+        // The repeat count and the threads.
+        let mut seed = vec![level, [0, 11, 3, 31][i], level];
+        put_short_field(&mut seed, [[].as_slice(), &[1, 50, 0], &[255, 7], &[3]][i]);
+        put_short_field(&mut seed, [[].as_slice(), &[0b101], &[], &[0xff]][i]);
+        seed.extend_from_slice(&sample([5000, 3000, 0, 700][i]));
+        seeds.push(seed);
+    }
+    seeds
+}
+
+fn brotli_parallel() -> Vec<Vec<u8>> {
+    let mut seeds = Vec::new();
+    // Data the harness compresses (mode 1), corrupts (2), truncates (4) or
+    // doubles (8), a bit more than one stripe of the level.
+    for (i, level) in [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 1, 1, 1]
+        .into_iter()
+        .enumerate()
+    {
+        let mut seed = vec![level];
+        match i % 3 {
+            0 => seed.extend_from_slice(&[1, 0x00, 0xc0, 0x00]),
+            1 => seed.push(191 + level % 2),
+            _ => seed.push(0),
+        }
+        seed.extend_from_slice(&[[1, 3, 5, 9][(i + i / 12) % 4], level, 9]);
+        // Three corruptions, then the truncation length.
+        seed.extend_from_slice(&[0, 5, 40, 0x10, 0, 90, 0x00, 0x81, 1, 2, 3, 4]);
+        seed.extend_from_slice(&[0, 0x40, 0x00]);
+        let len = match level {
+            0..5 => 5000,
+            5..10 => 3500,
+            _ => 6700,
+        };
+        seed.extend_from_slice(&sample(len));
+        seeds.push(seed);
+    }
+    for stream in BROTLI {
+        let mut seed = vec![0; 20];
+        seed.extend_from_slice(stream);
+        seeds.push(seed);
     }
     seeds
 }

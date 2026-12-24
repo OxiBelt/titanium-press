@@ -2,9 +2,9 @@
 
 A [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) project for the
 untrusted-input surfaces of titanium-press: the format detection of
-`titanium_press::Format`, the DEFLATE, zlib and gzip decoders and encoders,
-the I/O adapters over them, the pool that uses them for one stream after
-another, and the other formats as they land
+`titanium_press::Format`, the DEFLATE, zlib, gzip and Brotli decoders and
+encoders, the I/O adapters over the first three, the pool that uses them for
+one stream after another, and the other formats as they land
 ([Roadmap](../docs/Roadmap.md)).
 
 The project is not a member of the workspace (the root `Cargo.toml`
@@ -28,6 +28,9 @@ returns without panicking.
 | `inflate_accel` | deflate | a container (raw, zlib, gzip), decoder options, a mode, a level, a zlib dictionary, input and output split sizes, per-call policy choices, corruptions and a truncation length, then a stream or data to compress into one | under every `accel::Policy` (portable, all kinds, no SIMD, no dedicated instructions) the one-shot functions give the portable code's output or error, and a streaming decoder fed fuzzed input pieces and exact-size output buffers gives the portable code's progress or error on every call and its output, also with the policy changed on every call; nothing is written past the output limit |
 | `deflate_accel` | deflate | a container (raw, zlib, gzip), a level, a repeat count, piece sizes and sync flush points, per-step policy choices and a zlib dictionary, then data | under every `accel::Policy`, and with the policy changed on every write and flush, the encoder gives exactly the portable code's output, as do the one-shot functions; the output decodes back to the data |
 | `inflate_parallel` | deflate | a container (raw, zlib, gzip), a number of threads, an output limit, a mode, a level, a zlib window size, a repeat count, the bytes between flushes, corruptions and a truncation length, then a stream or data to compress into one | `inflate_parallel` and `decompress_parallel` give the output or the error of the serial functions |
+| `brotli_decode` | brotli | an output limit, how much the decoder takes before its reset, input and output split sizes, then a Brotli stream | `brotli::decompress` and a `brotli::Decoder` that was used and reset, fed in fuzzed input pieces and output slices, give the same output or the same error; the streaming contract holds on every call; the output limit is exact |
+| `brotli_roundtrip` | brotli | a level, a repeat count, a number of threads, piece sizes and flush points, then data | the output decodes back to the data, one-shot, streaming and on several threads; after each `flush` the output so far decodes to all the data so far; without flushes the output equals that of `compress` and `compress_parallel` |
+| `brotli_parallel` | brotli | a number of threads, an output limit, a mode, a level, a repeat count, corruptions and a truncation length, then a stream or data to compress into one | `decompress_parallel` gives the output or the error of `decompress` |
 | `io_adapters` | io | a container (raw, zlib, gzip), reading or writing, decoder options, piece sizes and `WouldBlock` or `Interrupted` errors of the source or sink and of the calls, a level, flush points, then a stream or data | an `io::DecodeReader` gives the one-shot decoder's data or error and leaves the bytes after a stream in the source; an `io::EncodeWriter` without flushes gives the one-shot encoder's stream; after a flush all data so far decodes from the sink; what it writes reads back as the data |
 | `pool_contexts` | pool | the number of contexts a `pool::ContextPool` keeps, then several streams, each with a container (raw, zlib, gzip), encoding or decoding, whether it stops half-way, piece sizes, a level, flush points and data, or decoder options, output buffer sizes and a stream | an encoder that was used for the streams before writes the bytes of a new one; such a decoder gives the output, the progress or the error of a new one in every call |
 
@@ -36,9 +39,9 @@ a program (every read succeeds, so any input is valid), and `split` cuts
 bytes into fuzzed pieces, for decoders that must give the same result
 however their input is split. `src/stream.rs` serves the DEFLATE family:
 the encoders of the three containers behind one type, decoder options read
-from the input and a driver that runs a streaming decoder over fuzzed input
-pieces and output slices, checks the streaming contract on every call and
-reports the result a one-shot decoder gives. `src/policies.rs` serves the
+from the input and a driver, also for Brotli, that runs a streaming decoder
+over fuzzed input pieces and output slices, checks the streaming contract on
+every call and reports the result a one-shot decoder gives. `src/policies.rs` serves the
 `_accel` targets: the backend policies they compare (`accel::set_policy`
 is process-wide; libFuzzer runs one input at a time, and each harness
 restores the policy it found).
@@ -55,6 +58,11 @@ needs a whole segment, 1 MiB, before its data: its runs start from copies
 of encoders that have taken all of it but the last 64 KiB, as zeros. It
 compresses at most 128 KiB with each and decodes the stream once, without
 a limit: at most 1 MiB and 64 KiB.
+
+The Brotli harnesses decode streams of at most 64 KiB with an output limit
+of at most 1 MiB, and compress at most 128 KiB. Built with `--cfg fuzzing`,
+the encoder makes a new segment after every 1 KiB and a new stripe after 16
+to 64 KiB, so that such data has several of them.
 
 ## Adding a target
 

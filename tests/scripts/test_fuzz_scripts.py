@@ -60,6 +60,7 @@ class PlanTests(unittest.TestCase):
                 "deflate_roundtrip",
                 "inflate_parallel",
                 "brotli_decode",
+                "brotli_parallel",
                 "pool_contexts",
             },
         )

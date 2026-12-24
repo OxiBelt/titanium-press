@@ -33,14 +33,14 @@ use crate::deflate::parallel::{lock, on_threads};
 use crate::deflate::{DecodeError, Status};
 
 /// The least output of a stripe, but for the last one. So there are not too
-/// many of them.
-const MIN_STRIPE: usize = 1 << 20;
+/// many of them. The encoder makes shorter ones for a fuzzer.
+const MIN_STRIPE: usize = if cfg!(fuzzing) { 1 << 10 } else { 1 << 20 };
 /// A stream that claims to decode to more than so many times its length is
 /// left to one thread: nearly all it does is to copy the same bytes, and
 /// the claim may be wrong.
 const MAX_RATIO: usize = 1024;
 /// After so much output, a thread looks whether another one has failed.
-const STEP: usize = 1 << 20;
+const STEP: usize = MIN_STRIPE;
 
 /// Decodes a whole Brotli stream on up to `threads` threads, one of which
 /// is the calling one.
