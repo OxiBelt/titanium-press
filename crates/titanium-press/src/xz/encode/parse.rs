@@ -4,7 +4,7 @@
 //! before it, so that all segments can be parsed at the same time. What a
 //! parser would like to know is guessed or left out:
 //!
-//! - The prices come from a dry run over the last bytes before the segment.
+//! - The prices come from dry runs over the last bytes before the segment.
 //! - The latest distances are not known, so no token uses one of them until
 //!   the segment itself has set it.
 //!
@@ -24,11 +24,15 @@ use super::fast::{self, Fast};
 use super::matches::Source;
 use super::model::{Model, Place, Sink, Token};
 use super::optimal::{self, Optimal};
-use super::range::MAX_STORED;
+use super::range::{Carry, MAX_STORED, code_tokens};
 use super::trees::{Lists, Reader};
 
 /// How far before a segment the dry run starts.
 pub(super) const WARM_UP: usize = if cfg!(fuzzing) { 1 << 9 } else { 1 << 15 };
+
+/// The shortest segment that is worth a second dry run. At this length the
+/// run adds 8 to 17% to the time, and 2% to that of a whole segment.
+const LEAST_TRIAL: usize = 4 * WARM_UP;
 
 /// More than the most bytes that a parser goes on at once.
 const MAX_STEP: usize = if optimal::MAX_STEP > fast::MAX_STEP {
@@ -163,11 +167,50 @@ impl Units {
     }
 }
 
+/// What it takes to try a second dry run.
+struct Trial {
+    /// The parser of that run.
+    other: Optimal,
+    /// For the size of what the parsers made.
+    carry: Carry,
+    chunks: Vec<u8>,
+}
+
+impl Trial {
+    fn new() -> Self {
+        Self {
+            other: Optimal::new(),
+            carry: Carry::new(),
+            chunks: Vec::new(),
+        }
+    }
+
+    /// The compressed size of the data behind `middle`, if the encoder
+    /// starts with the first of the tokens at `at`.
+    fn size(&mut self, block: &[u8], at: usize, middle: usize, tokens: &[Token]) -> usize {
+        let mut to = at;
+        let first = tokens.iter().take_while(|token| {
+            to += token.len as usize;
+            to <= middle
+        });
+        let (first, second) = tokens.split_at(first.count());
+        let first_len: usize = first.iter().map(|token| token.len as usize).sum();
+        self.carry.start_block();
+        self.chunks.clear();
+        code_tokens(&mut self.carry, block, at, first, &mut self.chunks);
+        let before = self.chunks.len();
+        let at = at + first_len;
+        code_tokens(&mut self.carry, block, at, second, &mut self.chunks);
+        self.chunks.len() - before
+    }
+}
+
 /// The parsers with their memory, for one thread.
 pub(super) struct Parser {
     optimal: Option<Optimal>,
     fast: Option<Fast>,
     units: Units,
+    trial: Option<Trial>,
 }
 
 /// Where a parser gets the matches from.
@@ -193,6 +236,7 @@ impl Parser {
                 first: 0,
                 place: Place::START,
             },
+            trial: None,
         }
     }
 
@@ -250,33 +294,76 @@ impl Parser {
     ) {
         let parser = self.optimal.get_or_insert_with(Optimal::new);
         parser.stop();
-        parser.reset();
         match before {
             Some(before) if !fresh => {
-                let end = at;
-                let mut at = (before.tail - source.base) as usize;
-                let mut reader = Reader::new(before, true);
-                parser.short.start(source.block, at, source.end);
-                let source = Source { end, ..source };
-                while at < end {
-                    at = parser.next(source, &mut reader, at, &mut |_| {});
-                }
-                parser.stop();
+                let tokens = &mut parsed.tokens;
+                learn(parser, &mut self.trial, source, before, at, tokens);
+                tokens.clear();
             }
-            _ => parser.short.start(source.block, at, source.end),
+            _ => {
+                parser.reset();
+                parser.short.start(source.block, at, source.end);
+            }
         }
         parser.place = if fresh { Place::START } else { Place::UNKNOWN };
         let mut reader = Reader::new(lists, false);
         while at < source.end {
             self.units.start(at, parsed.tokens.len(), parser.place);
             while at < source.end && self.units.has_room(at) {
-                at = parser.next(source, &mut reader, at, &mut |token| {
-                    parsed.tokens.push(token);
-                });
+                at = parser.next(source, &mut reader, at, &mut parsed.tokens);
             }
             if self.units.end(source.block, at, parsed) {
                 parser.reset();
             }
         }
     }
+}
+
+/// Lets the model of the parser learn from the data before a segment that
+/// starts at `at`. The tokens are not needed after this.
+///
+/// Which tokens a parser takes depends on what it has learned, and it learns
+/// from the tokens that it takes. So it can stay with a choice that was good
+/// only for a new model. Between long segments, a second parser starts in
+/// another way, and the one that makes the second half of the data smaller
+/// goes on.
+fn learn(
+    parser: &mut Optimal,
+    trial: &mut Option<Trial>,
+    source: Source<'_>,
+    before: &Lists,
+    at: usize,
+    tokens: &mut Vec<Token>,
+) {
+    let block = source.block;
+    let start = (before.tail - source.base) as usize;
+    let data = Source { end: at, ..source };
+    parser.reset();
+    parser.short.start(block, start, source.end);
+    if at - start < WARM_UP || source.end - at < LEAST_TRIAL {
+        dry_run(parser, data, before, tokens);
+        return;
+    }
+    let trial = trial.get_or_insert_with(Trial::new);
+    let middle = start.midpoint(at);
+    trial.other.reset();
+    trial.other.short.copy_from(&parser.short);
+    trial.other.prefer_literals(block, start, middle, at);
+    dry_run(&mut trial.other, data, before, tokens);
+    let other = trial.size(block, start, middle, tokens);
+    dry_run(parser, data, before, tokens);
+    if other <= trial.size(block, start, middle, tokens) {
+        core::mem::swap(parser, &mut trial.other);
+    }
+}
+
+/// Parses the last bytes of the segment before this one again.
+fn dry_run(parser: &mut Optimal, source: Source<'_>, before: &Lists, tokens: &mut Vec<Token>) {
+    let mut at = (before.tail - source.base) as usize;
+    let mut reader = Reader::new(before, true);
+    tokens.clear();
+    while at < source.end {
+        at = parser.next(source, &mut reader, at, tokens);
+    }
+    parser.stop();
 }

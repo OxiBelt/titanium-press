@@ -8,6 +8,8 @@
 //! method of the LZMA SDK and of liblzma.
 
 use alloc::boxed::Box;
+use alloc::vec::Vec;
+use core::ops::Range;
 
 use super::matches::{Matches, Short, Source, older, repeats};
 use super::model::{
@@ -23,6 +25,10 @@ const AHEAD: usize = 2048;
 /// those of lengths after this many tokens with a length.
 const MATCHES_PER_UPDATE: u32 = 128;
 const LENGTHS_PER_UPDATE: u32 = 64;
+
+/// The shortest match in the lists that a dry run which prefers literals
+/// takes from anywhere.
+const LEAST_FAR: usize = 8;
 
 /// The most bytes that [`Optimal::next`] goes on.
 pub(super) const MAX_STEP: usize = AHEAD + MAX_MATCH;
@@ -71,6 +77,9 @@ pub(super) struct Optimal {
     model: Model,
     pub(super) place: Place,
     pub(super) short: Short,
+    /// Positions that pass over the matches in the lists that are shorter
+    /// than [`LEAST_FAR`] and go back to data before all of them.
+    apart: Range<usize>,
 }
 
 impl Optimal {
@@ -85,6 +94,7 @@ impl Optimal {
             model: Model::new(),
             place: Place::START,
             short: Short::new(),
+            apart: 0..0,
         }
     }
 
@@ -94,6 +104,31 @@ impl Optimal {
         self.place = Place::START;
         self.matches_left = 0;
         self.lengths_left = 0;
+        self.apart = 0..0;
+    }
+
+    /// Prepares a dry run from `start` to `end` that takes literals where
+    /// one with a new model may not find out how cheap they are.
+    ///
+    /// A new model takes every literal for 8 bits. A short match far back
+    /// costs less, and in the digits of hashes, for one, there is such a
+    /// match nearly everywhere. A parser that takes these matches from the
+    /// first byte on never learns that the literals cost only 4 bits each.
+    /// So the model learns all bytes as literals here, and up to `middle`
+    /// the parser passes over such matches.
+    pub(super) fn prefer_literals(
+        &mut self,
+        block: &[u8],
+        start: usize,
+        middle: usize,
+        end: usize,
+    ) {
+        let mut before = if start == 0 { 0 } else { block[start - 1] };
+        for &byte in &block[start..end] {
+            self.model.learn_literal(before, byte);
+            before = byte;
+        }
+        self.apart = start..middle;
     }
 
     /// Forgets the matches that were read ahead, before the parser goes on
@@ -108,12 +143,20 @@ impl Optimal {
         let block = source.block;
         let avail = (source.end - at).min(MAX_MATCH);
         self.matches.start(self.short.find(block, at), avail);
+        let far = if at < self.apart.end {
+            at - self.apart.start
+        } else {
+            usize::MAX
+        };
         for &word in reader.matches(source.base + at as u32) {
             let (len, distance) = unpack(word);
             // A block starts with an empty dictionary, and the lists go on
             // from the matches in the block to those before it.
             if distance as usize >= at {
                 break;
+            }
+            if distance as usize >= far && len < LEAST_FAR {
+                continue;
             }
             if len >= avail {
                 self.matches.push(avail, distance);
@@ -138,7 +181,7 @@ impl Optimal {
 
     /// Takes a token and lets the model learn from it.
     #[inline(always)]
-    fn take(&mut self, block: &[u8], at: usize, token: Token, emit: &mut impl FnMut(Token)) {
+    fn take(&mut self, block: &[u8], at: usize, token: Token, tokens: &mut Vec<Token>) {
         self.place.code(&mut self.model, block, at, token);
         if !token.is_literal() {
             self.lengths_left = self.lengths_left.saturating_sub(1);
@@ -146,17 +189,17 @@ impl Optimal {
                 self.matches_left = self.matches_left.saturating_sub(1);
             }
         }
-        emit(token);
+        tokens.push(token);
     }
 
-    /// Chooses the tokens for the next bytes from `at` on, which must be
-    /// before the end. Returns where it goes on.
+    /// Adds the tokens for the next bytes from `at` on, which must be before
+    /// the end. Returns where it goes on.
     pub(super) fn next(
         &mut self,
         source: Source<'_>,
         reader: &mut Reader<'_>,
         at: usize,
-        emit: &mut impl FnMut(Token),
+        tokens: &mut Vec<Token>,
     ) -> usize {
         if self.matches_left == 0 {
             self.prices.update_distances(&self.model);
@@ -194,7 +237,7 @@ impl Optimal {
                 back,
                 len: len as u32,
             };
-            self.take(block, at, token, emit);
+            self.take(block, at, token, tokens);
             self.skip(source, reader, at + 1, at + len);
             return at + len;
         }
@@ -202,7 +245,7 @@ impl Optimal {
             && longest < MIN_MATCH
             && older(at, self.place.reps[0]).is_none_or(|older| block[older] != block[at])
         {
-            self.take(block, at, Token::LITERAL, emit);
+            self.take(block, at, Token::LITERAL, tokens);
             return at + 1;
         }
 
@@ -242,14 +285,14 @@ impl Optimal {
             let to = from + way.len();
             let mut at = at + from;
             if way.first.len != 0 {
-                self.take(block, at, way.first, emit);
+                self.take(block, at, way.first, tokens);
                 at += way.first.len as usize;
             }
             if way.literal {
-                self.take(block, at, Token::LITERAL, emit);
+                self.take(block, at, Token::LITERAL, tokens);
                 at += 1;
             }
-            self.take(block, at, way.last, emit);
+            self.take(block, at, way.last, tokens);
             from = to;
         }
         at + now

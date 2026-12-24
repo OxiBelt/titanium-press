@@ -234,6 +234,44 @@ pub(super) mod tests {
         data
     }
 
+    /// Always the same random numbers.
+    fn random() -> impl FnMut() -> u32 {
+        let mut state = 1_u64;
+        move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 20) as u32
+        }
+    }
+
+    /// Lines with hashes.
+    fn hashes(len: usize) -> Vec<u8> {
+        let mut random = random();
+        let mut data = Vec::new();
+        while data.len() < len {
+            data.extend(b"sha256: ");
+            data.extend((0..64).map(|_| b"0123456789abcdef"[random() as usize % 16]));
+            data.push(b'\n');
+        }
+        data.truncate(len);
+        data
+    }
+
+    /// Rows with a time and one of a few numbers.
+    fn rows(len: usize) -> Vec<u8> {
+        let mut random = random();
+        let numbers: Vec<_> = (0..300).map(|_| random()).collect();
+        let mut data = Vec::new();
+        while data.len() < len {
+            let time = 1_700_000_000 + data.len() as u32 / 32;
+            data.extend(time.to_le_bytes());
+            data.extend(numbers[random() as usize % 300].to_le_bytes());
+        }
+        data.truncate(len);
+        data
+    }
+
     /// Follows the tokens of a segment with what its parser can know, and
     /// checks that they stand for the data.
     fn check(data: &[u8], start: usize, end: usize, parsed: &Parsed) {
@@ -384,25 +422,35 @@ pub(super) mod tests {
     /// makes of one must not depend on what it has seen in another.
     #[test]
     fn a_used_parser_is_as_good_as_a_new_one() {
-        let mut data = noisy(18_000).split_off(9000).repeat(4);
-        for (at, byte) in data.iter_mut().enumerate() {
+        let mut noisy = noisy(18_000).split_off(9000).repeat(34);
+        for (at, byte) in noisy.iter_mut().enumerate() {
             let twist = (at / 9000 * 77) as u8;
             *byte = (*byte ^ twist) & !24 | if at < 34_000 { 0 } else { 24 };
         }
-        let source = Data {
-            bytes: &data,
-            base: 0,
-            last: true,
-        };
-        for level in [0, 4] {
+        let short = [34_000, 36_000];
+        let long = [34_000, 170_000, 306_000];
+        for (level, data, ends) in [
+            (0, &noisy, &short[..]),
+            (4, &noisy, &short),
+            (4, &noisy, &long),
+            (4, &hashes(306_000), &long),
+        ] {
+            let source = Data {
+                bytes: data,
+                base: 0,
+                last: true,
+            };
             let [used, new] = [false, true].map(|new| {
                 let mut serial = Serial::new();
                 serial.start_block(Level::new(level).unwrap().settings());
-                serial.segment(source, 0, 34_000, &mut Vec::new());
-                if new {
-                    serial.parser = Parser::new();
+                let mut start = 0;
+                for (k, &end) in ends.iter().enumerate() {
+                    if new && k == ends.len() - 1 {
+                        serial.parser = Parser::new();
+                    }
+                    serial.segment(source, start, end, &mut Vec::new());
+                    start = end;
                 }
-                serial.segment(source, 34_000, 36_000, &mut Vec::new());
                 serial.parsed
             });
             assert!(used.runs == new.runs && used.tokens == new.tokens);
@@ -413,16 +461,20 @@ pub(super) mod tests {
     /// What a parser finds does not depend on the data out of its reach.
     #[test]
     fn the_reach_is_all_that_a_segment_needs() {
-        let data = noisy(240_000);
-        for level in [1, 5] {
+        let noisy = noisy(240_000);
+        for (level, data, size) in [
+            (1, &noisy, 40_000),
+            (5, &noisy, 40_000),
+            (5, &rows(396_000), 132_000),
+        ] {
             let mut settings = Level::new(level).unwrap().settings();
             settings.dictionary = REACH;
             let mut whole = Serial::new();
             whole.start_block(settings);
             let mut sliding = Serial::new();
             sliding.start_block(settings);
-            for start in (0..240_000_usize).step_by(40_000) {
-                let end = start + 40_000;
+            for start in (0..data.len()).step_by(size) {
+                let end = start + size;
                 let base = start.saturating_sub(settings.reach()) & !3;
                 let mut chunks = [Vec::new(), Vec::new()];
                 let [first, second] = &mut chunks;
@@ -495,5 +547,30 @@ pub(super) mod tests {
         assert!(model != new);
         model.reset();
         assert!(model == new);
+    }
+
+    /// What a parser learns before a segment is no worse than what it would
+    /// learn in the first one, where nothing is known yet. Both kinds of
+    /// data have a short match far back nearly everywhere. The digits of
+    /// hashes cost less as literals, but not in a new model. The second half
+    /// of the rows costs less as such a match.
+    #[test]
+    fn a_later_segment_costs_no_more_than_the_first() {
+        const SIZE: usize = 132_000;
+        for data in [hashes(2 * SIZE), rows(2 * SIZE)] {
+            let source = Data {
+                bytes: &data,
+                base: 0,
+                last: true,
+            };
+            let mut serial = Serial::new();
+            serial.start_block(Level::new(4).unwrap().settings());
+            let [first, second] = [0, SIZE as u32].map(|start| {
+                let mut out = Vec::new();
+                serial.segment(source, start, start + SIZE as u32, &mut out);
+                out.len()
+            });
+            assert!(second <= first, "{first} {second}");
+        }
     }
 }

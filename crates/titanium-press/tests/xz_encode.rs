@@ -361,8 +361,8 @@ fn threads_do_not_change_the_output() {
     let cases = [
         (options(0), 1..=8, large.len()),
         (options(3), 2..=2, SEGMENT + 5000),
-        (options(5), 3..=4, SEGMENT + 1),
-        (blocks(4, 1_100_000), 5..=5, 1_300_000),
+        (options(5), 3..=4, SEGMENT + (1 << 17)),
+        (blocks(4, 1_200_000), 5..=5, 1_300_000),
         (blocks(1, 300_000), 2..=3, large.len()),
         (sha, 6..=7, large.len()),
         (options(6), 8..=8, SEGMENT),

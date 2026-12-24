@@ -71,6 +71,13 @@ impl Model {
         self.table.fill(START);
     }
 
+    /// Learns the bits of a literal, but not that it is one, as if the byte
+    /// `before` it were a literal as well.
+    #[inline(always)]
+    pub(super) fn learn_literal(&mut self, before: u8, byte: u8) {
+        tree(self, literal_set(before), 8, byte.into());
+    }
+
     /// The probability of a 0 in `context`.
     #[inline(always)]
     pub(super) fn get(&self, context: usize) -> u16 {
