@@ -25,6 +25,11 @@ const MIN_WINDOW_BITS: u32 = 16;
 /// threads busy when the stream is decoded.
 const WINDOWS_PER_STRIPE: usize = 4;
 
+/// The most bytes by which a segment can get longer, with what is behind it.
+/// A meta-block takes at most 6 bytes more than its input, a marker takes at
+/// most 21, and the end of the stream takes one.
+pub(in crate::brotli) const SEGMENT_OVERHEAD: usize = 32;
+
 /// How a level divides the input.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::brotli) struct Layout {
@@ -39,7 +44,7 @@ pub(in crate::brotli) struct Layout {
 }
 
 impl Layout {
-    fn new(level: Level) -> Self {
+    pub(in crate::brotli) fn new(level: Level) -> Self {
         let window_bits = if level.get() >= OPTIMAL {
             OPTIMAL_WINDOW_BITS
         } else {
@@ -121,6 +126,14 @@ impl Coder {
         &self.layout
     }
 
+    /// Gets ready for segments anywhere behind those that this coder wrote.
+    /// The last of these ended at a byte boundary. The marker of a stripe
+    /// that starts in front of the next segment counts only from there on.
+    #[cfg(feature = "std")]
+    pub(in crate::brotli) const fn start_job(&mut self) {
+        self.written = 0;
+    }
+
     /// Writes the header of a stream of `len` bytes, if that is known. It
     /// only matters for a stream of one segment.
     pub(in crate::brotli) fn start(&mut self, len: Option<usize>, out: &mut Vec<u8>) {
@@ -164,7 +177,8 @@ impl Coder {
         last: bool,
         out: &mut Vec<u8>,
     ) {
-        let end = position + range.len() as u64;
+        let (len, before) = (range.len(), out.len());
+        let end = position + len as u64;
         // Then the segment itself ends the stream.
         let is_final = last && !self.has_markers(end);
         let front = &data[..range.end];
@@ -172,15 +186,14 @@ impl Coder {
             coder.meta_block(data, range, position, is_final, out);
         });
         if is_final {
-            return;
-        }
-        if last {
+        } else if last {
             self.finish(front, end, out);
         } else if end.is_multiple_of(self.layout.stripe as u64) {
             self.marker(front, end, out);
         } else if end.is_multiple_of(self.layout.segment as u64) {
             self.flush(out);
         }
+        debug_assert!(out.len() - before <= len + SEGMENT_OVERHEAD);
     }
 
     fn meta_block(

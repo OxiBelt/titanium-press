@@ -19,7 +19,7 @@ pub(crate) use encode::{compress, splits};
 /// Runs `work` on `threads` threads at the same time, one of which is the
 /// calling one. If the system does not give that many, the others do the
 /// work: `work` has to take its jobs from a shared queue.
-fn on_threads(threads: usize, work: impl Fn() + Sync) {
+pub(crate) fn on_threads(threads: usize, work: impl Fn() + Sync) {
     thread::scope(|scope| {
         let start = |_| thread::Builder::new().spawn_scoped(scope, &work).ok();
         let others: Vec<_> = (1..threads).map_while(start).collect();
@@ -36,6 +36,6 @@ fn on_threads(threads: usize, work: impl Fn() + Sync) {
 
 /// Locks `mutex`. A thread that panics with the lock ends the call with a
 /// panic as well, so what it leaves behind is never used.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

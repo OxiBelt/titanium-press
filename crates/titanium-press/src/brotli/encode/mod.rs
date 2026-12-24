@@ -13,17 +13,23 @@ mod command;
 mod finder;
 mod level;
 mod optimal;
+#[cfg(feature = "std")]
+mod parallel;
 mod parse;
 mod segment;
+#[cfg(test)]
+pub(super) mod tests;
 mod words;
 mod writer;
 
 use alloc::vec::Vec;
 
 pub use level::Level;
+#[cfg(feature = "std")]
+pub use parallel::compress_parallel;
+pub(super) use segment::Coder;
 #[cfg(test)]
-pub(super) use segment::Layout;
-use segment::Coder;
+pub(super) use {command::Command, segment::Layout};
 
 /// A streaming Brotli encoder.
 ///
@@ -187,7 +193,8 @@ pub fn compress(input: &[u8], level: Level) -> Vec<u8> {
     compress_with(Coder::new(level), input)
 }
 
-fn compress_with(mut coder: Coder, input: &[u8]) -> Vec<u8> {
+/// [`compress`] with a new coder.
+pub(super) fn compress_with(mut coder: Coder, input: &[u8]) -> Vec<u8> {
     let mut output = Vec::new();
     coder.start(Some(input.len()), &mut output);
     if input.is_empty() {

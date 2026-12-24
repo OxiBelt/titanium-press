@@ -50,7 +50,11 @@ mod encode;
 mod error;
 mod marker;
 
+#[cfg(feature = "std")]
+pub use decode::decompress_parallel;
 pub use decode::{DecodeOptions, Decoder, decompress};
+#[cfg(feature = "std")]
+pub use encode::compress_parallel;
 pub use encode::{Encoder, Level, compress};
 pub use error::FormatError;
 

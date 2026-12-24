@@ -32,6 +32,14 @@ pub(super) struct Marker {
 }
 
 impl Marker {
+    /// What a marker at the start of the stream would say.
+    #[cfg(feature = "std")]
+    pub(super) const START: Self = Self {
+        position: 0,
+        stripe: 0,
+        before: [0; 2],
+    };
+
     pub(super) fn to_bytes(self) -> [u8; MARKER_LEN] {
         let mut bytes = [0; MARKER_LEN];
         bytes[..4].copy_from_slice(&SIGNATURE);
