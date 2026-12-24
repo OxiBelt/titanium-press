@@ -19,6 +19,7 @@ pub mod input;
 pub mod seeds;
 
 mod brotli_decode;
+mod brotli_roundtrip;
 mod bzip2_decode;
 mod bzip2_parallel;
 mod bzip2_roundtrip;
@@ -40,6 +41,7 @@ mod zstd_parallel;
 mod zstd_roundtrip;
 
 pub use brotli_decode::brotli_decode;
+pub use brotli_roundtrip::brotli_roundtrip;
 pub use bzip2_decode::bzip2_decode;
 pub use bzip2_parallel::bzip2_parallel;
 pub use bzip2_roundtrip::bzip2_roundtrip;

@@ -115,8 +115,9 @@ sources = [
   "crates/titanium-press/src/checksum/xxh64.rs",
 ]
 
-# The Brotli decoder. It copies matches and keeps its window with code of
-# the DEFLATE decoder.
+# Brotli. The decoder copies matches and keeps its window with code of the
+# DEFLATE decoder, and the encoder writes bits and makes prefix codes with
+# code of the DEFLATE encoder.
 [targets.brotli_decode]
 topic = "brotli"
 sources = [
@@ -125,6 +126,14 @@ sources = [
   "crates/titanium-press/src/deflate/fast.rs",
   "crates/titanium-press/src/deflate/inflate.rs",
   "crates/titanium-press/src/deflate/window.rs",
+]
+
+[targets.brotli_roundtrip]
+topic = "brotli"
+sources = [
+  "crates/titanium-press/src/brotli/**",
+  "crates/titanium-press/src/deflate/encode/huffman.rs",
+  "crates/titanium-press/src/deflate/encode/writer.rs",
 ]
 
 [targets.bzip2_decode]

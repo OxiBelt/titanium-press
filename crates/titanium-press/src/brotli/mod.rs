@@ -1,23 +1,27 @@
 //! Brotli (RFC 7932).
 //!
-//! [`Decoder`] is streaming and without I/O. It takes input and output slices
-//! of any size, and the result does not depend on how the data is split.
-//! [`decompress`] takes a whole stream at once, which is faster, because a
-//! buffer that holds everything is its own history.
+//! [`Encoder`] and [`Decoder`] are streaming and without I/O. The encoder
+//! takes input in pieces of any size and appends to a vector; the decoder
+//! takes input and output slices of any size. Neither result depends on how
+//! the data is split. [`compress`] and [`decompress`] take a whole input at
+//! once, which is faster, because a buffer that holds everything is its own
+//! history.
 //!
 //! ```
-//! use titanium_press::brotli::{DecodeOptions, Decoder, decompress};
+//! use titanium_press::brotli::{
+//!     DecodeOptions, Decoder, Level, compress, decompress,
+//! };
 //! use titanium_press::deflate::Status;
 //!
-//! let stream = [0x0b, 0x02, 0x80, b'h', b'e', b'l', b'l', b'o', 0x03];
+//! let stream = compress(b"hello hello hello", Level::DEFAULT);
 //! let data = decompress(&stream, &DecodeOptions::default()).unwrap();
-//! assert_eq!(data, b"hello");
+//! assert_eq!(data, b"hello hello hello");
 //!
 //! let mut decoder = Decoder::new();
 //! let mut out = [0u8; 64];
 //! let progress = decoder.decompress(&stream, &mut out).unwrap();
 //! assert_eq!(progress.status, Status::Done);
-//! assert_eq!(&out[..progress.produced], b"hello");
+//! assert_eq!(&out[..progress.produced], b"hello hello hello");
 //! ```
 //!
 //! # Memory and untrusted input
@@ -44,8 +48,10 @@ mod decode;
 mod dictionary;
 mod encode;
 mod error;
+mod marker;
 
 pub use decode::{DecodeOptions, Decoder, decompress};
+pub use encode::{Encoder, Level, compress};
 pub use error::FormatError;
 
 /// The distances of the static dictionary start behind this many bytes of

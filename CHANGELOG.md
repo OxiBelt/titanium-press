@@ -6,11 +6,13 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
-- `titanium-press`: the `brotli` module decodes Brotli (RFC 7932), one-shot
-  (`brotli::decompress`) and streaming (`brotli::Decoder`, also behind the
-  `stream::Decode` trait and the I/O adapters). `DecodeError` has a new
-  variant, `Brotli`, with the reason in `brotli::FormatError`.
-- Fuzzing: the `brotli_decode` target checks the Brotli decoder.
+- `titanium-press`: the `brotli` module decodes and encodes Brotli (RFC
+  7932), one-shot (`brotli::decompress`, `brotli::compress`) and streaming
+  (`brotli::Decoder`, `brotli::Encoder`, also behind the `stream` traits and
+  the I/O adapters), at levels 0 to 11. `DecodeError` has a new variant,
+  `Brotli`, with the reason in `brotli::FormatError`.
+- Fuzzing: the `brotli_decode` and `brotli_roundtrip` targets check the Brotli
+  decoder and encoder.
 - `titanium-press`: `bzip2::decompress_parallel` decodes one input on several
   threads, with the output or the error of `bzip2::decompress`. It works for
   the streams of any encoder that have more than one block and needs the

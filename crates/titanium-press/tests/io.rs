@@ -11,7 +11,7 @@ use common::text;
 use titanium_press::deflate::{self, DecodeError, Deflater, InflateOptions, Inflater, Level};
 use titanium_press::io::{DecodeReader, EncodeWriter};
 use titanium_press::stream::{Decode, Encode};
-use titanium_press::{gzip, zlib, zstd};
+use titanium_press::{brotli, gzip, zlib, zstd};
 
 /// A Zstandard frame of "hello" as a single raw block, without a checksum.
 const ZSTD_HELLO: &[u8] = b"\x28\xB5\x2F\xFD\x20\x05\x29\x00\x00hello";
@@ -171,6 +171,8 @@ fn reads_what_the_one_shot_decoders_decode() {
             &data,
             gzip::Decoder::new,
         );
+        let stream = brotli::compress(&data, brotli::Level::DEFAULT);
+        check(&stream, &data, brotli::Decoder::new);
     }
     check(ZSTD_HELLO, b"hello", zstd::Decoder::new);
 }
@@ -207,6 +209,8 @@ fn leaves_what_follows_the_stream_in_the_source() {
     check(ZSTD_HELLO.to_vec(), || {
         zstd::Decoder::with_options(one_frame)
     });
+    let stream = brotli::compress(b"hello", brotli::Level::DEFAULT);
+    check(stream, brotli::Decoder::new);
 }
 
 #[test]
@@ -374,6 +378,10 @@ fn writes_what_the_one_shot_encoders_encode() {
                 gzip::Encoder::new(level)
             });
         }
+        let level = brotli::Level::DEFAULT;
+        check(&brotli::compress(data, level), data, || {
+            brotli::Encoder::new(level)
+        });
     }
 }
 
