@@ -30,6 +30,17 @@ pub(super) enum Reset {
     Dictionary,
 }
 
+impl Reset {
+    /// What is left to reset after a stored chunk that had this to do.
+    pub(super) fn after_stored(self) -> Self {
+        match self {
+            // The stored chunk has reset the dictionary itself.
+            Self::Dictionary | Self::Properties => Self::Properties,
+            Self::State | Self::Nothing => Self::State,
+        }
+    }
+}
+
 /// The state of LZMA2 behind the last chunk of a block.
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Carry {
@@ -59,11 +70,7 @@ impl Carry {
     pub(super) fn pass_stored(&mut self) {
         self.model.reset();
         self.place = Place::START;
-        self.reset = match self.reset {
-            // The stored chunk has reset the dictionary itself.
-            Reset::Dictionary | Reset::Properties => Reset::Properties,
-            Reset::State | Reset::Nothing => Reset::State,
-        };
+        self.reset = self.reset.after_stored();
     }
 }
 

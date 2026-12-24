@@ -4,9 +4,13 @@ mod chains;
 mod container;
 mod fast;
 mod level;
+#[cfg(any(feature = "std", test))]
+mod maps;
 mod matches;
 mod model;
 mod optimal;
+#[cfg(feature = "std")]
+mod parallel;
 mod parse;
 mod price;
 mod range;
@@ -15,6 +19,8 @@ mod trees;
 
 use alloc::vec::Vec;
 use core::num::NonZeroU64;
+#[cfg(feature = "std")]
+use core::num::NonZeroUsize;
 
 pub use level::Level;
 
@@ -79,7 +85,7 @@ impl EncodeOptions {
 
 /// Writes the container around the chunks.
 struct Writer {
-    check: Check,
+    options: EncodeOptions,
     records: Records,
     /// The dictionary size byte.
     dictionary: u8,
@@ -97,7 +103,7 @@ struct Writer {
 impl Writer {
     fn new(options: &EncodeOptions) -> Self {
         Self {
-            check: options.check,
+            options: *options,
             records: Records::default(),
             dictionary: 0,
             sizes: options.block_size.is_some(),
@@ -110,7 +116,7 @@ impl Writer {
 
     /// Starts a block.
     fn start_block(&mut self, out: &mut Vec<u8>) {
-        self.digest = Digest::new(self.check);
+        self.digest = Digest::new(self.options.check);
         self.written = 0;
         if !self.sizes {
             self.header = block_header(self.dictionary, None, out);
@@ -143,8 +149,30 @@ impl Writer {
         }
         out.resize(out.len() + padding(self.written), 0);
         self.digest.write(out);
-        self.records
-            .add(self.header, self.written, self.check, size);
+        let check = self.options.check;
+        self.records.add(self.header, self.written, check, size);
+    }
+
+    /// Appends the blocks of `input`.
+    fn blocks(&mut self, serial: &mut Serial, settings: Settings, input: &[u8], out: &mut Vec<u8>) {
+        for block in input.chunks(self.options.block_bytes() as usize) {
+            serial.start_block(settings);
+            self.start_block(out);
+            let mut start = 0;
+            while start < block.len() {
+                let end = block.len().min(start + SEGMENT);
+                let data = Data {
+                    bytes: block,
+                    base: 0,
+                    last: true,
+                };
+                self.chunks(&block[start..end], out, |out| {
+                    serial.segment(data, start as u32, end as u32, out);
+                });
+                start = end;
+            }
+            self.end_block(block.len() as u32, out);
+        }
     }
 }
 
@@ -177,28 +205,57 @@ pub fn compress_with(input: &[u8], options: &EncodeOptions) -> Vec<u8> {
         let whole = (input.len() <= SEGMENT).then_some(input.len());
         let (settings, dictionary) = options.settings(whole);
         writer.dictionary = dictionary;
-        let mut serial = Serial::new();
-        for block in input.chunks(options.block_bytes() as usize) {
-            serial.start_block(settings);
-            writer.start_block(&mut out);
-            let mut start = 0;
-            while start < block.len() {
-                let end = block.len().min(start + SEGMENT);
-                let data = Data {
-                    bytes: block,
-                    base: 0,
-                    last: true,
-                };
-                writer.chunks(&block[start..end], &mut out, |out| {
-                    serial.segment(data, start as u32, end as u32, out);
-                });
-                start = end;
-            }
-            writer.end_block(block.len() as u32, &mut out);
-        }
+        writer.blocks(&mut Serial::new(), settings, input, &mut out);
     }
     writer.records.finish(options.check, &mut out);
     out
+}
+
+/// Compresses `input` into an xz stream in one call on up to `threads`
+/// threads, one of which is the calling one.
+///
+/// The result is the same as that of [`compress`]: the number of threads
+/// changes only the time and the memory. The threads share the search for
+/// matches in the same data, so the stream need not be divided into blocks
+/// for them. An input of up to 1 MiB uses one thread.
+///
+/// Each thread holds up to some 100 MB at the levels from 4 on, besides what
+/// a [`Level`] needs. For the output, memory for the length of the input is
+/// reserved, of which only the length of the output is used in the end.
+///
+/// ```
+/// use std::thread::available_parallelism;
+/// use titanium_press::xz::{Level, compress, compress_parallel};
+///
+/// let input = b"hello, hello ".repeat(100_000);
+/// let threads = available_parallelism()?;
+/// let output = compress_parallel(&input, Level::FASTEST, threads);
+/// assert!(output == compress(&input, Level::FASTEST));
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[cfg(feature = "std")]
+#[must_use]
+pub fn compress_parallel(input: &[u8], level: Level, threads: NonZeroUsize) -> Vec<u8> {
+    let options = EncodeOptions {
+        level,
+        ..EncodeOptions::default()
+    };
+    compress_parallel_with(input, &options, threads)
+}
+
+/// [`compress_with`] on up to `threads` threads, as
+/// [`compress_parallel`].
+#[cfg(feature = "std")]
+#[must_use]
+pub fn compress_parallel_with(
+    input: &[u8],
+    options: &EncodeOptions,
+    threads: NonZeroUsize,
+) -> Vec<u8> {
+    if threads.get() == 1 || input.len() <= SEGMENT {
+        return compress_with(input, options);
+    }
+    parallel::compress(input, options, threads.get())
 }
 
 /// A streaming xz encoder.
@@ -207,7 +264,7 @@ pub fn compress_with(input: &[u8], options: &EncodeOptions) -> Vec<u8> {
 /// how the input is split. Without [`flush`](Self::flush), it is that of
 /// [`compress_with`] for the whole input.
 ///
-/// The encoder holds back up to 1 MiB of input, and with a
+/// The encoder holds back a little more than 1 MiB of input, and with a
 /// [`block_size`](EncodeOptions::block_size) the output of a block until
 /// its end.
 ///
@@ -298,9 +355,11 @@ impl Encoder {
         }
     }
 
-    /// Appends what a decoder needs to decode all input so far, and a few
-    /// bytes more than without the call. With a
-    /// [`block_size`](EncodeOptions::block_size), this ends the block.
+    /// Appends what a decoder needs to decode all input so far. That makes
+    /// the stream longer than without the call: by about 10 bytes at the
+    /// levels 0 to 3, and by 15 to 200 at the others, more the longer the
+    /// last call is ago. With a [`block_size`](EncodeOptions::block_size),
+    /// this ends the block.
     pub fn flush(&mut self, output: &mut Vec<u8>) {
         self.start_stream(output);
         while self.waiting() > 0 {

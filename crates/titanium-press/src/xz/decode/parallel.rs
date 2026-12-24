@@ -19,7 +19,6 @@
 //! input, [`decode`] gives up, and the caller starts over with the serial
 //! decoder to get the right error.
 
-use alloc::vec;
 use alloc::vec::Vec;
 use core::mem;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -34,7 +33,7 @@ use crate::deflate::Status;
 use crate::deflate::parallel::{lock, on_threads};
 use crate::xz::filter::{Chain, Pieces};
 use crate::xz::header::BlockHeader;
-use crate::xz::{Check, FormatError};
+use crate::xz::{Check, FormatError, zeroed};
 
 /// The least cost of a job that others follow: some 0.1 ms, and so far more
 /// than it takes to hand out a job. `cargo fuzz` builds with `--cfg
@@ -47,10 +46,6 @@ pub(super) const LEAST: u64 = if cfg!(fuzzing) { 1 << 5 } else { 1 << 12 };
 /// So the lists of them stay small, whatever a file claims.
 const MAX_JOBS: usize = 1 << 17;
 const LEAST_INPUT: usize = 1 << 10;
-
-/// Larger vectors are not allocated without asking whether there is so much
-/// memory.
-const MAX_UNASKED: usize = 1 << 20;
 
 /// The data that goes through the filters of a divided block at once.
 const PIECE: usize = if cfg!(fuzzing) { 1 << 8 } else { 1 << 16 };
@@ -120,23 +115,6 @@ pub(super) fn decode(
         );
     }
     (!failed).then_some(output)
-}
-
-/// A zeroed vector, or `None` if there is not enough memory for it and
-/// `threads` threads. Nothing is written here where the system hands out
-/// zeroed pages on demand.
-fn zeroed(size: usize, threads: usize) -> Option<Vec<u8>> {
-    // A failed allocation of `vec!` would end the program, and the size may
-    // be a false claim.
-    if size > MAX_UNASKED {
-        let mut probe = Vec::<u8>::new();
-        let besides = threads.saturating_mul(1 << 22);
-        let result = probe.try_reserve_exact(size.saturating_add(besides));
-        // Keeps the compiler from leaving the allocation out.
-        core::hint::black_box(&probe);
-        result.ok()?;
-    }
-    Some(vec![0; size])
 }
 
 /// A place in the input, and the one in the output that belongs to it.

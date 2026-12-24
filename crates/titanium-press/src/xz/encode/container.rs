@@ -49,6 +49,15 @@ pub(super) fn dictionary(len: u32) -> (u8, u32) {
         .unwrap_or((40, u32::MAX))
 }
 
+/// The length of the header of a block, with the sizes if `size`, that of
+/// the input, is given. It is known before the compressed size is: there
+/// is room for any that the block can have.
+pub(super) fn header_len(size: Option<u64>) -> usize {
+    let digits = |value: u64| (64 - (value | 1).leading_zeros() as usize).div_ceil(7);
+    let sizes = size.map_or(0, |size| digits(2 * size + 64) + digits(size));
+    (2 + sizes + 3).next_multiple_of(4) + 4
+}
+
 /// Appends the header of a block, with the sizes of the compressed data and
 /// of the input if they are given. Returns its length.
 pub(super) fn block_header(dictionary: u8, sizes: Option<(u64, u64)>, out: &mut Vec<u8>) -> usize {
@@ -63,6 +72,8 @@ pub(super) fn block_header(dictionary: u8, sizes: Option<(u64, u64)>, out: &mut 
         None => out.push(0),
     }
     out.extend_from_slice(&[LZMA2, 1, dictionary]);
+    let len = header_len(sizes.map(|(_, size)| size));
+    out.resize(out.len().max(start + len - 4), 0);
     pad(start, out);
     let len = out.len() - start + 4;
     out[start] = (len / 4 - 1) as u8;
@@ -83,6 +94,12 @@ impl Records {
     pub(super) fn add(&mut self, header: usize, packed: u64, check: Check, size: u64) {
         let unpadded = header as u64 + packed + check.size() as u64;
         self.sizes.push((unpadded, size));
+    }
+
+    /// Adds the blocks of `next`.
+    #[cfg(feature = "std")]
+    pub(super) fn append(&mut self, next: Self) {
+        self.sizes.extend(next.sizes);
     }
 
     /// Appends the index and the footer.
@@ -134,6 +151,17 @@ impl Digest {
         }
     }
 
+    /// Goes on with the digest of the next `len` bytes alone, if these are
+    /// CRCs.
+    #[cfg(feature = "std")]
+    pub(super) fn append(&mut self, next: Self, len: u64) {
+        match (self, next) {
+            (Self::Crc32(crc), Self::Crc32(next)) => crc.append(next, len),
+            (Self::Crc64(crc), Self::Crc64(next)) => crc.append(next, len),
+            _ => {}
+        }
+    }
+
     /// Appends the check.
     pub(super) fn write(&self, out: &mut Vec<u8>) {
         match self {
@@ -182,5 +210,14 @@ mod tests {
         let mut out = Vec::new();
         let len = block_header(22, Some((1 << 40, 1 << 41)), &mut out);
         assert_eq!((len, out.len(), out[0]), (24, 24, 5));
+        // The length does not depend on the compressed size.
+        for size in [1, 63, 64, 127, 128, 8000, 8160, 8192, 1 << 20, 1 << 31] {
+            for packed in [1, size / 2, size, size + size / 100 + 60] {
+                let mut out = Vec::new();
+                let len = block_header(22, Some((packed, size)), &mut out);
+                assert_eq!(len, header_len(Some(size)));
+                assert_eq!(len, out.len());
+            }
+        }
     }
 }

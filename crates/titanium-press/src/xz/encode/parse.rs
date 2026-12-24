@@ -59,6 +59,24 @@ impl Parsed {
         self.tokens.clear();
     }
 
+    /// The runs of a segment that starts at `at`, each with its start and
+    /// its tokens, if it has any. There are few.
+    pub(super) fn runs_from(&self, mut at: usize) -> Vec<(usize, Run, &[Token])> {
+        let mut tokens = &self.tokens[..];
+        let runs = self.runs.iter().map(|&run| {
+            let (start, mut own) = (at, &tokens[..0]);
+            match run {
+                Run::Stored(len) => at += len,
+                Run::Tokens(count) => {
+                    (own, tokens) = tokens.split_at(count);
+                    at += own.iter().map(|token| token.len as usize).sum::<usize>();
+                }
+            }
+            (start, run, own)
+        });
+        runs.collect()
+    }
+
     fn add_tokens(&mut self, more: usize) {
         match self.runs.last_mut() {
             Some(Run::Tokens(count)) => *count += more,
