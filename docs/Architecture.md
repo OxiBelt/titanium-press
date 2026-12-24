@@ -754,7 +754,9 @@ segments in order, as jobs.
   threads start than there are jobs that the limit lets go on at a time.
 - What runs one after the other is the scan, which reads a few bytes of each
   block, some operations per job, and the checksum of the content if there
-  is one. The last one goes through all data, so it limits the speed.
+  is one. The last one goes through all data, so it limits the speed: about
+  8 threads decode as fast as one computes it. More would only push the
+  output out of the cache before the checksum gets to it, so no more start.
 
 A job of linked blocks can be decoded once the 64 KiB before it are known,
 its window. To wait for the output of the job before would leave all work to
