@@ -6,7 +6,9 @@
 mod common;
 
 use common::drive;
-use common::xz::writer::{Block, Chunks, Literal, Match, Repeat, Reset, START, check_of, stream};
+use common::xz::writer::{
+    Block, Chunks, Literal, Match, Repeat, Reset, START, check_of, number, stream,
+};
 use common::xz::{check_with, decodes, fails, opts};
 use titanium_press::deflate::{DecodeError, Status};
 use titanium_press::xz::{Check, DecodeOptions, Decoder, FormatError, decompress};
@@ -85,7 +87,7 @@ fn block_headers_are_checked() {
         (vec![(0x03, vec![0, 0])], FormatError::InvalidFilters),
         (vec![(0x04, vec![0])], FormatError::InvalidFilters),
         (vec![(0x05, vec![2, 0, 0, 0])], FormatError::InvalidFilters),
-        (vec![(0x06, vec![4, 0, 0, 0])], FormatError::InvalidFilters),
+        (vec![(0x06, vec![8, 0, 0, 0])], FormatError::InvalidFilters),
         (vec![(0x0b, vec![1, 0, 0, 0])], FormatError::InvalidFilters),
         (
             vec![(0x03, vec![0]), (0x7f, vec![])],
@@ -94,6 +96,27 @@ fn block_headers_are_checked() {
     ] {
         block.filters = filters;
         fails(&stream(Check::None, &[block.clone()]).bytes, error);
+    }
+    // The largest compressed size keeps the block with this header and the
+    // check within 2^63 - 4 bytes. IDs from 2^62 on are reserved.
+    block.filters = vec![(0x03, vec![0; 17])];
+    let long = stream(Check::Sha256, &[block]);
+    assert_eq!(long.bytes[at], 6);
+    let most = (1 << 63) - 4 - 28 - 32;
+    let last_id = (1 << 62) - 1;
+    for (size, id, error) in [
+        (most, 0x21, FormatError::BlockSizeMismatch),
+        (most + 1, 0x21, invalid.clone()),
+        ((1 << 63) - 1, 0x21, invalid.clone()),
+        (most, last_id, FormatError::UnsupportedFilter(last_id)),
+        (most, last_id + 1, invalid.clone()),
+    ] {
+        let mut fields = vec![0x40];
+        number(&mut fields, size);
+        number(&mut fields, id);
+        fields.extend_from_slice(&[1, 0]);
+        fields.resize(23, 0);
+        fails(&long.with(at + 1, &fields), error);
     }
     let mut other = plain.bytes.clone();
     other[at + 8] ^= 1;
@@ -136,6 +159,16 @@ fn block_sizes_must_be_right() {
         &stream.with(at + 2, &[0, size]),
         FormatError::InvalidBlockHeader,
     );
+    // A chunk that leaves no room for the end marker is not decoded.
+    chunks.lzma_data(Reset::Properties(3, 0, 2), 1, &[1; 5]);
+    chunks.output.push(0);
+    let mut block = Block::new(&chunks);
+    block.sizes = true;
+    let stream = common::xz::writer::stream(Check::Sha256, &[block]);
+    let packed = stream.bytes[at + 2];
+    fails(&stream.bytes, FormatError::InvalidData);
+    let less = stream.with(at + 2, &[packed - 1]);
+    fails(&less, FormatError::BlockSizeMismatch);
 }
 
 #[test]
@@ -188,6 +221,20 @@ fn the_index_must_list_the_blocks() {
         (3, &[0x83, 0x00], invalid.clone()),
     ] {
         fails(&stream.with(at + offset, bytes), error);
+    }
+    // The largest size of a block. It takes the place of a claim that is as
+    // long, so that the rest of the index stays as it is.
+    let mut long = blocks[0].clone();
+    long.claimed = 1 << 62;
+    let long = common::xz::writer::stream(Check::Crc32, &[long]);
+    for (size, error) in [
+        ((1 << 63) - 4, mismatch.clone()),
+        ((1 << 63) - 3, invalid.clone()),
+    ] {
+        let mut record = Vec::new();
+        number(&mut record, size);
+        number(&mut record, 3);
+        fails(&long.with(long.index + 2, &record), error);
     }
     // The padding.
     let single = common::xz::writer::stream(Check::Crc32, &blocks[..2]);

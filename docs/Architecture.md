@@ -8,7 +8,7 @@ it.
 
 | Crate | Published | Status |
 |---|---|---|
-| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection, the DEFLATE, zlib, gzip, Zstandard, Brotli, bzip2 and LZ4 decoders and encoders and the xz decoder implemented; the xz encoder planned |
+| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection and the decoders and encoders of all formats implemented |
 | `titanium-press-e2e` | No (test tooling) | The [Docker end-to-end](../tests/e2e/README.md) peer; compresses and decompresses gzip, zlib, Zstandard, Brotli, bzip2 and LZ4, the first two also through the pools |
 
 The project starts with a single published crate. Splitting a format into
@@ -20,7 +20,7 @@ the default way to select formats. Every published crate is listed in
 
 ## Formats
 
-`titanium_press::Format` names every planned format: raw DEFLATE, zlib, gzip,
+`titanium_press::Format` names every format: raw DEFLATE, zlib, gzip,
 Zstandard, Brotli, xz, bzip2 and LZ4 (frame format). Its names are shared
 by the end-to-end harness, the peer's capabilities and the fuzz targets.
 `Format::detect` recognizes a stream by its leading bytes; raw DEFLATE and

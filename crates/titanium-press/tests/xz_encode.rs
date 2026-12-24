@@ -229,6 +229,13 @@ fn blocks_have_the_size_that_is_asked_for() {
             assert_eq!(sizes.len(), input.len().div_ceil(size));
             assert_eq!(sizes.iter().sum::<usize>(), input.len());
             assert!(sizes.iter().rev().skip(1).all(|&block| block == size));
+            #[cfg(feature = "std")]
+            for threads in [2, 3, 8] {
+                let threads = std::num::NonZeroUsize::new(threads).unwrap();
+                let options = DecodeOptions::default();
+                let output = titanium_press::xz::decompress_parallel(&stream, &options, threads);
+                assert!(output.as_deref() == Ok(input), "{size} on {threads}");
+            }
         }
     }
     // Every block can be decoded alone, so none has data of another.

@@ -438,7 +438,9 @@ pub(crate) struct Stream {
     pub(crate) footer: usize,
 }
 
-fn number(out: &mut Vec<u8>, mut value: u64) {
+/// Appends a number: 7 bits in each byte, the lowest first, and the high
+/// bit set in all but the last.
+pub(crate) fn number(out: &mut Vec<u8>, mut value: u64) {
     while value >= 0x80 {
         out.push(value as u8 | 0x80);
         value >>= 7;
