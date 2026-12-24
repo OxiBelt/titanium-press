@@ -725,9 +725,9 @@ segments in order, as jobs.
 `lz4::decompress` on any number of threads.
 
 - `lz4/parallel/scan.rs` goes from block to block by the lengths alone and
-  cuts the input into jobs: independent blocks that may decode to 1 MiB or
-  more, from 128 KiB of input or more, or some small frames. Whatever is not
-  regular is no job.
+  cuts the input into jobs: blocks that may decode to 1 MiB or more, from
+  128 KiB of input or more, or some small frames. Whatever is not regular is
+  no job.
 - Only the last block of a frame may be shorter than the others, unless the
   encoder had to end some early. So it is known where the output of a job
   starts, as long as the frames before it have a content size.
@@ -755,6 +755,41 @@ segments in order, as jobs.
 - What runs one after the other is the scan, which reads a few bytes of each
   block, some operations per job, and the checksum of the content if there
   is one. The last one goes through all data, so it limits the speed.
+
+A job of linked blocks can be decoded once the 64 KiB before it are known,
+its window. To wait for the output of the job before would leave all work to
+one thread, so the others go ahead as scouts (`lz4/parallel/ahead.rs`).
+
+- A scout decodes a job without its window, to 16-bit codes: a byte, or the
+  place in the window that the byte comes from. A match copies codes. Only
+  the last 64 KiB of them count, so they are all that is kept, in a buffer
+  that fits in the second-level cache. That makes a scout as fast as the
+  decoder, although it goes over the same sequences.
+- At the end of the job these codes are a map from the window before it to
+  the window after it: one table lookup for each byte, some 40 us in all. So
+  the windows of all jobs follow from the first one through the maps, long
+  before the output is there. Then the usual decoder decodes the job into its
+  place, with the window as its history. It checks everything, and it is the
+  only one that writes output or reports errors. A map can only give a wrong
+  window after a job with an error, and then nothing after that counts.
+- If a window without any place turns up at the end of a block, all after it
+  can be decoded at once, whatever the window of the job is. Only the
+  blocks before it are left for later. At level 1 that happens in half of
+  the jobs, on average after 400 KiB.
+- 16 bits have room for 256 bytes and 65,280 places, but a match reaches
+  65,535 bytes back. The farthest places share one code, which stands for
+  a byte that is lost. Only the first 256 bytes of a job can get it. If it
+  is still there at the end, there is no map, and the next job waits for the
+  output of this one.
+- A thread decodes the first job whose window is known, and goes ahead only
+  if there is none (`lz4/parallel/plan.rs`). It waits if there are too many
+  maps already, or if nothing is left but what others are about to find out.
+- Each job but the first ones is gone over about twice. So a frame of linked
+  blocks takes about twice the work of one with independent blocks, for any
+  number of threads: with 4 of them it is about twice as fast as with one,
+  and from there on it grows with their number. The maps are the part that
+  runs one after the other. Jobs get longer with the number of threads, as
+  long as there are enough for each, so this keeps its share.
 
 ## Several threads
 

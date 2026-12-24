@@ -125,15 +125,17 @@ impl Core {
 
     /// A decoder before a block of a frame with this header, for some of its
     /// blocks. The size and checksum of the content are left to the decoder
-    /// of the whole frame.
+    /// of the whole frame. Linked blocks can refer to the `reach` bytes
+    /// before it.
     #[cfg(feature = "std")]
-    pub(super) fn in_frame(header: Header) -> Self {
+    pub(super) fn in_frame(header: Header, reach: usize) -> Self {
         let mut core = Self::new(false);
         core.begin(Header {
             content_checksum: false,
             content_size: None,
             ..header
         });
+        core.reach = reach;
         core
     }
 
@@ -145,10 +147,17 @@ impl Core {
         core
     }
 
-    /// Goes on after whole independent blocks, which decoded to `data`.
+    /// Goes on after whole blocks, which decoded to `data`.
     #[cfg(feature = "std")]
     pub(super) fn jump(&mut self, data: &[u8]) {
+        self.reach = (self.reach + data.len()).min(MAX_DISTANCE);
         self.add(&[], data);
+    }
+
+    /// The history that a linked block may refer to.
+    #[cfg(feature = "std")]
+    pub(super) const fn reach(&self) -> usize {
+        self.reach
     }
 
     /// Goes on after whole frames, with the decoder that has read them.
@@ -174,7 +183,7 @@ impl Core {
     }
 
     /// Whether later output may refer to the output so far.
-    fn needs_history(&self) -> bool {
+    pub(super) fn needs_history(&self) -> bool {
         match self.state {
             State::Compressed => true,
             State::Header | State::Skippable(_) | State::ContentChecksum | State::End => false,

@@ -6,6 +6,8 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: `lz4::decompress_parallel` also decodes frames of linked
+  blocks on several threads.
 - `titanium-press`: `lz4::decompress_parallel` decodes one input on several
   threads, with the output or the error of `lz4::decompress`. It takes
   frames with independent blocks apart, and inputs of several frames.

@@ -32,13 +32,14 @@ impl Item {
     }
 }
 
-/// Input that decodes without the output of the input before it.
+/// Input for one thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Job {
     pub(super) range: Range<usize>,
-    /// Whole independent blocks of a frame with this header, or whole small
-    /// frames.
+    /// Whole blocks of a frame with this header, or whole small frames.
     pub(super) frame: Option<Header>,
+    /// The blocks may refer to the output of the job before it.
+    pub(super) linked: bool,
     /// It does not decode to more than this many bytes.
     pub(super) most: usize,
     /// So many are expected.
@@ -93,7 +94,7 @@ fn output_len(data: &[u8]) -> Option<usize> {
 }
 
 /// The length that starts with `code` in the token and may go on at `at`.
-fn read_length(data: &[u8], at: &mut usize, code: usize) -> Option<usize> {
+pub(super) fn read_length(data: &[u8], at: &mut usize, code: usize) -> Option<usize> {
     let mut len = code;
     if code == MAX_CODE {
         loop {
@@ -181,8 +182,7 @@ impl Scan<'_> {
         let claim = claim.and_then(|size| usize::try_from(size).ok());
         let blocks = at;
         let mut full = false;
-        // The jobs of this frame before the next one, and their room. Linked
-        // blocks are for the front, unless they make a small frame.
+        // The jobs of this frame before the next one, and their room.
         let mut jobs = 0;
         let mut before = 0usize;
         // The next one, which starts here.
@@ -193,12 +193,12 @@ impl Scan<'_> {
             if word == 0 {
                 break;
             }
-            if is_enough(at - from, room, self.job_room) && !header.linked_blocks {
+            if is_enough(at - from, room, self.job_room) {
                 // A content size that cannot be right does not count.
                 if let Some(left) = claim.and_then(|size| size.checked_sub(before)) {
                     room = room.min(left);
                 }
-                self.job(from..at, Some(header), (most, room));
+                self.job(from..at, Some(header), (most, room), jobs > 0);
                 self.sure &= full;
                 before = before.saturating_add(room);
                 jobs += 1;
@@ -235,20 +235,25 @@ impl Scan<'_> {
         };
         if small && self.multi_frame {
             if !self.extend(start..end, most, room) {
-                self.job(start..end, None, (most, room));
+                self.job(start..end, None, (most, room), false);
             }
-        } else if header.linked_blocks {
-            self.sure = false;
         } else if most > 0 {
-            self.job(from..at, Some(header), (most, room));
+            self.job(from..at, Some(header), (most, room), jobs > 0);
         }
         // The last block may be shorter.
         self.sure &= claim.is_some();
         self.multi_frame.then_some(end)
     }
 
-    /// Adds a job with its `most` and its `room`.
-    fn job(&mut self, range: Range<usize>, frame: Option<Header>, (most, room): (usize, usize)) {
+    /// Adds a job with its `most` and its `room`. It is `later` if it is not
+    /// the first one of its frame.
+    fn job(
+        &mut self,
+        range: Range<usize>,
+        frame: Option<Header>,
+        (most, room): (usize, usize),
+        later: bool,
+    ) {
         if self.done < range.start {
             self.items.push(Item::Front(self.done..range.start));
         }
@@ -256,6 +261,7 @@ impl Scan<'_> {
         self.items.push(Item::Job(Job {
             range,
             frame,
+            linked: later && frame.is_some_and(|header| header.linked_blocks),
             most,
             room,
             placed: self.sure,
