@@ -541,7 +541,7 @@ input of up to 1 MiB takes tables for its size only if its length is known.
 ## xz decoder
 
 `titanium_press::xz` decodes the xz container and the LZMA2 compression in
-it; the encoder does not exist yet. The parts of the decoder:
+it. The parts of the decoder:
 
 - `header.rs` and `index.rs` read the container and check every size,
   padding byte, reserved bit and CRC, as strictly as liblzma. The index
@@ -586,6 +586,56 @@ The memory follows from the data and not from what a header claims:
 - LZMA2 can expand data about 7000 times. `DecodeOptions::max_output` is
   exact, as for the other formats, and every decoder finds it at the same
   byte: an error in the data behind the limit is not reported.
+
+## xz encoder
+
+`xz::compress` and `xz::Encoder` write one stream with the LZMA2 filter, in
+one block unless `EncodeOptions::block_size` is set. The levels have the
+dictionary sizes and search limits of the presets of `xz`. LZMA codes every
+bit with a probability that depends on all bits before it, so most encoders
+work through a block strictly in order. This one divides the work such that
+only the last step has to:
+
+1. *Search.* Levels 4 to 9 look for the matches at every position before
+   anything is chosen (`encode/trees.rs`). The positions are divided into
+   classes by a hash of their first 4 bytes, each with a binary tree that is
+   ordered by the strings and by age. A search sees no other class, and
+   nothing that is farther back than the dictionary. The classes are dealt
+   out to up to 256 parts, whose nodes fit into the cache. This makes the
+   search faster on one thread as well, and the parts can work apart.
+   Levels 0 to 3 use hash chains with an index for each segment
+   (`encode/chains.rs`), which are searched only where the parser asks.
+   Short segments, as after a flush, share one.
+2. *Parse.* A block is divided into segments of 1 MiB. The tokens of a
+   segment are chosen without anything that the encoder made of the data
+   before it (`encode/parse.rs`), though matches reach back into that data
+   as far as the dictionary. Two things are missing then. The prices of the
+   optimal parser come from a dry run over the last 32 KiB before the
+   segment. And the parser does not know the latest distances, so no token
+   repeats one of them until the segment itself has set it.
+3. *Code.* The tokens are coded one segment after the other, with the
+   probabilities and distances that the encoder really has by then
+   (`encode/range.rs`). No state starts over at the end of a segment. This
+   step takes 1% to 2% of the time.
+
+The output is a function of the input, the options and the places of
+flushes. The streaming encoder keeps the dictionary, the 32 KiB for the dry
+run and the segment that is not full yet. It compresses a segment when the
+72 bytes after it are there as well, since the trees compare strings of up
+to 64 bytes. After a flush the positions at the end wait until they can be
+compared in full, so that no tree depends on where a flush was.
+
+Data that cannot be compressed is stored, in units of up to 64 KiB. Which
+units these are follows from their tokens alone and not from the state that
+they would be coded with, and the state starts over after them.
+
+A tree node has 20 bytes: the first 8 bytes of its string, which decide
+most comparisons without a look at the data, its position and two links.
+With a full dictionary the trees need 23 to 25 bytes for each of its bytes,
+about 250 MB at level 6 and 1.6 GB at level 9, but they grow only as far as
+the data does. An input that fits into the first segment gets the smallest
+dictionary that holds it, so small inputs need little memory, and their
+decoders as well.
 
 ## bzip2 decoder
 

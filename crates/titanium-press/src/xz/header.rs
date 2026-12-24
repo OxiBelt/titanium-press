@@ -8,7 +8,7 @@ use crate::checksum::Crc32;
 pub(super) const MAGIC: [u8; 6] = [0xfd, b'7', b'z', b'X', b'Z', 0];
 
 /// The last bytes of a stream.
-const FOOTER_MAGIC: [u8; 2] = *b"YZ";
+pub(super) const FOOTER_MAGIC: [u8; 2] = *b"YZ";
 
 /// The size of the stream header and of the footer.
 pub(super) const STREAM_HEADER_SIZE: usize = 12;
