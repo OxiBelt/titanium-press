@@ -49,7 +49,8 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use front::{Front, Next, Place};
-use plan::{HEAD, MIN_INPUT, PIECE, Plan, guess_size, zeroed};
+pub(crate) use plan::zeroed;
+use plan::{HEAD, MIN_INPUT, PIECE, Plan, guess_size};
 use state::{Ahead, Job, Piece, Run, Scratch, Shared, Source, Tail, Task};
 
 use super::{lock, on_threads};

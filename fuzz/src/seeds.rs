@@ -41,6 +41,7 @@ pub const TARGETS: &[Target] = &[
     ),
     ("zstd_parallel", crate::zstd_parallel, zstd_parallel),
     ("bzip2_decode", crate::bzip2_decode, bzip2_decode),
+    ("bzip2_parallel", crate::bzip2_parallel, bzip2_parallel),
     ("io_adapters", crate::io_adapters, io_adapters),
     ("pool_contexts", crate::pool_contexts, pool_contexts),
 ];
@@ -531,7 +532,8 @@ const BZIP2: [&str; 5] = [
      568597502e624c34e300e8e5a488b09918d0e38edbfc5dc914e1424003713c40",
 ];
 
-fn bzip2_decode() -> Vec<Vec<u8>> {
+/// Those streams, and all of them, one after the other.
+fn bzip2_streams() -> Vec<Vec<u8>> {
     let mut streams: Vec<Vec<u8>> = BZIP2
         .iter()
         .map(|digits| {
@@ -540,14 +542,41 @@ fn bzip2_decode() -> Vec<Vec<u8>> {
                 .collect()
         })
         .collect();
-    // All of them, one after the other.
     streams.push(streams.concat());
+    streams
+}
+
+fn bzip2_decode() -> Vec<Vec<u8>> {
     let mut seeds = Vec::new();
-    for (i, stream) in streams.iter().enumerate() {
+    for (i, stream) in bzip2_streams().iter().enumerate() {
         for limit in [&[0][..], &[1, 100], &[2, 3, 0x89]] {
             let mut seed = vec![[0, 4, 1][i % 3]];
             seed.extend_from_slice(limit);
             splits(&mut seed, i);
+            seed.extend_from_slice(stream);
+            seeds.push(seed);
+        }
+    }
+    seeds
+}
+
+fn bzip2_parallel() -> Vec<Vec<u8>> {
+    let mut seeds = Vec::new();
+    for (i, stream) in bzip2_streams().iter().enumerate() {
+        // As it is, with another limit, changed and cut, one stream only.
+        for (mode, limit, change, cut) in [
+            (0, &[0][..], 0, 0),
+            (1, &[1, 0, 9, 0], 0, 0),
+            (2, &[190], 0, 0),
+            (3, &[0], 0x10, 0),
+            (1, &[0], 0, 9),
+            (6, &[0], 0, 0),
+        ] {
+            let mut seed = vec![mode];
+            seed.extend_from_slice(limit);
+            seed.push([3, 11, 31][i % 3]);
+            seed.extend_from_slice(&[1, 40, change, 0, 77, 0, 2, 13, change]);
+            seed.extend_from_slice(&[0, cut]);
             seed.extend_from_slice(stream);
             seeds.push(seed);
         }

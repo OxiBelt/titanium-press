@@ -109,6 +109,16 @@ impl Block {
         &self.text
     }
 
+    /// The same text, taken out in a vector that has little more room. The
+    /// next text may take the memory of `spare`.
+    #[cfg(feature = "std")]
+    pub(in crate::bzip2) fn take_text(&mut self, spare: &mut Vec<u8>) -> Vec<u8> {
+        if self.text.len() < self.text.capacity() / 2 {
+            return self.text.clone();
+        }
+        core::mem::replace(&mut self.text, core::mem::take(spare))
+    }
+
     /// Starts over with a new block.
     pub(in crate::bzip2) fn start(&mut self) {
         self.step = Step::Checksum;

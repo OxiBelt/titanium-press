@@ -120,6 +120,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "bzip2_parallel"
+path = "fuzz_targets/bzip2_parallel.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "io_adapters"
 path = "fuzz_targets/io_adapters.rs"
 test = false

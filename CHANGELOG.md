@@ -6,6 +6,11 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: `bzip2::decompress_parallel` decodes one input on several
+  threads, with the output or the error of `bzip2::decompress`. It works for
+  the streams of any encoder that have more than one block and needs the
+  `std` feature.
+- Fuzzing: the `bzip2_parallel` target checks it against the serial function.
 - `titanium-press`: `bzip2::decompress` and the streaming `bzip2::Decoder`
   decode bzip2 streams, also several ones after another. What is wrong with
   a stream is the `bzip2::FormatError` in the new `DecodeError::Bzip2`.

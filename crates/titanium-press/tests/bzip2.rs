@@ -1,5 +1,5 @@
-//! bzip2 decoder tests with streams of other encoders, one-shot, in pieces
-//! and through the I/O adapter.
+//! bzip2 decoder tests with streams of other encoders, one-shot, in pieces,
+//! on several threads and through the I/O adapter.
 
 #![allow(clippy::unwrap_used)]
 
@@ -141,5 +141,43 @@ fn a_reader_leaves_what_follows_the_first_stream() {
         let mut reader = DecodeReader::new(input, Decoder::new());
         let error = reader.read_to_end(&mut data).unwrap_err();
         assert_eq!(error.kind(), kind);
+    }
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn several_threads_give_the_result_of_one() {
+    use std::num::NonZeroUsize;
+    use titanium_press::bzip2::decompress_parallel;
+
+    // An input of 48 blocks.
+    let input = STREAMS.map(|(_, stream)| stream.repeat(3)).concat();
+    let data = lines().repeat(12);
+    let options = DecodeOptions::default();
+    assert!(decompress(&input, &options).as_ref() == Ok(&data));
+    let limit = |max| DecodeOptions {
+        max_output: Some(max),
+        ..options
+    };
+    let mut inputs = vec![
+        (input.clone(), options),
+        (input.clone(), limit(data.len() as u64)),
+        (input.clone(), limit(data.len() as u64 - 1)),
+        (input.clone(), limit(1_000_000)),
+        (input.clone(), one_stream()),
+        (input[..input.len() - 1].to_vec(), options),
+    ];
+    for at in [5, 14, 5000, 66_666] {
+        let mut damaged = input.clone();
+        damaged[at] ^= 4;
+        inputs.push((damaged, options));
+    }
+    for (i, (input, options)) in inputs.iter().enumerate() {
+        let one = decompress(input, options);
+        for threads in [2, 5] {
+            let threads = NonZeroUsize::new(threads).unwrap();
+            let several = decompress_parallel(input, options, threads);
+            assert!(several == one, "{i} {threads}");
+        }
     }
 }

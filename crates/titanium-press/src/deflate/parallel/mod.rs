@@ -13,7 +13,7 @@ use std::panic::resume_unwind;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-pub(crate) use decode::inflate;
+pub(crate) use decode::{inflate, zeroed};
 pub(crate) use encode::{Piece, compress, join_jobs, splits};
 
 /// Runs `work` on `threads` threads at the same time, one of which is the

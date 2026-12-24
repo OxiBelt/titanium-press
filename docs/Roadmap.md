@@ -69,7 +69,7 @@ The order is not fixed yet:
   `zstd_parallel` fuzz targets.
 - Brotli (RFC 7932).
 - xz and LZMA2.
-- bzip2. The decoder has landed (`titanium_press::bzip2`), with the
-  `bzip2_decode` fuzz target and the capability `decompress:bzip2` of the
-  end-to-end peer.
+- bzip2. The decoder has landed (`titanium_press::bzip2`), also for one call
+  on several threads, with the `bzip2_decode` and `bzip2_parallel` fuzz
+  targets and the capability `decompress:bzip2` of the end-to-end peer.
 - LZ4 frame format.

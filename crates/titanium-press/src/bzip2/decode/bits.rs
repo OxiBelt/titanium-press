@@ -9,6 +9,23 @@ pub(in crate::bzip2) struct Left {
     count: u32,
 }
 
+#[cfg(feature = "std")]
+impl Left {
+    /// The bits from the one with the number `bit` on in its byte, and the
+    /// position of the next byte, to start in the middle of `input`.
+    pub(in crate::bzip2) fn at(input: &[u8], bit: u64) -> (Self, usize) {
+        let (pos, used) = ((bit / 8) as usize, (bit % 8) as u32);
+        if used == 0 {
+            return (Self::default(), pos);
+        }
+        let left = Self {
+            word: u64::from(input[pos]) << (56 + used),
+            count: 8 - used,
+        };
+        (left, pos + 1)
+    }
+}
+
 /// Reads the bits of a slice, after those that an earlier slice left.
 #[derive(Debug)]
 pub(in crate::bzip2) struct Bits<'a> {
@@ -45,6 +62,13 @@ impl<'a> Bits<'a> {
     /// The bytes that were taken from the input.
     pub(in crate::bzip2) fn consumed(&self) -> usize {
         self.pos
+    }
+
+    /// The number of the next bit from the start of the slice on, if it is
+    /// not one of those that an earlier slice left.
+    #[cfg(feature = "std")]
+    pub(in crate::bzip2) fn position(&self) -> u64 {
+        8 * self.pos as u64 - u64::from(self.count)
     }
 
     /// The next `count` bits, at most 56, which stay the next ones.

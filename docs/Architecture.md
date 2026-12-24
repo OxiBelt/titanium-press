@@ -593,6 +593,58 @@ Decompression:
   there is put together with the rest at the end, so for a moment it is in
   memory twice.
 
+## bzip2 on several threads
+
+With the `std` feature, `bzip2::decompress_parallel` decodes one input on
+several threads, with the output or the error of `bzip2::decompress`. Like
+those for the DEFLATE family ([Several threads](#several-threads)), they are
+scoped threads that end with the call. The code is in `bzip2/parallel/`.
+
+- No block needs another one, but only the end of a block tells where the
+  next one starts, at any bit. So the threads search the input for the 48
+  bits that every block starts with, 256 KiB at a time, and decode what
+  follows them. The search takes about a hundredth of the time, and up to
+  about half of it for data that is made to look like starts of blocks.
+- One state, the front, is always that of the serial decoder. If the block
+  that starts there has been decoded, the front moves over it: it compares
+  the length and the checksum with those that the stream allows and reads
+  what comes next. That takes the same few steps for a block of any length.
+  The data gets its place in the output at once, and some thread expands the
+  text there while the others go on, so there is no pass over the output at
+  the end.
+- Whatever the front does not accept, such as a block with an error or more
+  output than the limit allows, is left to the serial decoder. It goes on
+  from the front after the threads have ended, so errors and limits are its
+  own.
+- The 48 bits can also stand where no block starts, by chance about once in
+  2^48 bits or because someone put them there. What is decoded from such a
+  place counts for nothing, since the front never comes to it, but it takes
+  time and memory. Three rules limit that. The block at the front comes
+  before all others: if no thread has taken it, the next one that looks for
+  work does, and it goes on only to blocks that follow it. No thread reads
+  more input for a block than an encoder makes of one. And once the work in
+  vain is more than 16 KiB, whatever the length of the input, no thread works
+  ahead any more, and the serial decoder goes on alone. So such input takes
+  longer than on one thread by the time of a few of the longest blocks at
+  most, and by about as much for each thread that has no core of its own.
+- What the threads do one after the other takes less than 1 us for each
+  block, whatever its length, while one of 900,000 bytes takes about 10 ms in
+  all and one of 1,000 bytes about 20 us. So the throughput grows with the
+  threads for as long as there are enough blocks. If the last ones were
+  short, a thread takes several of them at a time, but at most twice as many
+  as it came to the last time, since what it gives back costs time too.
+  Still, blocks of a few bytes, or of a few hundred that stand for fifty
+  times as much data, can take up to about twice as long as on one thread.
+- A thread needs the memory of a decoder, about 10 MB, and keeps the memory
+  of one text to use it again. Texts that wait for the front or to be written
+  take at most two of the longest blocks for each thread, then no thread
+  starts another block that the front does not wait for.
+- The room for the output is reserved before the threads start, four times
+  the guess from the length of the first block, at most 32 times the input or
+  64 MiB and never more than the output limit. Output that finds no room
+  there is put together with the rest at the end, so for a moment it is in
+  memory twice.
+
 ## Hardware acceleration
 
 `titanium_press::accel` chooses, on each call, a backend for each family of
