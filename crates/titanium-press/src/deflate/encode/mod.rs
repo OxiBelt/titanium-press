@@ -23,6 +23,7 @@ use alloc::vec::Vec;
 #[cfg(feature = "std")]
 use core::num::NonZeroUsize;
 
+pub(crate) use huffman::build_lengths;
 pub use level::Level;
 
 use block::{MAX_STORED, write_stored};

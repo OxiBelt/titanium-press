@@ -21,6 +21,9 @@ pub mod seeds;
 mod brotli_decode;
 mod brotli_parallel;
 mod brotli_roundtrip;
+mod bzip2_decode;
+mod bzip2_parallel;
+mod bzip2_roundtrip;
 mod deflate_accel;
 mod deflate_roundtrip;
 mod deflate_segments;
@@ -34,10 +37,16 @@ mod policies;
 mod pool_contexts;
 mod stream;
 mod zlib_decode;
+mod zstd_decode;
+mod zstd_parallel;
+mod zstd_roundtrip;
 
 pub use brotli_decode::brotli_decode;
 pub use brotli_parallel::brotli_parallel;
 pub use brotli_roundtrip::brotli_roundtrip;
+pub use bzip2_decode::bzip2_decode;
+pub use bzip2_parallel::bzip2_parallel;
+pub use bzip2_roundtrip::bzip2_roundtrip;
 pub use deflate_accel::deflate_accel;
 pub use deflate_roundtrip::deflate_roundtrip;
 pub use deflate_segments::deflate_segments;
@@ -49,6 +58,9 @@ pub use inflate_parallel::inflate_parallel;
 pub use io_adapters::io_adapters;
 pub use pool_contexts::pool_contexts;
 pub use zlib_decode::zlib_decode;
+pub use zstd_decode::zstd_decode;
+pub use zstd_parallel::zstd_parallel;
+pub use zstd_roundtrip::zstd_roundtrip;
 
 /// The pieces `data` is split into: the next byte of `sizes` gives the
 /// length of each piece (0 stands for 256), and once `sizes` runs out the

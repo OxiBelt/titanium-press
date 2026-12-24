@@ -48,6 +48,7 @@ use alloc::vec::Vec;
 #[cfg(feature = "std")]
 use core::num::NonZeroUsize;
 
+pub(crate) use encode::build_lengths;
 #[cfg(feature = "std")]
 pub use encode::deflate_parallel;
 pub use encode::{Deflater, Level, deflate};

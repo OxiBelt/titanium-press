@@ -11,10 +11,12 @@
 //! | raw DEFLATE | [`deflate::Inflater`] | [`deflate::Deflater`] |
 //! | zlib | [`zlib::Decoder`] | [`zlib::Encoder`] |
 //! | gzip | [`gzip::Decoder`] | [`gzip::Encoder`] |
+//! | Zstandard | [`zstd::Decoder`] | [`zstd::Encoder`] |
 //! | Brotli | [`brotli::Decoder`] | [`brotli::Encoder`] |
+//! | bzip2 | [`bzip2::Decoder`] | [`bzip2::Encoder`] |
 //!
 //! With the `tokio` feature, so do the decoders and encoders of a
-//! `pool::ContextPool`, for the first three of these formats.
+//! `pool::ContextPool`, for raw DEFLATE, zlib and gzip.
 //!
 //! ```
 //! use titanium_press::deflate::Level;
@@ -43,7 +45,7 @@ use alloc::vec::Vec;
 use crate::deflate::{self, DecodeError, Progress};
 #[cfg(feature = "tokio")]
 use crate::pool;
-use crate::{brotli, gzip, zlib};
+use crate::{brotli, bzip2, gzip, zlib, zstd};
 
 mod sealed {
     /// Keeps the traits to the types of this crate.
@@ -78,9 +80,10 @@ pub trait Decode: Sealed {
 
     /// Whether the decoder reads on if more input follows. It is `false`
     /// once the stream has ended for good: the decoder then consumes
-    /// nothing. A gzip decoder that reads several members accepts input
-    /// even when [`is_done`](Decode::is_done) is `true`, because another
-    /// member may follow.
+    /// nothing. A decoder that reads several gzip members, Zstandard frames
+    /// or bzip2 streams accepts input even when
+    /// [`is_done`](Decode::is_done) is `true`, because another one may
+    /// follow.
     fn accepts_input(&self) -> bool {
         !self.is_done()
     }
@@ -144,7 +147,9 @@ macro_rules! decode {
 decode!(deflate::Inflater, []);
 decode!(zlib::Decoder, []);
 decode!(gzip::Decoder, [accepts_input]);
+decode!(zstd::Decoder, [accepts_input]);
 decode!(brotli::Decoder, []);
+decode!(bzip2::Decoder, [accepts_input]);
 #[cfg(feature = "tokio")]
 decode!(pool::ContextDecoder, [accepts_input]);
 
@@ -176,7 +181,9 @@ macro_rules! encode {
 encode!(deflate::Deflater);
 encode!(zlib::Encoder);
 encode!(gzip::Encoder);
+encode!(zstd::Encoder);
 encode!(brotli::Encoder);
+encode!(bzip2::Encoder);
 #[cfg(feature = "tokio")]
 encode!(pool::ContextEncoder);
 
@@ -228,8 +235,28 @@ mod tests {
             gzip::Encoder::new(level),
             gzip::Decoder::with_gzip_options(options, one_member),
         );
+        let one_frame = zstd::DecodeOptions {
+            multi_frame: false,
+            ..zstd::DecodeOptions::default()
+        };
+        check(
+            zstd::Encoder::new(zstd::Level::DEFAULT),
+            zstd::Decoder::with_options(one_frame),
+        );
         let level = brotli::Level::DEFAULT;
         check(brotli::Encoder::new(level), brotli::Decoder::new());
+    }
+
+    #[test]
+    fn a_bzip2_encoder_flushes_by_ending_the_stream() {
+        let level = bzip2::Level::DEFAULT;
+        let parts = [&b"hello, "[..], b"world"];
+        let stream = encode(bzip2::Encoder::new(level), parts);
+        let streams = parts.map(|part| bzip2::compress(part, level));
+        assert_eq!(stream, streams.concat());
+        let options = bzip2::DecodeOptions::default();
+        let data = bzip2::decompress(&stream, &options);
+        assert_eq!(data.unwrap(), b"hello, world");
     }
 
     #[test]

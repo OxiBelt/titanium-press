@@ -14,14 +14,17 @@ use crate::stream::Decode;
 /// socket in a `BufReader`.
 ///
 /// Reading returns 0 bytes at the end of the stream; a source that ends
-/// earlier is an error. The decoder verifies the checksum of a zlib or
-/// gzip stream when it reaches the end, so data is only known to be
-/// intact once a read has returned 0 bytes. After a gzip member the
-/// reader looks for another one and ends where the source ends, unless
-/// [`GzipOptions::multi_member`](crate::gzip::GzipOptions::multi_member)
-/// is off; bytes that do not start a member are then an error. Such a
-/// reader asks the source again if it is read after the end, and goes on if
-/// the source does.
+/// earlier is an error. The decoder verifies the checksum of a stream that
+/// has one when it reaches the end, so data is only known to be intact
+/// once a read has returned 0 bytes. After a gzip member, a Zstandard
+/// frame or a bzip2 stream the reader looks for another one and ends where
+/// the source ends, unless
+/// [`GzipOptions::multi_member`](crate::gzip::GzipOptions::multi_member),
+/// [`DecodeOptions::multi_frame`](crate::zstd::DecodeOptions::multi_frame) or
+/// [`DecodeOptions::multi_stream`](crate::bzip2::DecodeOptions::multi_stream)
+/// is off; bytes that do not start one are then an error. Such a reader
+/// asks the source again if it is read after the end, and goes on if the
+/// source does.
 ///
 /// The size of the data is not limited unless the decoder has a
 /// [`max_output`](crate::deflate::InflateOptions::max_output): set one, or

@@ -50,11 +50,11 @@ fn job_len(len: usize, threads: usize) -> usize {
 }
 
 /// The output of a job.
-struct Piece<C> {
-    bytes: Vec<u8>,
+pub(crate) struct Piece<C> {
+    pub(crate) bytes: Vec<u8>,
     /// The checksum of its input, and the length of that.
-    check: C,
-    len: usize,
+    pub(crate) check: C,
+    pub(crate) len: usize,
 }
 
 /// The output, in which every piece gets the place after the one before.
@@ -128,35 +128,60 @@ fn compress_into<C: Check>(
     threads: usize,
     job_len: usize,
 ) -> (Vec<u8>, C) {
+    output[..header.len()].copy_from_slice(header);
+    let jobs = input.len().div_ceil(job_len);
+    join_jobs(
+        output,
+        header.len(),
+        threads,
+        jobs,
+        |deflater, job, bytes| {
+            let start = job * job_len;
+            let end = input.len().min(start + job_len);
+            compress_job(input, start..end, level, deflater, bytes)
+        },
+    )
+}
+
+/// Does `jobs` jobs on up to `threads` threads. Puts their output, in order,
+/// into the zeroed vector `output` from `start` on, which grows if it is too
+/// short, and returns it with the checksum of all input.
+///
+/// `work` gets what it left for the next job of the same thread, `None` at
+/// first, the number of the job and an empty vector for the output.
+pub(crate) fn join_jobs<C: Check, S>(
+    mut output: Vec<u8>,
+    start: usize,
+    threads: usize,
+    jobs: usize,
+    work: impl Fn(&mut Option<S>, usize, Vec<u8>) -> Piece<C> + Sync,
+) -> (Vec<u8>, C) {
     let room = output.len();
-    let (start, rest) = output.split_at_mut(header.len());
-    start.copy_from_slice(header);
     let places = Mutex::new(Places {
         next: 0,
-        rest,
+        rest: &mut output[start..],
         waiting: BTreeMap::new(),
         overflow: Vec::new(),
         check: C::default(),
     });
-    let jobs = input.len().div_ceil(job_len);
     let next = AtomicUsize::new(0);
     on_threads(threads.min(jobs), || {
-        let mut deflater = None;
-        let mut buffers = Vec::new();
+        let mut state = None;
+        // One buffer is enough: the thread that settles many pieces gets
+        // the buffers of all of them.
+        let mut spare = None;
         loop {
             let job = next.fetch_add(1, Ordering::Relaxed);
             if job >= jobs {
                 break;
             }
-            let start = job * job_len;
-            let end = input.len().min(start + job_len);
-            let bytes = buffers.pop().unwrap_or_default();
-            let piece = compress_job(input, start..end, level, &mut deflater, bytes);
+            let bytes = spare.take().unwrap_or_default();
+            let piece = work(&mut state, job, bytes);
             let settled = lock(&places).settle(job, piece);
             for (place, mut bytes) in settled {
                 place.copy_from_slice(&bytes);
                 bytes.clear();
-                buffers.push(bytes);
+                spare = Some(bytes);
             }
         }
     });

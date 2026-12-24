@@ -3,10 +3,10 @@
 //! titanium-press is in initial development. This crate names the formats
 //! the project plans to support ([`Format`]), recognizes their encoded
 //! streams by their leading magic bytes ([`Format::detect`]), and decodes
-//! and encodes raw DEFLATE ([`deflate`]), its [`zlib`] and [`gzip`]
-//! containers and [`brotli`]. The [`stream`] traits cover the streaming
-//! decoders and encoders of every format, and `io` has `std::io` adapters
-//! over them. See the
+//! and encodes raw DEFLATE ([`deflate`]) and its [`zlib`] and [`gzip`]
+//! containers, Zstandard ([`zstd`]), Brotli ([`brotli`]) and [`bzip2`]. The
+//! [`stream`] traits cover the streaming decoders and encoders of every
+//! format, and `io` has `std::io` adapters over them. See the
 //! [roadmap](https://github.com/OxiBelt/titanium-press/blob/main/docs/Roadmap.md).
 //!
 //! # `no_std`
@@ -32,6 +32,7 @@ extern crate std;
 
 pub mod accel;
 pub mod brotli;
+pub mod bzip2;
 pub mod checksum;
 pub mod deflate;
 mod format;
@@ -42,5 +43,6 @@ pub mod io;
 pub mod pool;
 pub mod stream;
 pub mod zlib;
+pub mod zstd;
 
 pub use format::{Format, ParseFormatError};

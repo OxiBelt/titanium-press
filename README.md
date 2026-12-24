@@ -5,16 +5,16 @@ zlib and gzip containers, Zstandard, Brotli, xz, bzip2 and LZ4.
 
 titanium-press is in initial development. The repository has its foundation
 (workspace, CI and tooling), the `Format` type that names the formats and
-detects them by their magic bytes, and the DEFLATE, zlib, gzip and Brotli
-decoders and encoders; the other formats are not implemented yet.
+detects them by their magic bytes, and the DEFLATE, zlib, gzip, Zstandard,
+Brotli and bzip2 decoders and encoders; the rest is not implemented yet.
 
 - `crates/titanium-press`: the crate applications depend on
   ([README](crates/titanium-press/README.md)).
 - `crates/titanium-press-e2e`: the unpublished compression peer of the
   [Docker end-to-end tests](tests/e2e/README.md).
 
-The decoders do not limit the decoded size by default. Set the `max_output`
-of their options for untrusted input
+The decoders do not limit the decoded size by default. Set `max_output` in
+their options for untrusted input
 ([example](crates/titanium-press/README.md#decoding-untrusted-input)).
 
 See [Architecture](docs/Architecture.md) for the design and

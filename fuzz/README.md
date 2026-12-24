@@ -2,10 +2,10 @@
 
 A [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) project for the
 untrusted-input surfaces of titanium-press: the format detection of
-`titanium_press::Format`, the DEFLATE, zlib, gzip and Brotli decoders and
-encoders, the I/O adapters over the first three, the pool that uses them for
-one stream after another, and the other formats as they land
-([Roadmap](../docs/Roadmap.md)).
+`titanium_press::Format`, the DEFLATE, zlib and gzip decoders and encoders,
+those of Zstandard, Brotli and bzip2, the I/O adapters over the first three,
+the pool that uses them for one stream after another, and the other formats
+as they land ([Roadmap](../docs/Roadmap.md)).
 
 The project is not a member of the workspace (the root `Cargo.toml`
 excludes it). It has its own `Cargo.toml` and `Cargo.lock`, depends on the
@@ -23,14 +23,20 @@ returns without panicking.
 | `inflate` | deflate | decoder options, input and output split sizes, a level, then a raw DEFLATE stream | `deflate::inflate` and an `Inflater` with the fuzzed `HistoryPolicy`, `WindowTransfer` and output limit, fed in fuzzed input pieces and output slices, give the same output or the same error; the streaming contract holds on every call; the output limit is exact; decoded data round-trips through `deflate::deflate` |
 | `zlib_decode` | deflate | as `inflate`, with an optional preset dictionary, then a zlib stream | the same agreement between `zlib::decompress` (or `decompress_with_dictionary`) and `zlib::Decoder`; decoded data round-trips through `zlib::Encoder` with the same dictionary, which matches `zlib::compress` without one |
 | `gzip_decode` | deflate | as `inflate`, with `GzipOptions` (multi-member, field limits), then a gzip stream | the same agreement between `gzip::decompress_with` (and `gzip::decompress` for the default options) and `gzip::Decoder`; header fields stay within their limits; decoded data round-trips through `gzip::Encoder` with the first member's header fields, which read back unchanged |
+| `zstd_decode` | zstd | limits of the output and the window, one frame or several, a dictionary of either kind, input and output split sizes, then Zstandard frames | `zstd::decompress` (or `decompress_with_dictionary`) and a `zstd::Decoder`, new and after a reset, fed in fuzzed input pieces and output slices, give the same output or the same error; the streaming contract holds on every call; the output limit is exact |
+| `zstd_roundtrip` | zstd | a level from 1 to 12, a checksum, flushes, a repeat count and piece sizes, then data | the frame of a `zstd::Encoder` decodes back to the data, and after each `flush` the output so far decodes to all the data so far; without flushes it equals one write of the whole data and, for one block, `zstd::compress`, whose frame decodes back to the data too; `zstd::compress_parallel` gives the same frame |
 | `deflate_roundtrip` | deflate | a container (raw, zlib, gzip), a level, a repeat count, piece sizes and sync flush points, a zlib dictionary or gzip header fields, then data | the output decodes back to the data, one-shot and streaming; after each `flush` the output so far decodes to all the data so far; without flushes the output equals one write of the whole data and the one-shot function; gzip header fields read back unchanged and a name or comment with a zero byte is refused at that byte |
 | `deflate_segments` | deflate | a level from 1 to 9, a repeat count and piece sizes, then the end of the first segment of the input (`Deflater::SEGMENT_LEN`) and the data after it | one encoder, however its input is split, gives the joined output of an encoder for each segment, the second of which only knows the 32 KiB before its own; the output decodes back to the data |
 | `inflate_accel` | deflate | a container (raw, zlib, gzip), decoder options, a mode, a level, a zlib dictionary, input and output split sizes, per-call policy choices, corruptions and a truncation length, then a stream or data to compress into one | under every `accel::Policy` (portable, all kinds, no SIMD, no dedicated instructions) the one-shot functions give the portable code's output or error, and a streaming decoder fed fuzzed input pieces and exact-size output buffers gives the portable code's progress or error on every call and its output, also with the policy changed on every call; nothing is written past the output limit |
 | `deflate_accel` | deflate | a container (raw, zlib, gzip), a level, a repeat count, piece sizes and sync flush points, per-step policy choices and a zlib dictionary, then data | under every `accel::Policy`, and with the policy changed on every write and flush, the encoder gives exactly the portable code's output, as do the one-shot functions; the output decodes back to the data |
 | `inflate_parallel` | deflate | a container (raw, zlib, gzip), a number of threads, an output limit, a mode, a level, a zlib window size, a repeat count, the bytes between flushes, corruptions and a truncation length, then a stream or data to compress into one | `inflate_parallel` and `decompress_parallel` give the output or the error of the serial functions |
+| `zstd_parallel` | zstd | a number of threads, an output limit, a mode, a level, a repeat count, the bytes between flushes, corruptions and a truncation length, then frames or data to compress into one | `zstd::decompress_parallel` gives the output or the error of `zstd::decompress` |
 | `brotli_decode` | brotli | an output limit, how much the decoder takes before its reset, input and output split sizes, then a Brotli stream | `brotli::decompress` and a `brotli::Decoder` that was used and reset, fed in fuzzed input pieces and output slices, give the same output or the same error; the streaming contract holds on every call; the output limit is exact |
 | `brotli_roundtrip` | brotli | a level, a repeat count, a number of threads, piece sizes and flush points, then data | the output decodes back to the data, one-shot, streaming and on several threads; after each `flush` the output so far decodes to all the data so far; without flushes the output equals that of `compress` and `compress_parallel` |
 | `brotli_parallel` | brotli | a number of threads, an output limit, a mode, a level, a repeat count, corruptions and a truncation length, then a stream or data to compress into one | `decompress_parallel` gives the output or the error of `decompress` |
+| `bzip2_decode` | bzip2 | a mode, an output limit, input and output split sizes, then bzip2 streams | `bzip2::decompress` and a `bzip2::Decoder` with the same options, fed in fuzzed input pieces and output slices, give the same output or the same error; the streaming contract holds on every call; the output limit is exact; a decoder that was used and reset does what a new one does. Unless the mode says otherwise, wrong checksums are put right first, so that changed streams get past them |
+| `bzip2_parallel` | bzip2 | a number of threads, a mode, an output limit, a number of copies, changes and a length to cut off, then a bzip2 stream | `bzip2::decompress_parallel` gives the output or the error of `bzip2::decompress` for copies of the stream that are changed and cut |
+| `bzip2_roundtrip` | bzip2 | a level, a number of threads, a repeat count, piece sizes and flush points, then data, as it is or as runs of a byte with their lengths | the output decodes back to the data, one-shot and streaming; after each `flush` the output so far decodes to all the data so far; without flushes the output equals that of `bzip2::compress` and `bzip2::compress_parallel` |
 | `io_adapters` | io | a container (raw, zlib, gzip), reading or writing, decoder options, piece sizes and `WouldBlock` or `Interrupted` errors of the source or sink and of the calls, a level, flush points, then a stream or data | an `io::DecodeReader` gives the one-shot decoder's data or error and leaves the bytes after a stream in the source; an `io::EncodeWriter` without flushes gives the one-shot encoder's stream; after a flush all data so far decodes from the sink; what it writes reads back as the data |
 | `pool_contexts` | pool | the number of contexts a `pool::ContextPool` keeps, then several streams, each with a container (raw, zlib, gzip), encoding or decoding, whether it stops half-way, piece sizes, a level, flush points and data, or decoder options, output buffer sizes and a stream | an encoder that was used for the streams before writes the bytes of a new one; such a decoder gives the output, the progress or the error of a new one in every call |
 
@@ -46,21 +52,25 @@ every call and reports the result a one-shot decoder gives.
 compare (`accel::set_policy` is process-wide; libFuzzer runs one input at a
 time, and each harness restores the policy it found).
 
-The DEFLATE-family harnesses bound their work so that every run stays
-fast: they decode streams of at most 64 KiB with an output limit of at
-most 1 MiB (or none for a stream of at most 1 KiB, which cannot decode to
-much more), re-encode at most 64 KiB of decoded data and compress at most
-64 KiB. `inflate_parallel` compresses at most 128 KiB, some of it twice
-and with up to 4,096 flushes, and decodes all that comes out; built with
+The harnesses bound their work so that every run stays fast. They decode
+streams of at most 64 KiB with an output limit of at most 1 MiB, or none
+for a DEFLATE stream of at most 1 KiB, which cannot decode to much more,
+and a Zstandard stream of at most 64 bytes. Those of the DEFLATE family
+re-encode at most 64 KiB of decoded data and compress at most 64 KiB.
+`inflate_parallel` compresses at most 128 KiB, some of it twice and with up
+to 4,096 flushes, and decodes all that comes out; built with
 `--cfg fuzzing`, the library cuts the work of these functions hundreds of
-times finer, so that such streams take several threads. `deflate_segments`
-needs a whole segment, 1 MiB, before its data: its runs start from copies
-of encoders that have taken all of it but the last 64 KiB, as zeros. It
-compresses at most 128 KiB with each and decodes the stream once, without
-a limit: at most 1 MiB and 64 KiB.
+times finer, so that such streams take several threads. `zstd_parallel`
+does the same with at most 256 KiB of data. `deflate_segments` needs a
+whole segment, 1 MiB, before its data: its runs start from copies of
+encoders that have taken all of it but the last 64 KiB, as zeros. It
+compresses at most 128 KiB with each and decodes the stream once, without a
+limit: at most 1 MiB and 64 KiB. `bzip2_roundtrip` compresses at most
+64 KiB; built with `--cfg fuzzing`, the library makes the blocks of the
+encoder a hundred times shorter, so that such data has many of them, which
+several threads compress.
 
-The Brotli harnesses decode streams of at most 64 KiB with an output limit
-of at most 1 MiB, and compress at most 128 KiB. Built with `--cfg fuzzing`,
+The Brotli harnesses compress at most 128 KiB. Built with `--cfg fuzzing`,
 the encoder makes a new segment after every 1 KiB and a new stripe after 16
 to 64 KiB, so that such data has several of them.
 

@@ -121,7 +121,7 @@ fn gzip_header(
 
 /// Feeds `stream` to `decoder` and appends the output to `out`; returns
 /// the last status.
-fn feed(decoder: &mut dyn Decode, mut stream: &[u8], out: &mut Vec<u8>) -> Status {
+pub(crate) fn feed(decoder: &mut dyn Decode, mut stream: &[u8], out: &mut Vec<u8>) -> Status {
     let mut buffer = [0u8; 4096];
     loop {
         let p = decoder.decompress(stream, &mut buffer).unwrap();

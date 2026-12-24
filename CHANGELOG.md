@@ -23,6 +23,53 @@ published crate of the workspace (docs/Maintenance.md#releases).
   several threads.
 - End-to-end tests: the Docker matrix checks Brotli against the reference
   tool, both ways.
+- `titanium-press`: `bzip2::decompress_parallel` decodes one input on several
+  threads, with the output or the error of `bzip2::decompress`. It works for
+  the streams of any encoder that have more than one block and needs the
+  `std` feature.
+- Fuzzing: the `bzip2_parallel` target checks it against the serial function.
+- `titanium-press`: `bzip2::decompress` and the streaming `bzip2::Decoder`
+  decode bzip2 streams, also several ones after another. What is wrong with
+  a stream is the `bzip2::FormatError` in the new `DecodeError::Bzip2`.
+- End-to-end tests: `titanium-press-e2e` decompresses `bzip2`.
+- Fuzzing: the `bzip2_decode` target checks the bzip2 decoders against each
+  other.
+- `titanium-press`: the bzip2 encoder: `bzip2::Encoder` (streaming, also
+  through `stream::Encode`) and `bzip2::compress` (one shot), with the
+  levels 1 to 9 of bzip2 (`bzip2::Level`). At level 9 it gives 0.26% fewer
+  bytes than bzip2 1.0.8 for 15 files together. A `flush` ends the bzip2
+  stream and starts another one, which decoders read as one with the first.
+- End-to-end tests: the `titanium-press-e2e` peer compresses `bzip2`.
+- Fuzzing: the `bzip2_roundtrip` target checks that the output of the bzip2
+  encoder decodes to its input, also after each flush, and that it does not
+  depend on the splits of the input or on the number of threads.
+- `titanium-press`: `bzip2::compress_parallel` compresses one input on
+  several threads. The output is that of `bzip2::compress`, byte for byte.
+  It needs the `std` feature.
+- `titanium-press`: `zstd::decompress_parallel` decodes Zstandard frames of
+  any encoder on several threads, with the output or the error of
+  `zstd::decompress`.
+- Fuzzing: the `zstd_parallel` target checks that function against the
+  serial one.
+- `titanium-press`: `zstd::compress_parallel` compresses one input on
+  several threads, into the frame of `zstd::compress`.
+- `titanium-press`: `zstd::compress` and `zstd::Encoder` write Zstandard
+  frames at levels 1 to 12 (`zstd::Level`), the latter also through
+  `stream::Encode` and `io::EncodeWriter`, and with a checksum if asked.
+- `titanium-press-e2e`: compresses and decompresses Zstandard, so its
+  end-to-end scenarios are no longer pending.
+- Fuzzing: the `zstd_roundtrip` target checks that the Zstandard encoders
+  agree however the input is split, and that their output decodes back.
+- `titanium-press`: `zstd::Decoder` decodes Zstandard frames as a stream,
+  also through `stream::Decode` and `io::DecodeReader`.
+- Fuzzing: the `zstd_decode` target checks that the Zstandard decoders
+  agree however the input is split.
+- `titanium-press`: `zstd::decompress` decodes Zstandard frames, and
+  `zstd::decompress_with_dictionary` those that need a dictionary. Limits
+  for the output and the window are in `zstd::DecodeOptions`. Errors are
+  `DecodeError::Zstd` or one of the shared variants.
+- `titanium-press`: `checksum::Xxh64` computes XXH64, the checksum of
+  Zstandard frames.
 - `titanium-press`: with the `tokio` feature, the `pool` module decides
   which encoding and decoding operations go first, by a priority number.
   `pool::Pool` encodes and decodes whole inputs in the background,

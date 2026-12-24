@@ -109,7 +109,7 @@ See the [DEFLATE experiment notes](research/deflate.md).
 
 `--threads` measures `gzip::compress_parallel` and
 `gzip::decompress_parallel` by the number of threads, or with
-`--format brotli` those of `brotli`:
+`--format zstd`, `--format brotli` or `--format bzip2` those of that format:
 
 ```sh
 cargo run --release --manifest-path bench/Cargo.toml -- \
@@ -118,21 +118,25 @@ cargo run --release --manifest-path bench/Cargo.toml -- \
 ```
 
 Each path is one input. The files of a directory are joined. A path that
-ends in `.gz`, or `.br`, is a stream to decode, for instance one of pigz or
-brotli. Every output is compared with that of the serial functions first.
-Without `--levels`, the levels are 1 and 6.
+ends in `.gz`, or `.zst`, `.br` or `.bz2` for the other formats, is a stream
+to decode, for instance one of pigz, zstd, brotli or bzip2. Every output is
+compared with that of the serial functions first. Without `--levels`, the
+levels are 1 and 6 for gzip and brotli, 1, 3 and 9 for zstd, and 1 and 9 for
+bzip2.
 
 `call_ms` is the median time of one call, `call_best_ms` the least. The
 time ends when the output is there: that to free it is not included.
 `apart_ms` is the same work on as many threads without a joint: they
 compress units of the input, or decode a stream for each, and keep what
-they get. A unit is a segment of 1 MiB; for Brotli each is a stream of its
-own, whose encoder does not know the data before it. It shows how far the
-machine itself scales, for instance with two threads per core. The
-difference of the two is what one stream costs: for `compress` to divide the
-input and to join the output, for `decompress` to find the places to start
-at and, for gzip, to decode without the window and to fill it in later. Both
-include the start of the threads.
+they get. A unit is a segment for gzip and brotli, 1 MiB, and for zstd, 2 MiB
+or from level 9 on 4 MiB, and as much input as fits into one block for bzip2.
+For brotli each is a stream of its own, whose encoder does not know the data
+before it. This time shows how far the machine itself scales, for instance
+with two threads per core. The difference of the two is what one stream
+costs: for `compress` to divide the input and to join the output, for
+`decompress` to find the places to start at and, for gzip and zstd, to decode
+without the data before them and to fill that in later. Both include the
+start of the threads.
 
 Brotli streams can be decoded on several threads only from one stripe to the
 next. The encoder starts one after every 16 MiB of input at levels 0 to 4, 32

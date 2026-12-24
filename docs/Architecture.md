@@ -8,8 +8,8 @@ it.
 
 | Crate | Published | Status |
 |---|---|---|
-| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection and the DEFLATE, zlib, gzip and Brotli decoders and encoders implemented; other codecs planned |
-| `titanium-press-e2e` | No (test tooling) | The [Docker end-to-end](../tests/e2e/README.md) peer; compresses and decompresses gzip, zlib and Brotli, the first two also through the pools |
+| `titanium-press` | Yes, from release tags | `Format`, magic-byte detection and the DEFLATE, zlib, gzip, Zstandard, Brotli and bzip2 decoders and encoders implemented; other codecs planned |
+| `titanium-press-e2e` | No (test tooling) | The [Docker end-to-end](../tests/e2e/README.md) peer; compresses and decompresses gzip, zlib, Zstandard, Brotli and bzip2, the first two also through the pools |
 
 The project starts with a single published crate. Splitting a format into
 a crate of its own (for example to let applications depend on one decoder
@@ -75,8 +75,8 @@ source or sink. The decisions about the stream are in `Decoding` and
   what follows it stays in the source. It never asks the source for more
   while the decoder can give output without it: a peer that waits for an
   answer to a flushed message is not waited for. Once the stream has ended
-  it does not touch the source again, except that a multi-member gzip
-  decoder has to look for the next member.
+  it does not touch the source again, except that a decoder of several gzip
+  members, Zstandard frames or bzip2 streams has to look for the next one.
 - `EncodeWriter` buffers the output. Once there are 8 KiB, it writes them
   on before it takes more input, at most 32 KiB per call, and it drops
   what has been written, so the buffer stays bounded however little the
@@ -220,6 +220,156 @@ the one-shot functions decode the body into one vector.
   A forged size field can still make one call reserve, without touching,
   up to 64 MiB (at most 1032 times the input and the output limit),
   which counts against systems that commit memory on reservation.
+
+## Zstandard decoder
+
+`titanium_press::zstd` decodes Zstandard frames (RFC 8878), one after the
+other, and skips skippable ones. Its modules:
+
+- `frame`: the headers of frames and blocks, read from a slice that may
+  end anywhere.
+- `decode/fse`: the FSE tables. A cell of 8 bytes has all that a state
+  gives: the value of its symbol, the number of extra bits, and how to get
+  to the next state. The tables of the predefined distributions are
+  constants.
+- `decode/huffman`: the Huffman codes of the literals, at most 11 bits, in
+  one table of 4 KiB. The four streams of a block are decoded together,
+  five symbols of each per load. A 1 bit below the loaded bits moves up
+  with them and so tells how many are used up.
+- `decode/literals` and `decode/sequences`: the two sections of a block.
+- `decode/execute`: copies the literals and matches in chunks of 16 bytes
+  that may write past their end, over what comes next.
+- `decode/block`: decodes a block in one of two ways. The usual one copies
+  each sequence as soon as it is decoded, into room for the largest block.
+  It gives up at anything unusual, and then the other way starts over: it
+  decodes all sequences first, which tells the exact size of the block or
+  its first error, and then copies. So memory is made for what a block
+  really has, and an error is the same however the input is split.
+
+The history of a one-shot call is its output. Memory for that is reserved
+once, from the sizes in the headers of all frames, but never more than the
+headers of the blocks allow, and no more than 64 MiB or 16 times the input.
+That is a guess: if the system does not have as much, the call takes less,
+and the output grows with the blocks.
+
+The streaming `Decoder` (`decode/stream`) decodes whole blocks into its own
+memory, from the caller's input if a block is complete there, and hands out
+the output from it. That memory grows with the output up to a window and
+two blocks. Then the output goes on at its start, and the end of the older
+output stays in reach until a whole window is after it. The input of a
+block that came in pieces, its literals and its sequences take about 1 MiB
+more at most.
+
+Blocks decode to at most 128 KiB, or the window if that is smaller; both
+decoders refuse larger ones, matches that reach farther back than the
+window, and streams of bits that do not end exactly with their last symbol.
+`DecodeOptions` limits the output and the window. A `Dictionary` with
+tables or only content is in reach until the output of a frame is longer
+than its window.
+
+### Blocks on several threads
+
+`zstd::decompress_parallel` decodes the blocks of a frame on several
+threads, whichever encoder wrote it. The code is in `decode/parallel`.
+
+- The literals and the sequences of a block can be decoded without the
+  output before it. What they may need from earlier blocks is the last
+  Huffman code and the last FSE tables. The headers tell which blocks have
+  these, and a thread reads them there. So each thread takes the next
+  blocks, a portion of about 128 KiB of output, and decodes both sections
+  of each. An offset that comes from before the portion is left open.
+- Once the portions before it are decoded as well, its place in the output
+  is known, and the last offsets there. Then it can be copied. If the
+  output is complete up to there, the portion goes right to it. If not, it
+  goes to a draft, with a number of 16 bits for each byte. The numbers
+  below 256 are the bytes themselves. Each of the others stands for a byte
+  that is missing, because it comes from before the portion. A match
+  copies numbers. So a number leads out of the portion in one step, through
+  however many matches it came.
+- When all bytes before a portion are known, whether in the output or in
+  drafts, the missing ones can be found there. Then the portion is known
+  as well, and any thread can write its bytes to the output, one lookup
+  for each, at any time.
+- So to find the missing bytes is all that goes from portion to portion.
+  Those of a draft are sorted by how far before it they are. Once more of
+  the output is known, threads find the ones that come from there, in each
+  of the next few portions. When it is the turn of a portion, only those
+  that come from the portion just before it are left, and several threads
+  share them. Such work goes first, and a thread that is busy with other
+  blocks looks for it after each one. Up to four threads that have nothing
+  to do look for new work for some microseconds before they sleep.
+- With up to four threads, the first portion that waits is left for the
+  output, because a draft takes about three times as long.
+- Nothing of this makes an error. If a block is malformed, a match reaches
+  too far back or the output gets too long, the output ends before that
+  portion, and the serial decoder goes on from there. So the output, the
+  errors and the limits are those of one thread.
+- XXH64 has no way to join the checksums of parts. One thread at a time
+  moves it on over the output that is complete.
+- At most 5/4 portions for each thread, and two more, are decoded and not
+  known, and as many are in drafts. Portions that decode to more than twice
+  the expected size are divided. A draft takes two bytes for each of its
+  bytes, and up to about 0.6 MiB for its missing ones. There are at most
+  65,280 of these, so a portion may need several drafts. In all, common
+  frames took 1.5 to 6 MiB for each thread, and frames that are made to
+  take much up to 15 MiB, in measurements with 2 to 32 threads.
+
+A frame of less than 8 KiB, one that cannot decode to 512 KiB and one with
+a dictionary are decoded on one thread. So are the frames of an input, one
+after the other.
+
+## Zstandard encoder
+
+`zstd::Encoder` takes the input in pieces and `zstd::compress` as a whole.
+Both write one frame, in blocks of 128 KiB, at a `Level` from 1 to 12. The
+modules, in `encode`:
+
+- `level`: the settings of each level. Those of the match finders are like
+  the ones of the reference implementation.
+- `fast` and `double`: the parsers of levels 1 to 4. They look up the last
+  position of a hash, or of two, and take the first match.
+- `rows`: the parser of levels 5 to 12. Each hash has a row of its last 15,
+  31 or 63 positions, with a byte of the hash for each, so one comparison
+  of vectors tells which ones are worth a look. The best match of a few
+  positions in a row is taken. On x86-64 the encoder asks the processor in
+  advance for the rows and candidates that it will need; that hint is all
+  that `zstd/prefetch/x86_64.rs` does.
+- `matches`: what the parsers share, and the literals, sequences and last
+  offsets that they produce.
+- `block`, `literals`, `sequences`, `huffman`, `fse` and `bits`: write a
+  block from those. A new Huffman code or FSE table is written only if it
+  saves more than its description takes, compared to the last one and the
+  predefined one. A block that does not get smaller is stored.
+
+### Segments
+
+After every segment of the input the encoder starts over: it forgets the
+tables and the last offsets of the blocks before, and all input but the
+last part of it, the history of the segment. Segments are 2 MiB long at
+levels 1 to 8 and 4 MiB above, with a history of 128 KiB to 2 MiB. So the
+blocks of a segment depend only on the segment and its history, and several
+threads can write segments that join to exactly the output of one thread.
+
+The match finders of levels 1 to 4 take note of only some positions, which
+ones depends on the matches before. So a segment starts with a table that
+is made from its history alone, which takes a few percent of the time. The
+rows of the higher levels have every position. There the positions of the
+history are in the rows already, in the same order as if they had just been
+inserted, and older ones are not used.
+
+`zstd::compress_parallel` does that, with the scheduling of the DEFLATE
+functions ([below](#several-threads)): each thread takes the next job, some
+segments in a row, compresses it on its own, and copies the output to its
+place once all lengths before it are known. At the start of a job the
+thread has to go over the history again, which the encoder of one thread
+saves from level 5 on. So a job has up to four segments while there is much
+input left. The last ones have one, so that the threads end at about the
+same time.
+
+A decoder does not notice any of this: the frame has one window, and
+matches just do not reach behind the history at the start of a segment. An
+encoder does not know the last offsets there, so it does not refer to them
+until it has set them itself.
 
 ## DEFLATE encoder
 
@@ -388,6 +538,91 @@ output does not depend on how the input is split. The tables take between 128
 KiB and 32 MiB at levels 0 to 9, and about 100 to 150 MiB at 10 and 11; an
 input of up to 1 MiB takes tables for its size only if its length is known.
 
+## bzip2 decoder
+
+`titanium_press::bzip2` decodes bzip2 streams; it is implemented. The only
+description of the format is its reference implementation, so the decoder
+accepts what bzip2 1.0.8 accepts, but for Huffman codes that need more bits
+than there are: a table with such a code is an error once the block uses
+it. A stream is a chain of blocks that start at any bit. Its modules, in
+`bzip2/decode/`:
+
+- `block`: the state machine that reads a block. It can stop for more input
+  before every field and every symbol and goes on from there, so nothing is
+  read twice however the input is split. While 136 bytes of input remain it
+  reads the 50 symbols between two selectors in one go.
+- `code`: the Huffman tables, 1,024 entries for the codes of up to 10 bits.
+  Longer ones, up to 20 bits, are found by comparing with the last code of
+  each length. An entry holds what the next step needs, the place in the
+  move-to-front list or the digit of a run length, not the symbol.
+- `column`: from the symbols to the last column of the sorted block, kept
+  as runs of equal bytes: usually that is a fraction of its length. The
+  first 16 places of the list are in two registers. Whether a symbol is a
+  digit or a place is as good as random, so there is no branch on that.
+- `inverse`: the inverse of the sorting. A table with a link for every row
+  leads from each byte of the text to the next, and almost every step is a
+  cache miss. So the text is cut into chains at about every 1,024th row, and
+  32 of them are followed at the same time, each until it comes to the start
+  of another one. In the end the pieces are put in order.
+- `runs`: the run-length code of the text, four equal bytes and the number of
+  those that follow, looked for eight bytes at a time.
+- `random`: blocks whose text was changed with a table of numbers, as bzip2
+  did it for repetitive data before version 0.9.5.
+
+Both decoders take in a whole block before they give out any of its data,
+and only once its checksum is right. The limit is checked before that too,
+so a block that would exceed it gives no data. The memory follows from the
+length of the blocks, at most 900,000 bytes: about 10 bytes for each of
+them, and the output of the one-shot function.
+
+## bzip2 encoder
+
+`titanium_press::bzip2::Encoder` (streaming) and `bzip2::compress` (one
+shot) compress at a `Level` from 1 to 9, the size of the blocks in units
+of 100,000 bytes, in `bzip2/encode/`:
+
+- `runs`: the first run-length step, which also divides the input into
+  blocks. A run of a byte is cut into tokens after every 255 bytes from its
+  start on. So the tokens depend on the input alone, and so does the place
+  of each one in the text that all of them make. That text has a share for
+  each block, and a block gets the tokens that start in its share. A share
+  is 24 bytes shorter than a block may be, so that the last token always
+  has room. In bzip2 a block gets tokens until it has its size. There it
+  starts where the block before it is full, which depends on all of them.
+  Here every block can be found on its own
+  ([Several threads](#several-threads)).
+- `sort`: the last bytes of all rotations of a block, in the order of the
+  rotations (the Burrows-Wheeler transform). Only rotations that sort before
+  both of their neighbours are compared, at most every second one, by up to
+  60 bits at a time. Two passes over the block then place all others. How
+  often one is compared is bounded for every input.
+- `symbols`: the place of each byte in a list of the byte values to whose
+  front it then moves, with the runs of the front as digits. The list is
+  not kept in order. Every value has the time when it left the front, and
+  its place is the number of later times, which are counted as bits. That
+  takes as long for the last place as for the first one.
+- `codes`: the Huffman tables and the one for each group of 50 symbols. As
+  in bzip2, each group takes the table that codes it with the fewest bits,
+  then each table is made anew for its groups, and so on for some rounds.
+  Here the bits that name the table count as well. The first tables come
+  from ranges of symbols, as in bzip2, or from groups with symbols of about
+  the same size. Both ways are tried, on a part of the groups if the block
+  has more than 25,000 symbols, and the better one goes on with all groups.
+  A block of fewer than 40,000 symbols gets fewer than six tables, because
+  their descriptions would take more than they save. No code is longer than
+  17 bits, the most that bzip2 itself writes.
+- `writer`: the bit writer and the sink that writes the symbols of a block
+  into output reserved by their exact bit count.
+- `block`: all steps for one block. No block needs another one.
+
+A stream has no point where a decoder has all data so far but its end. So
+a `flush` ends the stream, and more input starts another one behind it.
+
+At level 9 the Silesia corpus and three large files, one after the other,
+take 0.26% fewer bytes than with bzip2 1.0.8, and each of them takes fewer.
+Pieces of these files take about 5% fewer bytes if they are 500 to 4,000
+bytes long, and 0.3% fewer if they are 50,000 bytes long.
+
 ## Several threads
 
 With the `std` feature, `deflate::deflate_parallel`,
@@ -397,7 +632,10 @@ on several threads, and `deflate::inflate_parallel`,
 stream on several. They start scoped threads that end with the call, take
 part with the calling thread, and give the output or the error of the
 serial functions: the number of threads changes only the time. The code is
-in `deflate/parallel/`.
+in `deflate/parallel/`. The same holds for the functions of Zstandard,
+which divide the work in other ways: into [segments](#segments) and
+[blocks](#blocks-on-several-threads). For bzip2 see
+[its own section](#bzip2-on-several-threads).
 
 Compression:
 
@@ -530,6 +768,83 @@ Brotli, in `brotli/encode/parallel.rs` and `brotli/decode/parallel.rs`.
   The speed-up is at most the number of stripes. Other methods were tried or
   worked out, among them a decoder that starts anywhere if the encoder does
   not use contexts (2.4% larger), and copies that are filled in later.
+
+## bzip2 on several threads
+
+With the `std` feature, `bzip2::compress_parallel` compresses one input and
+`bzip2::decompress_parallel` decodes one on several threads, with the output
+or the error of the serial functions. Like those for the DEFLATE family
+([Several threads](#several-threads)), they are scoped threads that end with
+the call. The code is in `bzip2/parallel/`.
+
+Compression:
+
+- A job is a block, or some blocks in a row from 64 threads on. Where one
+  starts depends on the input alone, but on all of the input before it: on
+  the length of the text that its runs make
+  ([bzip2 encoder](#bzip2-encoder)). So the threads first look at parts of
+  256 KiB and note how much text each one gives, with the runs at both ends
+  apart, because these may go on in other parts. That takes about 1% of the
+  instructions for most files of the Silesia corpus, and 3% for the one with
+  the most runs. One after the other the parts then get their places in the
+  text, a few operations for each, and they get longer with the number of
+  threads, as the jobs do. From the place of its part, a job finds the first
+  token of its block.
+- The output of a job starts at a bit rather than a byte. Every job writes
+  it from a whole byte on, and it is moved by the bits that are missing when
+  it is copied to its place. As with DEFLATE, the thread that completes the
+  jobs before a place does so as soon as their lengths are known. The place
+  gets whole bytes: the bits left over from the job before, which the
+  bookkeeping hands on, go in with it.
+- The checksum of the stream follows from those of the blocks in the same
+  step.
+
+Decompression:
+
+- No block needs another one, but only the end of a block tells where the
+  next one starts, at any bit. So the threads search the input for the 48
+  bits that every block starts with, 256 KiB at a time, and decode what
+  follows them. The search takes about a hundredth of the time, and up to
+  about half of it for data that is made to look like starts of blocks.
+- One state, the front, is always that of the serial decoder. If the block
+  that starts there has been decoded, the front moves over it: it compares
+  the length and the checksum with those that the stream allows and reads
+  what comes next. That takes the same few steps for a block of any length.
+  The data gets its place in the output at once, and some thread expands the
+  text there while the others go on, so there is no pass over the output at
+  the end.
+- Whatever the front does not accept, such as a block with an error or more
+  output than the limit allows, is left to the serial decoder. It goes on
+  from the front after the threads have ended, so errors and limits are its
+  own.
+- The 48 bits can also stand where no block starts, by chance about once in
+  2^48 bits or because someone put them there. What is decoded from such a
+  place counts for nothing, since the front never comes to it, but it takes
+  time and memory. Three rules limit that. The block at the front comes
+  before all others: if no thread has taken it, the next one that looks for
+  work does, and it goes on only to blocks that follow it. No thread reads
+  more input for a block than an encoder makes of one. And once the work in
+  vain is more than 16 KiB, whatever the length of the input, no thread works
+  ahead any more, and the serial decoder goes on alone. So such input takes
+  longer than on one thread by the time of a few of the longest blocks at
+  most, and by about as much for each thread that has no core of its own.
+- What the threads do one after the other takes less than 1 us for each
+  block, whatever its length, while one of 900,000 bytes takes about 10 ms in
+  all and one of 1,000 bytes about 20 us. So the throughput grows with the
+  threads for as long as there are enough blocks. If the last ones were
+  short, a thread takes several of them at a time, but at most twice as many
+  as it came to the last time, since what it gives back costs time too.
+  Still, blocks of a few bytes, or of a few hundred that stand for fifty
+  times as much data, can take up to about twice as long as on one thread.
+- A thread needs the memory of a decoder, about 10 MB, and keeps the memory
+  of one text to use it again. Texts that wait for the front or to be written
+  take at most two of the longest blocks for each thread, then no thread
+  starts another block that the front does not wait for.
+- The room for the output is reserved before the threads start, four times
+  the guess from the length of the first block, at most 32 times the input or
+  64 MiB and never more than the output limit. Output that finds no room
+  there is put together with the rest at the end, so for a moment it is in
+  memory twice.
 
 ## Hardware acceleration
 

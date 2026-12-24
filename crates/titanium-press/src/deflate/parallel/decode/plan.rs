@@ -96,7 +96,7 @@ pub(super) fn guess_size(len: usize, expect: Expect, sample: (usize, usize)) -> 
 /// A zeroed vector of `size` bytes, or less if the system does not have
 /// that many and `besides` more. Nothing is written here where it hands
 /// out zeroed pages on demand.
-pub(super) fn zeroed(mut size: usize, besides: usize) -> Vec<u8> {
+pub(crate) fn zeroed(mut size: usize, besides: usize) -> Vec<u8> {
     // The size is a guess: that must not end the program, as a failed
     // allocation of `vec!` would.
     while size > RESERVE_CAP {
