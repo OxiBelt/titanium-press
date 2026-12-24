@@ -1,5 +1,7 @@
 //! `zstd_roundtrip`: the Zstandard encoders over any data.
 
+use std::num::NonZeroUsize;
+
 use titanium_press::deflate::Status;
 use titanium_press::zstd::{self, DecodeOptions, Level};
 
@@ -18,12 +20,13 @@ const MAX_DATA: usize = 1 << 16;
 /// - after a flush, the output so far decodes to all data so far;
 /// - without flushes, the output is the same as after one write of the
 ///   whole data, and for data that fits in one block as that of
-///   [`zstd::compress`], which decodes back to the data as well.
+///   [`zstd::compress`], which decodes back to the data as well;
+/// - several threads give the frame of [`zstd::compress`].
 ///
-/// Input: the level (byte modulo 12, plus one), the flags for a checksum
-/// and for a flush after every third piece (one byte), a repeat count
-/// (byte modulo 8, plus one), the piece sizes (8-bit length-prefixed
-/// field), then the data.
+/// Input: the level (byte modulo 12, plus one), a byte with the flags for a
+/// checksum and for a flush after every third piece and, in two bits, the
+/// number of threads less one, a repeat count (byte modulo 8, plus one), the
+/// piece sizes (8-bit length-prefixed field), then the data.
 pub fn zstd_roundtrip(data: &[u8]) {
     let mut input = Input::new(data);
     let level = Level::new(input.choose(12) as u8 + 1).unwrap();
@@ -56,6 +59,8 @@ pub fn zstd_roundtrip(data: &[u8]) {
 
     let one_shot = zstd::compress(&data, level);
     assert!(zstd::decompress(&one_shot, &options).unwrap() == data);
+    let threads = NonZeroUsize::MIN.saturating_add(usize::from(flags >> 2 & 3));
+    assert!(zstd::compress_parallel(&data, level, threads) == one_shot);
     if !flushes {
         let mut whole = Vec::new();
         let mut encoder = builder.build(level);

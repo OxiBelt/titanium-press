@@ -306,6 +306,11 @@ rows of the higher levels have every position. There the positions of the
 history are in the rows already, in the same order as if they had just been
 inserted, and older ones are not used.
 
+`zstd::compress_parallel` does that, with the scheduling of the DEFLATE
+functions ([below](#several-threads)): each thread takes the next segment,
+compresses it on its own, and copies the output to its place once all
+lengths before it are known.
+
 A decoder does not notice any of this: the frame has one window, and
 matches just do not reach behind the history at the start of a segment. An
 encoder does not know the last offsets there, so it does not refer to them

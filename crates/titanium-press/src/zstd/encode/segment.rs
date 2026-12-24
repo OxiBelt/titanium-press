@@ -164,13 +164,13 @@ impl Segments {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::Level;
     use super::*;
     use crate::zstd::{DecodeOptions, decompress};
 
     /// Words, numbers and long repeats.
-    fn sample(len: usize) -> Vec<u8> {
+    pub(crate) fn sample(len: usize) -> Vec<u8> {
         let mut state = 0x9E37_79B9_7F4A_7C15_u64;
         let mut out: Vec<u8> = Vec::with_capacity(len + 3000);
         while out.len() < len {
@@ -190,7 +190,7 @@ mod tests {
     }
 
     /// The levels with segments of 50,000 bytes and a smaller window.
-    fn configs() -> impl Iterator<Item = Config> {
+    pub(crate) fn configs() -> impl Iterator<Item = Config> {
         (1..=12).filter_map(Level::new).map(|level| Config {
             segment: 50_000,
             history: 20_000,

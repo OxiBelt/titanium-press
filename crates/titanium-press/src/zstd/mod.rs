@@ -17,5 +17,7 @@ mod frame;
 
 pub use decode::{DecodeOptions, Decoder, decompress, decompress_with_dictionary};
 pub use dictionary::Dictionary;
+#[cfg(feature = "std")]
+pub use encode::compress_parallel;
 pub use encode::{Encoder, EncoderBuilder, Level, compress};
 pub use error::FormatError;

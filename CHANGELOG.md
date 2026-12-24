@@ -6,6 +6,8 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: `zstd::compress_parallel` compresses one input on
+  several threads, into the frame of `zstd::compress`.
 - `titanium-press`: `zstd::compress` and `zstd::Encoder` write Zstandard
   frames at levels 1 to 12 (`zstd::Level`), the latter also through
   `stream::Encode` and `io::EncodeWriter`, and with a checksum if asked.
