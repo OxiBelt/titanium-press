@@ -51,6 +51,7 @@ pub const TARGETS: &[Target] = &[
     ("bzip2_parallel", crate::bzip2_parallel, bzip2_parallel),
     ("bzip2_roundtrip", crate::bzip2_roundtrip, bzip2_roundtrip),
     ("io_adapters", crate::io_adapters, io_adapters),
+    ("lz4_decode", crate::lz4_decode, lz4_decode),
     ("pool_contexts", crate::pool_contexts, pool_contexts),
 ];
 
@@ -139,6 +140,37 @@ fn splits(out: &mut Vec<u8>, i: usize) {
     let (ins, outs) = patterns[i % patterns.len()];
     put_short_field(out, ins);
     put_short_field(out, outs);
+}
+
+/// LZ4 frames of the `lz4` tool: one with a content checksum, one with
+/// linked blocks, block checksums, a content size and a content checksum,
+/// and both with a skippable frame between them.
+fn lz4_frames() -> [Vec<u8>; 3] {
+    let one = b"\x04\x22\x4d\x18\x64\x40\xa7\x0f\x00\x00\x00\x68\x68\x65\x6c\x6c\x6f\
+          \x20\x06\x00\x50\x68\x65\x6c\x6c\x6f\x00\x00\x00\x00\xf2\x6b\x94\x0b";
+    let two = b"\x04\x22\x4d\x18\x7c\x40\x82\x00\x00\x00\x00\x00\x00\x00\x2b\x2e\x00\
+          \x00\x00\xfe\x03\x6f\x6e\x65\x20\x66\x72\x61\x6d\x65\x20\x6f\x66\x20\
+          \x4c\x5a\x34\x2c\x20\x12\x00\x32\x74\x77\x6f\x12\x00\x1f\x73\x13\x00\
+          \x07\x3f\x3b\x20\x61\x01\x00\x1f\x50\x61\x61\x61\x61\x61\x4f\x9f\x50\
+          \xb2\x00\x00\x00\x00\x2e\x92\xf4\x78";
+    let skippable = b"\x5a\x2a\x4d\x18\x03\x00\x00\x00abc";
+    let all = [&one[..], skippable, two].concat();
+    [one.to_vec(), two.to_vec(), all]
+}
+
+fn lz4_decode() -> Vec<Vec<u8>> {
+    let mut seeds = Vec::new();
+    for (i, stream) in lz4_frames().into_iter().enumerate() {
+        for bits in 0..4 {
+            // The multi-frame and the repair bit, then the limit.
+            let mut seed = vec![bits & 1, bits >> 1];
+            seed.extend_from_slice(&[[0; 4], [0, 0, 0, 90]][i % 2]);
+            splits(&mut seed, i);
+            seed.extend_from_slice(&stream);
+            seeds.push(seed);
+        }
+    }
+    seeds
 }
 
 fn inflate() -> Vec<Vec<u8>> {

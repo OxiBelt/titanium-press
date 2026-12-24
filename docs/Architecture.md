@@ -623,6 +623,37 @@ take 0.26% fewer bytes than with bzip2 1.0.8, and each of them takes fewer.
 Pieces of these files take about 5% fewer bytes if they are 500 to 4,000
 bytes long, and 0.3% fewer if they are 50,000 bytes long.
 
+## LZ4 frames
+
+`titanium_press::lz4` reads LZ4 frames (version 1.6 of the
+[frame format](https://github.com/lz4/lz4/blob/dev/doc/lz4_Frame_format.md)).
+The frames of an input decode as one stream by default, and skippable frames
+are passed over. Frames that need a dictionary and legacy frames are errors.
+
+- `block.rs` decodes the data of a block, which is a list of sequences: a
+  literal run, then a match. A state machine takes any split of the input
+  and output. Between the steps a loop over whole sequences runs as long as
+  there is a margin of input and output. A length is checked as soon as it
+  has been read, before any byte of the run or match is written, so the
+  output before an error is the same in any split.
+- `decode.rs` follows the frame: the blocks, their checksums (of the stored
+  bytes), the content size and the checksum of the content. The streaming
+  decoder writes into the caller's slice and keeps at most 64 KiB of history,
+  only where a later match may need it. It never holds a whole block, so
+  data of a block is given out before its checksum has been seen, as with
+  the trailer of gzip. The one-shot decoder has its history in the output.
+- A distance is checked against the history that exists: the output of the
+  block, or of the frame if its blocks are linked. A block that decodes to
+  more than the maximum in the header is an error. The restrictions for
+  encoders at the end of a block (5 literals, no match from the last 11 on)
+  are not checked: they keep simple decoders from writing beyond the output,
+  which cannot happen here.
+
+The one-shot function takes the content size as a hint for the room. It
+ignores one that the input could not decode to (more than 255 times its
+length), and reserves at most 64 MiB, or 32 times the length of the input,
+without touching it.
+
 ## Several threads
 
 With the `std` feature, `deflate::deflate_parallel`,

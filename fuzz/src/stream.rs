@@ -1,13 +1,14 @@
 //! Shared pieces of the DEFLATE, zlib and gzip harnesses: the encoders of
 //! the three containers behind one type, decoder options read from the
 //! fuzz input, and a driver that runs a streaming decoder over input and
-//! output split into fuzzed pieces, which also serves the Brotli harness.
+//! output split into fuzzed pieces, which also serves the harnesses of
+//! Brotli and LZ4.
 
 use titanium_press::deflate::{
     DecodeError, Deflater, HistoryPolicy, InflateOptions, Inflater, Level, Progress, Status,
     WindowTransfer,
 };
-use titanium_press::{brotli, gzip, zlib};
+use titanium_press::{brotli, gzip, lz4, zlib};
 
 use crate::input::Input;
 use crate::split;
@@ -79,6 +80,18 @@ impl Decode for brotli::Decoder {
     }
     fn is_done(&self) -> bool {
         brotli::Decoder::is_done(self)
+    }
+}
+
+impl Decode for lz4::Decoder {
+    fn decompress(&mut self, input: &[u8], output: &mut [u8]) -> Result<Progress, DecodeError> {
+        lz4::Decoder::decompress(self, input, output)
+    }
+    fn total_out(&self) -> u64 {
+        lz4::Decoder::total_out(self)
+    }
+    fn is_done(&self) -> bool {
+        lz4::Decoder::is_done(self)
     }
 }
 
