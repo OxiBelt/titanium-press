@@ -1,5 +1,6 @@
 use super::*;
-use crate::brotli::encode::tests::{LAYOUTS, Stream, cases, longest_sample, random, sample};
+use crate::brotli::encode::tests::by_hand::Stream;
+use crate::brotli::encode::tests::{LAYOUTS, cases, longest_sample, random, sample};
 use crate::brotli::encode::{Coder, Command, Layout, Level, compress_with};
 use crate::brotli::marker::MARKER_LEN;
 use crate::brotli::window_size;

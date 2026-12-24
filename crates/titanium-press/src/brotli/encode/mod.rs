@@ -28,7 +28,7 @@ pub use level::Level;
 #[cfg(feature = "std")]
 pub use parallel::compress_parallel;
 pub(super) use segment::Coder;
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 pub(super) use {command::Command, segment::Layout};
 
 /// A streaming Brotli encoder.

@@ -169,7 +169,6 @@ fn decode_stripes(input: &[u8], stripes: &[Stripe], threads: NonZeroUsize) -> Op
             }
         }
     });
-    drop(places);
     let follows = |stripe: &Stripe| {
         stripe.output.start == 0 || output[..stripe.output.start].ends_with(&stripe.before)
     };
