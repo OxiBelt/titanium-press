@@ -58,7 +58,7 @@ pub(super) use {command::Command, segment::Layout};
 /// stream has 21 bytes of metadata that tell where they are. Decoders skip
 /// that, but with the feature `std` [`decompress_parallel`] can decode the
 /// stripes at the same time. Input that fits into one stripe has none of
-/// this.
+/// this, unless there is a [`flush`](Self::flush) at the end of the stripe.
 ///
 /// [`decompress_parallel`]: super#threads
 pub struct Encoder {

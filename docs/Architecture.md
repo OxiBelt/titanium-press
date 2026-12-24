@@ -377,15 +377,16 @@ window, from 256 KiB to 16 MiB.
 - `writer`: from commands to bits. It picks the distance parameters, divides
   literals, commands and distances into blocks, joins similar histograms and
   makes the context maps, as far as the level goes: one code for each
-  category at levels 0 to 3, blocks in one pass from 4 and contexts from 5
-  on, and many rounds at 10 and 11. Costs are integers, so the output is the
-  same on every machine. A meta-block is never more than a few bytes longer
-  than its input, since the uncompressed form is always at hand.
+  category at levels 0 to 3, from 4 on blocks in one pass and codes by the
+  context of a distance, from 5 on also by that of a literal, and many rounds
+  at 10 and 11. Costs are integers, so the output is the same on every
+  machine. A meta-block is never more than a few bytes longer than its input,
+  since the uncompressed form is always at hand.
 
 The parse of a segment starts once all of it is there or at a flush, so the
 output does not depend on how the input is split. The tables take between 128
 KiB and 32 MiB at levels 0 to 9, and about 100 to 150 MiB at 10 and 11; an
-input of known length takes tables for its size only.
+input of up to 1 MiB takes tables for its size only if its length is known.
 
 ## Several threads
 
