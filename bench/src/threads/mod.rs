@@ -7,6 +7,7 @@ mod brotli;
 mod bzip2;
 mod gzip;
 pub(crate) mod lz4;
+mod xz;
 mod zstd;
 
 use std::any::Any;
@@ -20,7 +21,7 @@ use std::{env, fs, iter, process, thread};
 use crate::load;
 
 const USAGE: &str = "usage: titanium-press-bench --threads N[,N]... \
-    [--format gzip|zstd|brotli|bzip2] [--levels L[,L]...] [--rounds N] PATH...";
+    [--format gzip|zstd|brotli|xz|bzip2] [--levels L[,L]...] [--rounds N] PATH...";
 
 /// The functions of a format that are measured, and what a thread keeps
 /// from unit to unit.
@@ -99,6 +100,7 @@ pub(crate) fn run() {
         None | Some("gzip") => plan.run::<gzip::Gzip>(),
         Some("zstd") => plan.run::<zstd::Zstd>(),
         Some("brotli") => plan.run::<brotli::Brotli>(),
+        Some("xz") => plan.run::<xz::Xz>(),
         Some("bzip2") => plan.run::<bzip2::Bzip2>(),
         Some(_) => usage(),
     }
