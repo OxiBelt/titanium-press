@@ -2,11 +2,12 @@
 # Only for the experiment: measures `zstd::decompress_parallel` with other
 # settings, against another build of the benchmark tool.
 #
-#   two-level.sh DIR explore|times|table
+#   two-level.sh DIR explore|times|scale|table
 #
 # DIR has `bench-main` and `bench-two` (builds of the tool from `main` and
-# from here) and the frames `silesia.N.zst`. `LOCK` is a file to hold while
-# this measures.
+# from here), `test-two` (the unit tests from here, built with `--release`)
+# and the frames `silesia.N.zst`. `LOCK` is a file to hold while this
+# measures.
 set -euo pipefail
 
 cd "$1"
@@ -63,16 +64,18 @@ explore)
       m 1-own1 TP_SET=1 TP_OWN=1
       m 1-own3 TP_SET=1 TP_OWN=3
       m 1-own7 TP_SET=1 TP_OWN=7
-      m 1-ahead100 TP_SET=1 TP_AHEAD=100
       m 1-own3-ahead175 TP_SET=1 TP_OWN=3 TP_AHEAD=175
       m 2 TP_SET=2
       m 2-own3 TP_SET=2 TP_OWN=3
+      m 3 TP_SET=3
       m 4 TP_SET=4
       m 4-own1 TP_SET=4 TP_OWN=1
       m 4-own3 TP_SET=4 TP_OWN=3
       m 4-own7 TP_SET=4 TP_OWN=7
       m 4-own3-ahead175 TP_SET=4 TP_OWN=3 TP_AHEAD=175
       m 4-own7-ahead175 TP_SET=4 TP_OWN=7 TP_AHEAD=175
+      m 6 TP_SET=6
+      m 6-own3-ahead175 TP_SET=6 TP_OWN=3 TP_AHEAD=175
     done
   done
   table
@@ -87,6 +90,28 @@ times)
         2>&1 >/dev/null | sort -t' ' -k3,3n | sed -n 4p
     done
   done
+  ;;
+scale)
+  # The same steps on threads that share nothing.
+  for set in 1 4; do
+    for threads in 1 8 16 24 30; do
+      echo "set $set, $threads threads apart: $(
+        flock "$lock" env FILES=silesia.3.zst SET=$set THREADS=$threads \
+          ./test-two zstd::decode::parallel::stats::stages --ignored \
+          --nocapture | sed -n 's/^silesia.3.zst: //p'
+      )"
+    done
+  done
+  uname -r
+  cat /sys/kernel/mm/transparent_hugepage/enabled
+  TIMEFORMAT="user %U s, system %S s"
+  for threads in 1 8 16 30; do
+    for rounds in 1 21; do
+      echo "$threads threads, $rounds rounds"
+      time flock "$lock" ./bench-main --threads "$threads" --format zstd \
+        --rounds "$rounds" silesia.3.zst >/dev/null
+    done
+  done 2>&1
   ;;
 table)
   for _ in 1 2 3; do

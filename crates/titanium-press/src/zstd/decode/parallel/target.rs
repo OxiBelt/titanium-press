@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 use core::array;
 use core::mem;
 use core::ops::Range;
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU8, Ordering};
 
 use crate::zstd::decode::execute::{SLACK, copy_literals, copy_match};
 use crate::zstd::prefetch::prefetch;
@@ -50,6 +50,12 @@ const AHEAD: usize = 12;
 /// there would be more than so many pages.
 const PAGE_BITS: u32 = if cfg!(fuzzing) { 4 } else { 12 };
 const PAGES: usize = 1 << 11;
+
+/// Whether the bytes that are in other drafts of the set are copied from
+/// there: no thread has begun, one has, or it is done.
+const NO: u8 = 0;
+const BEGUN: u8 = 1;
+const DONE: u8 = 2;
 
 /// Where copies go. [`Target::put`], [`Target::copy`] and [`Target::refer`]
 /// may write up to [`SLACK`] bytes after their end.
@@ -140,7 +146,7 @@ pub(super) struct Draft {
     /// The numbers whose bytes are in other drafts, and whether they are
     /// copied from there.
     inside: Vec<Range<u32>>,
-    resolved: AtomicBool,
+    resolved: AtomicU8,
 }
 
 /// Missing bytes in a row.
@@ -205,7 +211,7 @@ impl Draft {
         self.missing.clear();
         self.mates.clear();
         self.inside.clear();
-        *self.resolved.get_mut() = false;
+        *self.resolved.get_mut() = NO;
     }
 
     /// Makes this a draft of `bytes`, which are at `start` in the output.
@@ -246,10 +252,8 @@ impl Draft {
     /// which of these has its byte: that is where the number at the source
     /// leads to. So the number of steps does not grow from draft to draft.
     /// `spare` is memory for that.
-    fn link(&mut self, base: usize, spare: &mut Vec<Missing>) {
-        let sources: Vec<_> = self
-            .mates
-            .iter()
+    fn link(&mut self, base: usize, spare: &mut Vec<Missing>, ways: &mut Vec<Way>) {
+        let sources: Vec<_> = (self.mates.iter())
             .filter_map(|draft| Source::new(draft))
             .collect();
         if self.places.is_empty() {
@@ -259,108 +263,113 @@ impl Draft {
         for (number, place) in (0..).zip(&mut self.places[..BYTES]) {
             *place = number;
         }
+        let places = &mut self.places[BYTES..self.used];
+        for (number, place) in (own + BYTES as u32..).zip(places) {
+            *place = number;
+        }
         if sources.is_empty() {
-            self.places[BYTES..self.used]
-                .iter_mut()
-                .zip(own + BYTES as u32..)
-                .for_each(|(place, number)| *place = number);
             return;
         }
+        let starts: Vec<_> = sources.iter().map(|source| source.start).collect();
+        let source = |from: usize| -> usize {
+            let before = starts.iter().map(|start| usize::from(*start <= from));
+            before.sum::<usize>() - 1
+        };
+
+        // Sorts the runs, without branches: those from before the set are
+        // left, the others are taken out.
+        let count = self.missing.len();
         spare.clear();
-        // As in [`Self::find`], the runs go through some steps: get the
+        spare.resize(count, Missing::default());
+        ways.clear();
+        ways.resize(count, Way::default());
+        let (mut left, mut taken) = (0, 0);
+        for run in &self.missing {
+            let from = self.start - run.offset as usize;
+            let len = usize::from(run.len);
+            // Few have a part before the set and one in it.
+            let part = base.saturating_sub(from).min(len);
+            spare[left] = Missing {
+                len: part as u16,
+                ..*run
+            };
+            left += usize::from(part > 0);
+            let from = from.max(base);
+            let source = source(from);
+            ways[taken] = Way {
+                source: source as u32,
+                at: (from - starts[source]) as u32,
+                to: run.number + part as u16,
+                len: (len - part) as u16,
+            };
+            taken += usize::from(part < len);
+        }
+        spare.truncate(left);
+        mem::swap(&mut self.missing, spare);
+
+        // As in [`Self::find`], the others go through some steps: get the
         // numbers, the places of these, and copy them.
-        let mut ways = [None; 3 * AHEAD];
-        for index in 0..self.missing.len() + 2 * AHEAD {
-            if let Some(run) = self.missing.get(index) {
-                let from = self.start - run.offset as usize;
-                let inside = from + usize::from(run.len) > base;
-                ways[index % ways.len()] = inside.then(|| {
-                    let from = from.max(base);
-                    let source = sources
-                        .iter()
-                        .rev()
-                        .take_while(|source| source.start > from);
-                    let source = sources.len() - 1 - source.count();
-                    let at = from - sources[source].start;
-                    let numbers = &sources[source].numbers;
-                    prefetch(&numbers[at..]);
-                    prefetch(numbers.get(at + CHUNK..).unwrap_or_default());
-                    (source, at)
-                });
+        let ways = &ways[..taken];
+        for index in 0..taken + 2 * AHEAD {
+            if let Some(way) = ways.get(index) {
+                let numbers = &sources[way.source as usize].numbers[way.at as usize..];
+                prefetch(numbers);
+                prefetch(numbers.get(CHUNK..).unwrap_or_default());
             }
-            if let Some(index) = index.checked_sub(AHEAD)
-                && index < self.missing.len()
-                && let Some((source, at)) = ways[index % ways.len()]
-            {
-                let source = &sources[source];
-                let len = usize::from(self.missing[index].len);
-                for number in source.numbers[at..].iter().take(len).step_by(8) {
+            if let Some(way) = index.checked_sub(AHEAD).and_then(|index| ways.get(index)) {
+                let source = &sources[way.source as usize];
+                let numbers = source.numbers[way.at as usize..].iter();
+                for number in numbers.take(usize::from(way.len)).step_by(8) {
                     prefetch(&source.places[usize::from(*number)..]);
                 }
             }
-            let Some(index) = index.checked_sub(2 * AHEAD) else {
-                continue;
-            };
-            let mut run = self.missing[index];
-            let way = ways[index % ways.len()];
-            let before = base.saturating_sub(self.start - run.offset as usize);
-            let before = run.len.min(before as u16);
-            let before = if way.is_none() { run.len } else { before };
-            if before > 0 {
-                spare.push(Missing { len: before, ..run });
-                let numbers =
-                    usize::from(run.number)..usize::from(run.number) + usize::from(before);
-                let from = own + u32::from(run.number);
-                for (place, number) in self.places[numbers].iter_mut().zip(from..) {
-                    *place = number;
+            if let Some(index) = index.checked_sub(2 * AHEAD) {
+                let way = ways[index];
+                let (to, len) = (usize::from(way.to), usize::from(way.len));
+                match self.inside.last_mut() {
+                    Some(last) if last.end as usize == to => last.end += len as u32,
+                    _ => self.inside.push(to as u32..(to + len) as u32),
                 }
-                run.offset -= u32::from(before);
-                run.number += before;
-                run.len -= before;
-            }
-            let Some((mut source, mut at)) = way else {
-                continue;
-            };
-            let mut to = usize::from(run.number);
-            let end = to + usize::from(run.len);
-            match self.inside.last_mut() {
-                Some(last) if last.end as usize == to => last.end = end as u32,
-                _ => self.inside.push(to as u32..end as u32),
-            }
-            while to < end {
-                let from = &sources[source];
-                let count = (end - to).min(from.numbers.len() - at);
-                let numbers = &from.numbers[at..at + count];
-                for (place, number) in self.places[to..to + count].iter_mut().zip(numbers) {
-                    *place = from.places[usize::from(*number)];
-                }
-                to += count;
-                (source, at) = (source + 1, 0);
+                way.copy(&sources, &mut self.places);
             }
         }
-        mem::swap(&mut self.missing, spare);
     }
 
-    /// Copies the bytes that are in other drafts of the set from there. All
-    /// of them are known. Threads that do this at the same time write the
-    /// same bytes.
-    fn resolve(&self) {
-        if self.inside.is_empty() || self.resolved.load(Ordering::Acquire) {
-            return;
+    /// Whether the list has all bytes, once all of them are known.
+    fn is_resolved(&self) -> bool {
+        self.inside.is_empty() || self.resolved.load(Ordering::Acquire) == DONE
+    }
+
+    /// Copies the bytes that are in other drafts of the set from there, if no
+    /// thread has begun with that. All of them are known. Returns whether the
+    /// list has them now.
+    fn resolve(&self) -> bool {
+        if self.is_resolved() {
+            return true;
         }
-        let lists: Vec<&[AtomicU8; LIST]> = (self.mates.iter())
-            .filter_map(|draft| draft.list.first_chunk())
-            .collect();
+        let begun = self
+            .resolved
+            .compare_exchange(NO, BEGUN, Ordering::Relaxed, Ordering::Relaxed);
+        if begun.is_err() {
+            return false;
+        }
+        let lists = self.lists();
         for numbers in &self.inside {
             let numbers = numbers.start as usize..numbers.end as usize;
             let places = &self.places[numbers.clone()];
             for (byte, place) in self.list[numbers].iter().zip(places) {
-                let list = lists[(place >> 16) as usize];
-                let from = &list[usize::from(*place as u16)];
-                byte.store(from.load(Ordering::Relaxed), Ordering::Relaxed);
+                byte.store(follow(&lists, *place), Ordering::Relaxed);
             }
         }
-        self.resolved.store(true, Ordering::Release);
+        self.resolved.store(DONE, Ordering::Release);
+        true
+    }
+
+    /// The lists of the drafts of the set up to this one.
+    fn lists(&self) -> Vec<&[AtomicU8; LIST]> {
+        let lists = self.mates.iter().map(|draft| &draft.list);
+        let lists = lists.chain([&self.list]);
+        lists.filter_map(|list| list.first_chunk()).collect()
     }
 
     /// The drafts before it in its set, which it does not need any longer.
@@ -443,8 +452,8 @@ impl Draft {
         // bytes, or its numbers; get what these stand for; copy that.
         let missing = &self.missing[runs];
         let from = |run: &Missing| self.start - run.offset as usize;
-        let mut places = [Place::Missing; 2 * AHEAD];
-        for index in 0..missing.len() + 2 * AHEAD - 1 {
+        let mut places = [Place::Missing; 3 * AHEAD];
+        for index in 0..missing.len() + 3 * AHEAD - 1 {
             if let Some(run) = missing.get(index) {
                 let place = earlier.place(from(run));
                 place.prefetch();
@@ -455,7 +464,12 @@ impl Draft {
             {
                 places[index % places.len()].prefetch_list();
             }
-            if let Some(index) = index.checked_sub(2 * AHEAD - 1) {
+            if let Some(index) = index.checked_sub(2 * AHEAD)
+                && index < missing.len()
+            {
+                places[index % places.len()].prefetch_linked();
+            }
+            if let Some(index) = index.checked_sub(3 * AHEAD - 1) {
                 let run = missing[index];
                 let number = usize::from(run.number);
                 let out = &self.list[number..number + usize::from(run.len)];
@@ -467,9 +481,16 @@ impl Draft {
     /// Writes the bytes from `from` in the output on to `out`. All of them
     /// are in the draft, and none is missing any more.
     pub(super) fn look_up(&self, from: usize, out: &mut [u8]) {
-        self.resolve();
-        if let Some(list) = self.list.first_chunk() {
-            look_up(list, &self.numbers[from - self.start..], out);
+        let numbers = &self.numbers[from - self.start..][..out.len()];
+        if !self.resolve()
+            && let Some(places) = self.places.first_chunk::<LIST>()
+        {
+            let lists = self.lists();
+            for (byte, number) in out.iter_mut().zip(numbers) {
+                *byte = follow(&lists, places[usize::from(*number)]);
+            }
+        } else if let Some(list) = self.list.first_chunk() {
+            look_up(list, numbers, out);
         }
     }
 }
@@ -560,14 +581,60 @@ pub(super) fn link(
         .flat_map(|last| last.mates.iter().chain([last]));
     let mut mates: Vec<_> = mates.cloned().collect();
     let count = mates.len();
+    let mut ways = Vec::new();
     for mut draft in drafts {
         draft.mates.extend_from_slice(&mates);
         let base = mates.first().map_or(draft.start, |first| first.start);
-        draft.link(base, spare);
+        draft.link(base, spare, &mut ways);
         draft.sort(base, spare);
         mates.push(Arc::new(draft));
     }
     mates.split_off(count)
+}
+
+/// Numbers of a draft whose bytes are in another one of its set.
+#[derive(Clone, Copy, Default)]
+struct Way {
+    /// The index of that draft, and the place in it.
+    source: u32,
+    at: u32,
+    /// The first of the numbers, and how many there are.
+    to: u16,
+    len: u16,
+}
+
+impl Way {
+    /// Copies the places of the bytes to `places`.
+    #[inline(always)]
+    fn copy(self, sources: &[Source<'_>], places: &mut [u32]) {
+        let (mut index, mut at) = (self.source as usize, self.at as usize);
+        let (to, len) = (usize::from(self.to), usize::from(self.len));
+        let source = &sources[index];
+        if len <= CHUNK
+            && let Some(numbers) = source.numbers[at..].first_chunk::<CHUNK>()
+            && let Some(places) = places[to..].first_chunk_mut::<CHUNK>()
+        {
+            // Always the same steps for the short ones, which are most.
+            let new: [u32; CHUNK] =
+                array::from_fn(|index| source.places[usize::from(numbers[index])]);
+            for (index, (place, new)) in places.iter_mut().zip(new).enumerate() {
+                *place = if index < len { new } else { *place };
+            }
+            return;
+        }
+        let mut done = 0;
+        while done < len {
+            let source = &sources[index];
+            let count = (len - done).min(source.numbers.len() - at);
+            let numbers = &source.numbers[at..at + count];
+            let places = places[to + done..].iter_mut();
+            for (place, number) in places.zip(numbers) {
+                *place = source.places[usize::from(*number)];
+            }
+            done += count;
+            (index, at) = (index + 1, 0);
+        }
+    }
 }
 
 /// A draft from which another one of its set takes bytes.
@@ -592,6 +659,8 @@ impl<'a> Source<'a> {
 pub(super) struct Earlier<'a, 'o> {
     pieces: &'a [&'o [u8; PIECE]],
     drafts: Vec<Known<'a>>,
+    /// The lists of all drafts of the sets of these, set by set.
+    lists: Vec<&'a [AtomicU8; LIST]>,
 }
 
 /// A draft whose bytes are all known.
@@ -601,39 +670,71 @@ struct Known<'a> {
     end: usize,
     numbers: &'a [u16],
     list: &'a [AtomicU8; LIST],
+    /// The places of the bytes if the list does not have all of them, and
+    /// where the lists of the set start.
+    places: Option<(&'a [u32; LIST], usize)>,
 }
 
 impl<'a, 'o> Earlier<'a, 'o> {
     pub(super) fn new(pieces: &'a [&'o [u8; PIECE]], drafts: &'a [Arc<Draft>]) -> Self {
         // The threads count the uses of a draft next to its fields, so
         // these are read only once.
-        let known = drafts.iter().filter_map(|draft| {
-            draft.resolve();
-            Some(Known {
+        let mut known = Vec::with_capacity(drafts.len());
+        let mut lists = Vec::new();
+        // The draft before, and where the lists of its set start.
+        let mut last: Option<(&Arc<Draft>, usize)> = None;
+        for draft in drafts {
+            let Some(list) = draft.list.first_chunk() else {
+                continue;
+            };
+            let mut places = None;
+            if draft.is_resolved() {
+                last = None;
+            } else {
+                let mate = draft.mates.last().zip(last);
+                let first = match mate {
+                    Some((mate, (last, first))) if Arc::ptr_eq(mate, last) => {
+                        lists.push(list);
+                        first
+                    }
+                    _ => {
+                        let first = lists.len();
+                        lists.extend(draft.lists());
+                        first
+                    }
+                };
+                last = Some((draft, first));
+                places = draft.places.first_chunk().map(|places| (places, first));
+            }
+            known.push(Known {
                 start: draft.start,
                 end: draft.end,
                 numbers: &draft.numbers,
-                list: draft.list.first_chunk()?,
-            })
-        });
+                list,
+                places,
+            });
+        }
         Self {
             pieces,
-            drafts: known.collect(),
+            drafts: known,
+            lists,
         }
     }
 
     /// Where the bytes from `from` on are.
     #[inline(always)]
-    fn place(&self, from: usize) -> Place<'a> {
+    fn place(&self, from: usize) -> Place<'_> {
         if let Some(piece) = self.pieces.get(from / PIECE) {
-            let piece: &'o [u8; PIECE] = piece;
             return Place::Piece(&piece[from % PIECE..]);
         }
         let mut drafts = self.drafts.iter().rev();
         match drafts.find(|draft| draft.start <= from) {
             Some(draft) if from < draft.end => {
                 let numbers = &draft.numbers[from - draft.start..draft.end - draft.start];
-                Place::Draft(numbers, draft.list)
+                match draft.places {
+                    None => Place::Draft(numbers, draft.list),
+                    Some((places, first)) => Place::Linked(numbers, places, &self.lists[first..]),
+                }
             }
             _ => Place::Missing,
         }
@@ -641,7 +742,7 @@ impl<'a, 'o> Earlier<'a, 'o> {
 
     /// Writes the bytes from `from` on, which start at `place`, to `out`.
     #[inline(always)]
-    fn read(&self, mut place: Place<'a>, mut from: usize, mut out: &[AtomicU8]) {
+    fn read<'s>(&'s self, mut place: Place<'s>, mut from: usize, mut out: &[AtomicU8]) {
         loop {
             let count = place.read(out);
             if count == out.len() {
@@ -662,6 +763,8 @@ enum Place<'a> {
     Piece(&'a [u8]),
     /// In a draft: their numbers, to its end, and its list.
     Draft(&'a [u16], &'a [AtomicU8; LIST]),
+    /// In drafts of a set: the numbers, their places, and the lists.
+    Linked(&'a [u16], &'a [u32; LIST], &'a [&'a [AtomicU8; LIST]]),
     /// They are not known.
     Missing,
 }
@@ -672,7 +775,7 @@ impl Place<'_> {
     fn prefetch(self) {
         match self {
             Self::Piece(bytes) => prefetch(bytes),
-            Self::Draft(numbers, _) => {
+            Self::Draft(numbers, _) | Self::Linked(numbers, ..) => {
                 prefetch(numbers);
                 prefetch(numbers.get(CHUNK - 1..).unwrap_or_default());
             }
@@ -683,8 +786,19 @@ impl Place<'_> {
     /// Gets what the first number stands for to the cache.
     #[inline(always)]
     fn prefetch_list(self) {
-        if let Self::Draft(&[number, ..], list) = self {
-            prefetch(&list[usize::from(number)]);
+        match self {
+            Self::Draft(&[number, ..], list) => prefetch(&list[usize::from(number)]),
+            Self::Linked(&[number, ..], places, _) => prefetch(&places[usize::from(number)]),
+            _ => {}
+        }
+    }
+
+    /// Gets the byte at the place of the first number to the cache.
+    #[inline(always)]
+    fn prefetch_linked(self) {
+        if let Self::Linked(&[number, ..], places, lists) = self {
+            let place = places[usize::from(number)];
+            prefetch(&lists[(place >> 16) as usize][usize::from(place as u16)]);
         }
     }
 
@@ -706,10 +820,24 @@ impl Place<'_> {
                 }
                 numbers.len().min(out.len())
             }
+            Self::Linked(numbers, places, lists) => {
+                for (out, number) in out.iter().zip(numbers) {
+                    let byte = follow(lists, places[usize::from(*number)]);
+                    out.store(byte, Ordering::Relaxed);
+                }
+                numbers.len().min(out.len())
+            }
             // There is no way out of this but to leave the bytes.
             Self::Missing => out.len(),
         }
     }
+}
+
+/// The byte at a place of a draft whose set has `lists`.
+#[inline(always)]
+fn follow(lists: &[&[AtomicU8; LIST]], place: u32) -> u8 {
+    let list = lists[(place >> 16) as usize];
+    list[usize::from(place as u16)].load(Ordering::Relaxed)
 }
 
 /// Writes the bytes that `numbers` stand for to `out`.
