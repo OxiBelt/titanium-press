@@ -8,8 +8,10 @@
 //! of 4 MiB is made of several segments, a segment of several smaller
 //! blocks. Independent blocks have no history before their start.
 
+mod chain;
 mod fast;
 mod level;
+mod optimal;
 mod sequence;
 #[cfg(test)]
 mod tests;
@@ -22,6 +24,7 @@ use crate::checksum::Xxh32;
 
 use fast::Fast;
 pub use level::Level;
+use optimal::Optimal;
 use sequence::{Sequences, bound, put_run};
 
 /// The input after which the parser starts over.
@@ -133,13 +136,15 @@ trait Parser {
 enum AnyParser {
     Fast(Fast<13>),
     Wide(Fast<16>),
+    Optimal(Optimal),
 }
 
 impl AnyParser {
     fn new(level: Level) -> Self {
         match level.get() {
             1 => Self::Fast(Fast::new()),
-            _ => Self::Wide(Fast::new()),
+            2 => Self::Wide(Fast::new()),
+            level => Self::Optimal(Optimal::new(1 << (level - 2))),
         }
     }
 
@@ -147,6 +152,7 @@ impl AnyParser {
         match self {
             Self::Fast(parser) => parser,
             Self::Wide(parser) => parser,
+            Self::Optimal(parser) => parser,
         }
     }
 }

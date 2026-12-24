@@ -156,6 +156,46 @@ fn short_inputs_at_every_level() {
 }
 
 #[test]
+fn no_match_starts_in_the_last_bytes_of_a_block() {
+    // The second time, the match for the first part ends where the one for
+    // the rest of it may start or not: 9 to 13 bytes before the end.
+    let first = &b"ABCDEFGHIJ"[..];
+    for rest in 4..=8 {
+        let rest = &b"klmnopqr"[..rest];
+        let parts = [
+            &[0; 200][..],
+            first,
+            b"!?HIJ",
+            rest,
+            b"#",
+            first,
+            rest,
+            b"12345",
+        ];
+        for level in levels() {
+            check(&parts.concat(), &level.into(), &[]);
+        }
+    }
+    // Many blocks of words, which overlap a lot.
+    let mut random = Random(13);
+    let words: Vec<Vec<u8>> = (0..60)
+        .map(|_| {
+            let len = 2 + random.below(9);
+            (0..len).map(|_| b'a' + random.below(6) as u8).collect()
+        })
+        .collect();
+    for _ in 0..400 {
+        let mut data = Vec::new();
+        for _ in 0..20 + random.below(60) {
+            data.extend_from_slice(&words[random.below(words.len())]);
+        }
+        for level in [1, 3, 5, 12].map(|level| Level::new(level).unwrap()) {
+            check(&data, &level.into(), &[]);
+        }
+    }
+}
+
+#[test]
 fn every_block_size_and_link() {
     let data = mixed((1 << 20) + (3 << 16) + 77, 2);
     // One level of each kind.

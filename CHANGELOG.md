@@ -7,7 +7,7 @@ published crate of the workspace (docs/Maintenance.md#releases).
 ## Unreleased
 
 - `titanium-press`: `lz4::compress` and the streaming `lz4::Encoder` write
-  LZ4 frames at two fast levels. `lz4::EncodeOptions` chooses the level, the
+  LZ4 frames at 12 levels. `lz4::EncodeOptions` chooses the level, the
   block size, linked blocks and the checksums.
 - `titanium-press-e2e`: the peer compresses and decompresses `lz4`, so the
   Docker matrix runs its scenarios against the `lz4` tool.

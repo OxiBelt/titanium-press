@@ -1,5 +1,4 @@
-//! Hash chains over the last 64 KiB, and levels 3 to 9, which search them
-//! where a longer match could pay.
+//! Hash chains over the last 64 KiB, which levels 3 to 12 search.
 
 use alloc::boxed::Box;
 use alloc::vec;
