@@ -18,6 +18,10 @@ use crate::brotli::encode::level::Level;
 /// there on.
 const GROUPS: [usize; 2] = [16, 32];
 
+/// Fewer literals than this save less with contexts than these take in the
+/// header.
+const LEAST_WITH_CONTEXTS: usize = 128;
+
 /// All literal contexts, each in a group of its own.
 const EVERY_LITERAL_CONTEXT: [u8; LITERAL_CONTEXTS] = {
     let mut groups = [0; LITERAL_CONTEXTS];
@@ -83,9 +87,9 @@ impl Writer {
     fn literals_in_one_pass(&mut self, literals: Literals<'_>, level: Level, effort: Effort) {
         let mut groups = [0; LITERAL_CONTEXTS];
         let mut mode = None;
-        if level.get() >= 5 {
+        if level.get() >= 5 && literals.count >= LEAST_WITH_CONTEXTS {
             let most = GROUPS[usize::from(level.get() >= 7)];
-            let grouping = self.contexts.choose(literals, most);
+            let grouping = self.contexts.choose(literals, &self.planner, most);
             groups = grouping.group_of;
             // Without a second group, the contexts would only take time.
             mode = (groups != [0; LITERAL_CONTEXTS]).then_some(grouping.mode);
@@ -94,6 +98,8 @@ impl Writer {
         self.planner.divide_quickly(one_pass(level, literals.count));
         if mode.is_some() {
             number_literals(&mut self.planner, literals, mode, &groups);
+        } else if self.planner.has_one_block() {
+            return;
         }
         let [other, _] = &mut self.others;
         self.planner.code(&groups, effort, &mut self.tools, other);
@@ -153,6 +159,9 @@ impl Writer {
             .extend(commands.map(|&symbol| numbers[usize::from(symbol)]));
         if level.get() < 10 {
             planner.divide_quickly(one_pass(level, self.symbols.commands.len()));
+            if planner.has_one_block() {
+                return;
+            }
             planner.code(&[], effort, &mut self.tools, &mut self.others[0]);
         } else {
             let search = Search {

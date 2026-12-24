@@ -60,6 +60,11 @@ impl Planner {
             .run(&self.symbols, self.used.len(), tuning, &mut self.split);
     }
 
+    /// Whether the last division left the symbols as they were.
+    pub(super) const fn has_one_block(&self) -> bool {
+        self.split.type_count == 1
+    }
+
     /// Divides the symbols, which have no contexts yet, into blocks in many
     /// rounds.
     pub(super) fn divide(&mut self, rounds: Rounds) {

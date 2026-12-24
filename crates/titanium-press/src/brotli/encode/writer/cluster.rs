@@ -80,29 +80,6 @@ impl Table {
         }
     }
 
-    /// Removes the symbols that do not occur in any item, so that all rows
-    /// get shorter.
-    pub(super) fn remove_unused(&mut self) {
-        let width = self.width;
-        let mut occurs = alloc::vec![0; width];
-        for row in self.counts.chunks_exact(width) {
-            for (occurs, &count) in occurs.iter_mut().zip(row) {
-                *occurs |= count;
-            }
-        }
-        let used: Vec<usize> = (0..width).filter(|&symbol| occurs[symbol] != 0).collect();
-        // A row moves to the front, in place.
-        let mut kept = 0;
-        for row in 0..self.stats.len() {
-            for &symbol in &used {
-                self.counts[kept] = self.counts[row * width + symbol];
-                kept += 1;
-            }
-        }
-        self.counts.truncate(kept);
-        self.width = used.len();
-    }
-
     /// Adds the counts of item `from` to those of item `to`.
     fn join(&mut self, to: usize, from: usize) {
         for i in 0..self.width {

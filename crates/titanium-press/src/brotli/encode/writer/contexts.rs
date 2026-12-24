@@ -6,6 +6,7 @@ use core::ops::Range;
 use super::super::command::Command;
 use super::cluster::{Clusters, Table};
 use super::cost::{BIT, Stats};
+use super::plan::Planner;
 use crate::brotli::context::{LITERAL, LITERAL_CONTEXTS};
 
 /// The literals of a meta-block with the bytes in front of each.
@@ -59,21 +60,26 @@ pub(super) struct ContextChooser {
 }
 
 impl ContextChooser {
-    /// Chooses the mode and at most `most` groups.
-    pub(super) fn choose(&mut self, literals: Literals<'_>, most: usize) -> Grouping {
+    /// Chooses the mode and at most `most` groups for literals that
+    /// `planner` has started with.
+    pub(super) fn choose(
+        &mut self,
+        literals: Literals<'_>,
+        planner: &Planner,
+        most: usize,
+    ) -> Grouping {
         let stride = literals.count / SAMPLE + 1;
         self.take_sample(literals, stride);
         let mut best = (u64::MAX, 0);
         for mode in 0..LITERAL.len() {
-            self.count(literals.data, mode, MODE_PART, stride);
+            self.count(literals, planner, mode, stride * MODE_PART);
             let cost = self.table.stats.iter().map(Stats::cost).sum();
             if cost < best.0 {
                 best = (cost, mode);
             }
         }
         let (_, mode) = best;
-        self.count(literals.data, mode, 1, stride);
-        self.table.remove_unused();
+        self.count(literals, planner, mode, stride);
         self.clusters.run(&mut self.table, 8 * BIT, most);
         let left = &self.clusters.left;
         let group = |name: u16| left.iter().position(|&n| n == name).unwrap_or(0) as u8;
@@ -105,26 +111,37 @@ impl ContextChooser {
         }
     }
 
-    /// Counts the literals of each context with a mode, in one of `part`
-    /// pieces of the sample.
-    fn count(&mut self, data: &[u8], mode: usize, part: usize, stride: usize) {
-        self.table.reset(256, 1);
+    /// Counts the literals of each context with a mode, in the part of the
+    /// sample that has one of `stride` pieces of all.
+    fn count(&mut self, literals: Literals<'_>, planner: &Planner, mode: usize, stride: usize) {
+        let data = literals.data;
+        let numbers = planner.numbers.as_slice();
+        let width = planner.width();
+        self.table.reset(width, 1);
         self.table.push_empty(LITERAL_CONTEXTS);
+        let Table { counts, stats, .. } = &mut self.table;
+        // With few literals, most counts stay 0.
+        let few = literals.count / stride < counts.len() / 8;
+        // So the descriptions of the prefix codes keep their weight.
+        let weight = stride as u32;
+        let part = stride / (literals.count / SAMPLE + 1);
         let [last_table, second_table] = &LITERAL[mode];
-        let counts = self.table.counts.as_mut_slice();
         for piece in self.sample.iter().step_by(part) {
             let before = |distance| piece.start.checked_sub(distance).map_or(0, |at| data[at]);
             let [mut last, mut second] = [before(1), before(2)];
             for &byte in &data[piece.clone()] {
                 let id = last_table[usize::from(last)] | second_table[usize::from(second)];
-                counts[usize::from(id) << 8 | usize::from(byte)] += 1;
+                let row = usize::from(id);
+                let count = &mut counts[row * width + usize::from(numbers[usize::from(byte)])];
+                if few {
+                    stats[row].add(*count, weight);
+                }
+                *count += weight;
                 (last, second) = (byte, last);
             }
         }
-        // So the descriptions of the prefix codes keep their weight.
-        for count in counts {
-            *count *= (stride * part) as u32;
+        if !few {
+            self.table.update_stats();
         }
-        self.table.update_stats();
     }
 }
