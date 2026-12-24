@@ -12,6 +12,7 @@
 //! | zlib | [`zlib::Decoder`] | [`zlib::Encoder`] |
 //! | gzip | [`gzip::Decoder`] | [`gzip::Encoder`] |
 //! | Zstandard | [`zstd::Decoder`] | [`zstd::Encoder`] |
+//! | Brotli | [`brotli::Decoder`] | not yet |
 //! | bzip2 | [`bzip2::Decoder`] | [`bzip2::Encoder`] |
 //!
 //! With the `tokio` feature, so do the decoders and encoders of a
@@ -44,7 +45,7 @@ use alloc::vec::Vec;
 use crate::deflate::{self, DecodeError, Progress};
 #[cfg(feature = "tokio")]
 use crate::pool;
-use crate::{bzip2, gzip, zlib, zstd};
+use crate::{brotli, bzip2, gzip, zlib, zstd};
 
 mod sealed {
     /// Keeps the traits to the types of this crate.
@@ -147,6 +148,7 @@ decode!(deflate::Inflater, []);
 decode!(zlib::Decoder, []);
 decode!(gzip::Decoder, [accepts_input]);
 decode!(zstd::Decoder, [accepts_input]);
+decode!(brotli::Decoder, []);
 decode!(bzip2::Decoder, [accepts_input]);
 #[cfg(feature = "tokio")]
 decode!(pool::ContextDecoder, [accepts_input]);
