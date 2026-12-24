@@ -6,6 +6,8 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: `checksum::Xxh32` is xxHash32 with the seed 0, the
+  checksum of LZ4 frames.
 - `titanium-press`: the `brotli` module decodes and encodes Brotli (RFC
   7932), one-shot (`brotli::decompress`, `brotli::compress`) and streaming
   (`brotli::Decoder`, `brotli::Encoder`, also behind the `stream` traits and
