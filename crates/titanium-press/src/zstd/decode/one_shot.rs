@@ -11,13 +11,17 @@ use crate::zstd::frame::{BLOCK_HEADER, Block, BlockKind, Frame, Header, Parsed, 
 use crate::zstd::{Dictionary, FormatError};
 
 /// The room for output that is made at once, at most: 64 MiB, or 16 times
-/// the input if that is more. A frame that decodes to more makes it grow.
+/// the input if that is more. An input that decodes to more makes it grow.
 const ROOM: usize = 64 << 20;
 
 /// The least length of an input for which room is made at once if the size
 /// of the content is not known. The blocks of a shorter one are decoded
 /// first, which tells how much they need.
 const GUESS_MIN: usize = 4 << 10;
+
+/// The room up to which a failed allocation ends the program, like that of
+/// any vector. More than this is only a guess, and less will do.
+const SURE: usize = 1 << 20;
 
 /// Decodes all frames of `input`, and leaves out skippable ones.
 ///
@@ -67,6 +71,7 @@ fn decompress_all(
         dictionary,
         blocks: BlockDecoder::new(),
     };
+    decoder.reserve();
     loop {
         match next_header(&mut decoder.at, input, options)? {
             Header::Frame(frame) => decoder.frame(&frame)?,
@@ -217,11 +222,6 @@ impl OneShot<'_> {
             later: false,
         };
         let start = self.len;
-        let rest = &self.input[self.at..];
-        if frame.content_size.is_some() || rest.len() >= GUESS_MIN {
-            self.reserve(size_max(rest, frame));
-        }
-
         let mut hash = Xxh64::new();
         loop {
             let header = self.take(BLOCK_HEADER)?;
@@ -309,37 +309,74 @@ impl<'a> OneShot<'a> {
         Ok(bytes)
     }
 
-    /// Makes room for `size` bytes that are expected, within limits.
-    fn reserve(&mut self, size: u64) {
+    /// Makes room for all bytes that are expected, within limits.
+    fn reserve(&mut self) {
         let limit = self.options.max_output.unwrap_or(u64::MAX);
-        let size = size.min(limit.saturating_sub(self.len as u64));
+        let size = size_max(self.input).min(limit);
         let most = ROOM.max(self.input.len().saturating_mul(16));
         let size = usize::try_from(size).map_or(most, |size| size.min(most));
-        let len = self.len.saturating_add(size).saturating_add(SLACK);
-        if len <= self.out.len() {
-            return;
-        }
-        if self.out.is_empty() {
-            // Memory that is zero already is not written.
-            self.out = alloc::vec![0; len];
-        } else {
-            self.out.resize(len.max(2 * self.len), 0);
-        }
+        self.out = zeroed(size.saturating_add(SLACK));
     }
 
     /// Makes room for `size` more bytes and what may be written after them.
     fn grow(&mut self, size: usize) {
         let len = self.len + size + SLACK;
         if len > self.out.len() {
-            self.out.resize(len.max(2 * self.len), 0);
+            // Twice the output so far, if there is as much memory.
+            let twice = len.max(self.len.saturating_mul(2));
+            let more = twice - self.out.len();
+            let enough = self.out.try_reserve_exact(more).is_ok();
+            self.out.resize(if enough { twice } else { len }, 0);
         }
     }
 }
 
-/// An upper bound of what the blocks at the start of `input` decode to,
-/// from their headers. It is only for reserving memory: where they are
-/// malformed, it ends.
-fn size_max(input: &[u8], frame: &Frame) -> u64 {
+/// A zeroed vector of `size` bytes, or of fewer if the system does not have
+/// that many. Memory that is zero already is not written here.
+fn zeroed(mut size: usize) -> Vec<u8> {
+    while size > SURE {
+        let mut probe = Vec::<u8>::new();
+        let result = probe.try_reserve_exact(size);
+        // Keeps the compiler from leaving the allocation out.
+        core::hint::black_box(&probe);
+        if result.is_ok() {
+            break;
+        }
+        size /= 2;
+    }
+    alloc::vec![0; size]
+}
+
+/// An upper bound of what `input` decodes to, from the headers of its
+/// frames and blocks. It is only for reserving memory: where they are
+/// malformed, it ends, and it leaves out a short end of the input if the
+/// size of its content is not known.
+fn size_max(input: &[u8]) -> u64 {
+    let mut size = 0_u64;
+    let mut rest = input;
+    while let Ok(Parsed::Header(header, len)) = read_header(rest) {
+        rest = &rest[len..];
+        let skipped = match header {
+            Header::Skippable(len) => usize::try_from(len).ok(),
+            Header::Frame(frame) => {
+                let (most, len) = frame_max(rest, &frame);
+                if frame.content_size.is_some() || rest.len() >= GUESS_MIN {
+                    size = size.saturating_add(most);
+                }
+                Some(len)
+            }
+        };
+        let Some(next) = skipped.and_then(|len| rest.get(len..)) else {
+            break;
+        };
+        rest = next;
+    }
+    size
+}
+
+/// An upper bound of what the blocks at the start of `input` decode to, and
+/// the length of the frame from there on.
+fn frame_max(input: &[u8], frame: &Frame) -> (u64, usize) {
     let block_max = frame.block_max();
     let mut size = 0;
     let mut rest = input;
@@ -356,8 +393,34 @@ fn size_max(input: &[u8], frame: &Frame) -> u64 {
         };
         rest = next;
         if block.last {
+            rest = rest.get(4 * usize::from(frame.checksum)..).unwrap_or(&[]);
             break;
         }
     }
-    frame.content_size.map_or(size, |content| content.min(size))
+    let size = frame.content_size.map_or(size, |content| content.min(size));
+    (size, input.len() - rest.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_expected_size_covers_all_frames() {
+        // A raw block of 5 bytes, once with the size of the content.
+        let known = b"\x28\xB5\x2F\xFD\x20\x05\x29\x00\x00hello";
+        let unknown = b"\x28\xB5\x2F\xFD\x00\x00\x29\x00\x00hello";
+        let skippable = b"\x50\x2A\x4D\x18\x02\x00\x00\x00\xFF\xFF";
+        assert_eq!(size_max(known), 5);
+        // Too short for a guess.
+        assert_eq!(size_max(unknown), 0);
+        let input = [&unknown[..], skippable, known, unknown, known].concat();
+        // The first frame is far enough from the end of a long input.
+        let mut long = input.clone();
+        long.resize(GUESS_MIN + input.len(), 0);
+        assert_eq!(size_max(&input), 10);
+        assert_eq!(size_max(&long), 20);
+        // A block that claims too much ends the walk.
+        assert_eq!(size_max(b"\x28\xB5\x2F\xFD\x20\x05\xFF\xFF\xFF"), 0);
+    }
 }

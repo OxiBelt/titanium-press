@@ -247,8 +247,10 @@ other, and skips skippable ones. Its modules:
   really has, and an error is the same however the input is split.
 
 The history of a one-shot call is its output. Memory for that is reserved
-from the size in the frame header, but never more than the headers of the
-blocks allow, and no more than 64 MiB or 16 times the input at once.
+once, from the sizes in the headers of all frames, but never more than the
+headers of the blocks allow, and no more than 64 MiB or 16 times the input.
+That is a guess: if the system does not have as much, the call takes less,
+and the output grows with the blocks.
 
 Blocks decode to at most 128 KiB, or the window if that is smaller; both
 decoders refuse larger ones, matches that reach farther back than the
