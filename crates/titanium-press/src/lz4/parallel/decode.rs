@@ -58,6 +58,9 @@ const MEMORY: usize = 1 << 21;
 /// The maps of linked jobs that may wait for the window before them, for
 /// each thread. More than one for each only do if one takes very long.
 const MAPS: usize = 4;
+/// So many threads decode about as fast as one computes the checksum of the
+/// content, or not quite.
+const THREADS_PER_CHECKSUM: u128 = 8;
 /// The bytes that a thread copies at a time to join the pieces.
 const COPY: usize = 1 << 20;
 
@@ -75,8 +78,8 @@ const COPY: usize = 1 << 20;
 /// than one. If the blocks are far shorter than their maximum, a few threads
 /// can even be slower than [`decompress`]. If a frame has a checksum of its
 /// content, that has to be computed from the first byte to the last. One
-/// thread does it while the others decode, but no number of threads makes it
-/// faster.
+/// thread does it while the others decode. No number of threads makes that
+/// faster, so not many are started then.
 ///
 /// If the lengths in the frames do not tell where the output of a thread
 /// belongs, it is copied there at the end. So the call can hold the output
@@ -136,7 +139,7 @@ pub(in crate::lz4) fn decode(
     let limit = options.max_output.map_or(usize::MAX, |limit| {
         usize::try_from(limit).unwrap_or(usize::MAX)
     });
-    let threads = threads.min(jobs().count());
+    let threads = threads.min(jobs().count()).min(of_use(jobs()));
     let threads = threads.min(at_a_time(jobs(), limit));
     if threads < 2 {
         return decompress(input, options);
@@ -190,6 +193,24 @@ fn places<'a>(
     });
     let room = room.map_or(0, |room| room.min(limit));
     zeroed(room, besides).unwrap_or_default()
+}
+
+/// The most threads that are of use for these jobs. The front computes the
+/// checksum of the content of a frame, unless it is a small one. Threads that
+/// are faster than that only push the output out of the cache before it.
+fn of_use<'a>(jobs: impl Iterator<Item = &'a Job>) -> usize {
+    let (mut work, mut front) = (0u128, 0u128);
+    for job in jobs {
+        // A scout goes over linked blocks first.
+        work += job.room as u128 * if job.linked { 2 } else { 1 };
+        if job.frame.is_some_and(|header| header.content_checksum) {
+            front += job.room as u128;
+        }
+    }
+    let threads = (work * THREADS_PER_CHECKSUM).checked_div(front);
+    threads.map_or(usize::MAX, |threads| {
+        usize::try_from(threads).unwrap_or(usize::MAX)
+    })
 }
 
 /// What the threads share.

@@ -221,6 +221,31 @@ fn damage_after_a_known_window_is_found() {
 }
 
 #[test]
+fn a_checksum_of_the_content_keeps_few_threads_busy() {
+    let data = mixed(1_000_000, 29);
+    let threads = |linked_blocks, content_checksum| {
+        let options = EncodeOptions {
+            block_size: BlockSize::KiB64,
+            linked_blocks,
+            content_checksum,
+            ..EncodeOptions::default()
+        };
+        let stream = compress(&data, &options);
+        // The jobs are blocks, or whole frames.
+        [1, 1 << 30].map(|job_room| {
+            let items = scan(&stream.repeat(3), true, job_room);
+            of_use(items.iter().filter_map(Item::job))
+        })
+    };
+    for linked_blocks in [false, true] {
+        assert_eq!(threads(linked_blocks, false), [usize::MAX; 2]);
+    }
+    assert_eq!(threads(false, true), [8, usize::MAX]);
+    // The first job of each frame needs no scout.
+    assert_eq!(threads(true, true), [15, usize::MAX]);
+}
+
+#[test]
 fn a_panic_ends_the_call() {
     let options = EncodeOptions {
         block_size: BlockSize::KiB64,

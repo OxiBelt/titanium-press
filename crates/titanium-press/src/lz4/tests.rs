@@ -571,6 +571,34 @@ fn matches_stay_in_their_history() {
 }
 
 #[test]
+fn long_blocks_take_several_steps() {
+    let mut random = Random(41);
+    let data: Vec<u8> = (0..400_000).map(|_| random.below(256) as u8).collect();
+    let mut frames = Frames::default();
+    frames.begin(Header {
+        block_size: BlockSize::MiB1,
+        block_checksums: true,
+        content_checksum: true,
+        ..Header::default()
+    });
+    frames.stored(&data);
+    frames.sequence(&data[..200_000], Some((MAX_DISTANCE, 300_000)));
+    frames.sequence(&data[..70_000], Some((1, 200_000)));
+    frames.sequence(b"12345", None);
+    frames.end_block();
+    frames.end();
+    let expected = Ok(frames.data.clone());
+    check(&frames.stream, DecodeOptions::default(), &expected);
+    for limit in [131_071, 131_072, 131_073, 400_000, 531_072, 1_170_004] {
+        let options = DecodeOptions {
+            max_output: Some(limit),
+            ..DecodeOptions::default()
+        };
+        check(&frames.stream, options, &Err(DecodeError::OutputLimit));
+    }
+}
+
+#[test]
 fn damaged_frames_give_the_same_result_in_any_split() {
     let mut random = Random(99);
     for header in headers() {

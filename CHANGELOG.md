@@ -6,6 +6,8 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: the LZ4 decoders are faster on frames with checksums and
+  long blocks.
 - `titanium-press`: `lz4::decompress_parallel` also decodes frames of linked
   blocks on several threads.
 - `titanium-press`: `lz4::decompress_parallel` decodes one input on several

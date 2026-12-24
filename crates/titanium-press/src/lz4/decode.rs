@@ -9,6 +9,10 @@ use super::{FormatError, Header};
 use crate::checksum::Xxh32;
 use crate::deflate::{DecodeError, HistoryPolicy, Progress, Status, Window, WindowTransfer};
 
+/// A long block is decoded in steps of this much output, so that the
+/// checksums find the data of each step in the cache.
+const STEP: usize = 1 << 17;
+
 /// The bit of a block size that says that the data is stored as it is.
 pub(super) const STORED: u32 = 1 << 31;
 
@@ -234,7 +238,7 @@ impl Core {
                 }
                 State::Stored(left) => {
                     let free = out.len() - *op;
-                    let n = left.min(free).min(input.len() - *ip);
+                    let n = left.min(STEP).min(free).min(input.len() - *ip);
                     let data = &input[*ip..*ip + n];
                     out[*op..*op + n].copy_from_slice(data);
                     *ip += n;
@@ -243,6 +247,9 @@ impl Core {
                     self.add(data, data);
                     if n < left {
                         self.state = State::Stored(left - n);
+                        if n == STEP {
+                            continue;
+                        }
                         return Ok(if n == free {
                             Status::NeedsOutput
                         } else {
@@ -254,12 +261,15 @@ impl Core {
                 State::Compressed => {
                     let from = (*ip, *op);
                     let block = &mut self.block;
-                    let status = block.run(input, ip, out, op, &mut self.reach, window)?;
+                    let end = out.len().min(*op + STEP);
+                    let part = &mut out[..end];
+                    let status = block.run(input, ip, part, op, &mut self.reach, window)?;
                     self.add(&input[from.0..*ip], &out[from.1..*op]);
-                    if let Some(status) = status {
-                        return Ok(status);
+                    match status {
+                        None => self.end_block(),
+                        Some(Status::NeedsOutput) if end < out.len() => {}
+                        Some(status) => return Ok(status),
                     }
-                    self.end_block();
                 }
                 State::BlockChecksum => {
                     let Some(expected) = self.field.read(input, ip) else {
