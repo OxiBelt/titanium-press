@@ -71,6 +71,12 @@ impl BlockDecoder {
         }
     }
 
+    /// The repeat offsets for the next block.
+    #[cfg(feature = "std")]
+    pub(crate) const fn offsets(&self) -> [u32; 3] {
+        self.offsets
+    }
+
     /// Decodes the literals and the tables of `block`, which may decode to
     /// `size_max` bytes at most.
     pub(crate) fn prepare<'a>(

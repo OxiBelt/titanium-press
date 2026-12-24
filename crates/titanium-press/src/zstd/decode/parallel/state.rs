@@ -19,7 +19,11 @@ const RUNS: usize = if cfg!(fuzzing) { 8 } else { 1 << 10 };
 /// Threads look for the missing bytes of so many groups at the same time.
 const EARLY: usize = 4;
 
-/// What does not change.
+/// Up to this many threads, the first group that waits is left for the
+/// output: with few threads that saves more than the others lose by waiting.
+const FEW: usize = 4;
+
+/// What does not depend on the blocks.
 #[derive(Clone, Copy)]
 pub(super) struct Plan {
     /// The most bytes that the frame may decode to.
@@ -33,6 +37,16 @@ pub(super) struct Plan {
     pub(super) ahead: usize,
     /// Whether the first group that waits is left for the output.
     pub(super) leave: bool,
+}
+
+impl Plan {
+    /// Adapts it to `threads` threads, of which there may be more later.
+    pub(super) const fn set_threads(&mut self, threads: usize) {
+        // Some more portions than threads, so that none has to wait for the
+        // group before its own.
+        self.ahead = threads + threads / 4 + 2;
+        self.leave = threads <= FEW;
+    }
 }
 
 /// What a thread does next.
@@ -187,7 +201,7 @@ impl<'o> Task<'o> {
 }
 
 pub(super) struct State<'i, 'o> {
-    plan: Plan,
+    pub(super) plan: Plan,
     /// The end of the last portion that is known.
     pub(super) front: Front<'i>,
 
@@ -242,7 +256,9 @@ pub(super) struct State<'i, 'o> {
     waiting: usize,
     called: usize,
     pub(super) looking: usize,
-    pub(super) panicked: bool,
+    /// All threads end now: one of them has panicked, or nobody needs the
+    /// output.
+    pub(super) quit: bool,
 }
 
 /// Blocks that a thread has taken.
@@ -360,7 +376,7 @@ impl<'i, 'o> State<'i, 'o> {
             waiting: 0,
             called: 0,
             looking: 0,
-            panicked: false,
+            quit: false,
         }
     }
 
@@ -369,7 +385,7 @@ impl<'i, 'o> State<'i, 'o> {
         let end = self.end.as_ref();
         let filled = self.full.is_empty() && end.is_some_and(|end| end.parts.is_empty());
         let last = self.is_last() && filled && !self.hashing && !self.may_hash();
-        self.panicked || last
+        self.quit || last
     }
 
     /// Whether all bytes are known that will be.
@@ -437,7 +453,7 @@ impl<'i, 'o> State<'i, 'o> {
     /// The number of threads that would find work, and whether others wait for
     /// some of it.
     pub(super) fn count(&self) -> (usize, bool) {
-        if self.panicked {
+        if self.quit {
             return (0, false);
         }
         let searches = self.searches().map(|(.., runs)| runs.len().div_ceil(RUNS));
@@ -481,7 +497,7 @@ impl<'i, 'o> State<'i, 'o> {
 
     /// Takes work that others wait for, if there is any.
     pub(super) fn next_urgent(&mut self) -> Option<Urgent<'i, 'o>> {
-        if self.panicked {
+        if self.quit {
             return None;
         }
         if self.may_write()
@@ -516,7 +532,7 @@ impl<'i, 'o> State<'i, 'o> {
 
     /// Takes what is best to do next, if there is anything.
     pub(super) fn next(&mut self) -> Option<Work<'i, 'o>> {
-        if self.panicked {
+        if self.quit {
             return None;
         }
         if let Some(work) = self.next_urgent() {

@@ -6,12 +6,13 @@
 
 mod common;
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 
 use common::text;
 use titanium_press::deflate::DecodeError;
 use titanium_press::zstd::{
-    DecodeOptions, Encoder, FormatError, Level, compress, decompress, decompress_parallel,
+    DecodeOptions, EncodeOptions, Encoder, FormatError, Level, compress, compress_with, decompress,
+    decompress_parallel,
 };
 
 /// Decodes `frame` on one thread, and checks that several give the same.
@@ -87,6 +88,169 @@ fn small_blocks_and_several_frames() {
     frames.extend(compress(b"the end", Level::DEFAULT));
     let expected = [&data[..], &data, b"the end"].concat();
     assert!(decode(&frames, &options).unwrap() == expected);
+}
+
+/// Frames of `size` bytes, each with its size and a checksum.
+fn frames(data: &[u8], size: u64) -> Vec<u8> {
+    let builder = Encoder::builder().frame_size(NonZeroU64::new(size));
+    let mut encoder = builder.checksum(true).build(Level::DEFAULT);
+    let mut frames = Vec::new();
+    encoder.write(data, &mut frames);
+    encoder.finish(&mut frames);
+    frames
+}
+
+#[test]
+fn frames_that_stand_alone() {
+    let options = DecodeOptions::default();
+    let data = mixed(3_600_000);
+    // Many for each thread, some, and fewer than there are threads.
+    for size in [30_000, 262_144, 600_000, 900_000, 2_500_000] {
+        assert!(decode(&frames(&data, size), &options).unwrap() == data);
+        let encode = EncodeOptions {
+            frame_size: NonZeroU64::new(size),
+            ..Level::FASTEST.into()
+        };
+        let frames = compress_with(&data, &encode);
+        assert!(decode(&frames, &options).unwrap() == data, "{size}");
+    }
+}
+
+#[test]
+fn frames_of_all_kinds() {
+    let options = DecodeOptions::default();
+    let data = mixed(1_000_000);
+    let known = frames(&data, 300_000);
+    // Some that do not say how long they are, of any length, are in between.
+    let skippable = b"\x50\x2A\x4D\x18\x03\0\0\0abc";
+    let small = flushed(&data[..1000], Level::FASTEST, 90);
+    let large = flushed(&data, Level::FASTEST, 200_000);
+    let empty = compress(b"", Level::DEFAULT);
+    let parts = [
+        (&empty[..], 0),
+        (&known, data.len()),
+        (skippable, 0),
+        (&small, 1000),
+        (&known, data.len()),
+        (&empty, 0),
+        (&large, data.len()),
+        (&known, data.len()),
+        (skippable, 0),
+        (&empty, 0),
+    ];
+    let mut input = Vec::new();
+    let mut expected = Vec::new();
+    for (frames, len) in parts {
+        input.extend(frames);
+        expected.extend(&data[..len]);
+        assert!(decode(&input, &options).unwrap() == expected);
+    }
+    let first = DecodeOptions {
+        multi_frame: false,
+        ..options
+    };
+    assert_eq!(decode(&input, &first), Err(DecodeError::TrailingData));
+}
+
+#[test]
+fn errors_and_limits_with_several_frames() {
+    let options = DecodeOptions::default();
+    let data = mixed(1_600_000);
+    let mut input = frames(&data, 270_000);
+    let len = input.len();
+    for step in 1..20 {
+        let at = len * step / 20 + step;
+        for bits in [1, 0x80] {
+            input[at] ^= bits;
+            assert!(decode(&input, &options).is_err(), "{at} {bits}");
+            input[at] ^= bits;
+        }
+        // Not at the end of a frame.
+        assert_eq!(decode(&input[..at], &options), Err(DecodeError::Truncated));
+    }
+    let size = data.len() as u64;
+    for limit in [0, 269_999, 270_000, 600_000, 1_350_000, size - 1, size] {
+        let options = DecodeOptions {
+            max_output: Some(limit),
+            ..options
+        };
+        let result = decode(&input, &options);
+        if limit == size {
+            assert!(result.unwrap() == data);
+        } else {
+            assert_eq!(result, Err(DecodeError::OutputLimit));
+        }
+    }
+    // It also counts what comes before the frames that go together.
+    let more = [&flushed(&data[..1000], Level::FASTEST, 300), &input[..]].concat();
+    for limit in [size + 999, size + 1000] {
+        let options = DecodeOptions {
+            max_output: Some(limit),
+            ..options
+        };
+        let expected = if limit < size + 1000 {
+            Err(DecodeError::OutputLimit)
+        } else {
+            Ok(limit as usize)
+        };
+        assert_eq!(decode(&more, &options).map(|output| output.len()), expected);
+    }
+    // The window of the last frame is too large. It is a single segment, so
+    // that is the size of its content.
+    let window = DecodeOptions {
+        max_window: 300_000,
+        ..options
+    };
+    input.extend(compress(&data[..300_001], Level::DEFAULT));
+    let error = FormatError::WindowTooLarge;
+    assert_eq!(decode(&input, &window), Err(DecodeError::Zstd(error)));
+    // Not a frame, and a skippable one that is as long as it can be.
+    for (rest, error) in [
+        (&b"no frame"[..], DecodeError::TrailingData),
+        (b"\x50\x2A\x4D\x18\xFF\xFF\xFF\xFF", DecodeError::Truncated),
+    ] {
+        input.truncate(len);
+        input.extend(rest);
+        assert_eq!(decode(&input, &options), Err(error));
+    }
+}
+
+#[test]
+fn the_limit_comes_before_a_wrong_size() {
+    // The frame has more than the 1,000,000 bytes that it tells of.
+    let mut frame = compress(&mixed(1_800_000), Level::FASTEST);
+    frame[6..10].copy_from_slice(&1_000_000_u32.to_le_bytes());
+    for (limit, error) in [
+        (900_000, DecodeError::OutputLimit),
+        (1_000_000, DecodeError::Zstd(FormatError::ContentSize)),
+    ] {
+        let options = DecodeOptions {
+            max_output: Some(limit),
+            ..DecodeOptions::default()
+        };
+        assert_eq!(decode(&frame, &options), Err(error));
+    }
+}
+
+#[test]
+fn a_match_from_before_the_window() {
+    let data = mixed(1_000_000);
+    let mut frame = flushed(&data, Level::FASTEST, data.len());
+    // 512 KiB, and then 128 KiB, which is less than some matches need.
+    assert_eq!(frame[5], 9 << 3);
+    frame[5] = 7 << 3;
+    let result = decode(&frame, &DecodeOptions::default());
+    assert_eq!(result, Err(DecodeError::DistanceTooFarBack));
+}
+
+#[test]
+fn many_frames_for_more_output_than_there_is_room() {
+    // There is room for 64 MiB at first. These are 100 frames of 1 MiB.
+    let zeros = compress(&vec![0; 1 << 20], Level::FASTEST);
+    let options = DecodeOptions::default();
+    let output = decode(&zeros.repeat(100), &options).unwrap();
+    assert_eq!(output.len(), 100 << 20);
+    assert!(output.iter().all(|byte| *byte == 0));
 }
 
 #[test]

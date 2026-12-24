@@ -32,10 +32,13 @@ mod state;
 mod target;
 mod walk;
 
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 use core::{hint, mem};
+use std::panic::resume_unwind;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
 use std::time::Instant;
 
 use group::{Before, Worker, draft, write};
@@ -47,9 +50,9 @@ pub(super) use walk::Walk;
 
 use super::block::Start;
 use super::literals::Code;
-use super::sequences::{FIRST_OFFSETS, Tables};
+use super::sequences::Tables;
 use crate::checksum::Xxh64;
-use crate::deflate::parallel::{lock, on_threads};
+use crate::deflate::parallel::lock;
 use crate::zstd::FormatError;
 
 /// About how many bytes a portion decodes to, at least: a full block. What a
@@ -62,10 +65,6 @@ const PORTION: usize = if cfg!(fuzzing) { 4 << 10 } else { 128 << 10 };
 /// headers do not tell how little they decode to.
 pub(super) const PER_THREAD: usize = 2 * PORTION;
 pub(super) const INPUT_PER_THREAD: usize = if cfg!(fuzzing) { 16 } else { 4 << 10 };
-
-/// Up to this many threads, the first group that waits is left for the
-/// output: with few threads that saves more than the others lose by waiting.
-const FEW: usize = 4;
 
 /// So many threads look for new work for so long before they wait.
 const LOOKING: usize = 4;
@@ -81,18 +80,7 @@ pub(super) struct Front<'i> {
     pub(super) place: Place,
 }
 
-impl<'i> Front<'i> {
-    /// The start of a frame whose first block is at `at`.
-    pub(super) fn new(input: &'i [u8], at: usize, block_max: usize) -> Self {
-        Self {
-            walk: Walk::new(input, at, block_max),
-            place: Place {
-                start: 0,
-                offsets: FIRST_OFFSETS,
-            },
-        }
-    }
-
+impl Front<'_> {
     /// What the next block starts with.
     pub(super) fn start(&self) -> Result<Start, FormatError> {
         let mut start = Start {
@@ -128,6 +116,11 @@ pub(super) struct Checksum {
 /// far as possible. `out` starts with the frame, and has its bytes up to
 /// `front`. The checksum gets most of the new bytes, if there is one.
 ///
+/// Again and again, this asks `more` how many more threads to start, with how
+/// far it is and the number of threads, to which it adds them. If the system
+/// does not give that many, the others do the work. If there is no answer,
+/// nobody needs the output, and all threads end with what they are doing.
+///
 /// If the output does not have the room for the next blocks, the result is
 /// the size that it needs.
 pub(super) fn decode(
@@ -135,27 +128,53 @@ pub(super) fn decode(
     checksum: &mut Option<Checksum>,
     out: &mut [u8],
     limits: Limits,
-    threads: usize,
+    threads: &mut usize,
+    more: impl Fn(&Front<'_>, usize) -> Option<usize>,
 ) -> Option<usize> {
-    let plan = Plan {
+    let mut plan = Plan {
         size: limits.size,
         room: out.len(),
         portion: PORTION,
-        // Some more than there are threads, so that none has to wait for the
-        // group before its own.
-        ahead: threads + threads / 4 + 2,
-        leave: threads <= FEW,
+        ahead: 0,
+        leave: false,
     };
+    plan.set_threads(*threads);
     let state = State::new(plan, *front, *checksum, out);
     let run = Run::new(state, limits.window, plan.portion);
-    on_threads(threads, || run.work());
+    thread::scope(|scope| {
+        let start = |_| {
+            let work = || run.work(|state| state);
+            thread::Builder::new().spawn_scoped(scope, work).ok()
+        };
+        let mut others: Vec<_> = (1..*threads).map_while(start).collect();
+        run.work(|mut state| {
+            let count = more(&state.front, *threads);
+            state.quit |= count.is_none();
+            let count = count.unwrap_or(0);
+            if count == 0 {
+                return state;
+            }
+            *threads += count;
+            state.plan.set_threads(*threads);
+            drop(state);
+            others.extend((0..count).map_while(start));
+            lock(&run.state)
+        });
+        for other in others {
+            if let Err(panic) = other.join() {
+                resume_unwind(panic);
+            }
+        }
+    });
 
     let state = run.state.into_inner();
     let state = state.unwrap_or_else(PoisonError::into_inner);
     *front = state.front;
     *checksum = state.checksum;
-    state.needed
+    state.needed.filter(|_| !state.quit)
 }
+
+type Guard<'r, 'i, 'o> = MutexGuard<'r, State<'i, 'o>>;
 
 /// The decoding of the blocks.
 struct Run<'i, 'o> {
@@ -183,14 +202,15 @@ impl<'i, 'o> Run<'i, 'o> {
         }
     }
 
-    /// Works until there is nothing left.
-    fn work(&self) {
+    /// Works until there is nothing left. Calls `pause` before each step.
+    fn work<'r>(&'r self, mut pause: impl FnMut(Guard<'r, 'i, 'o>) -> Guard<'r, 'i, 'o>) {
         let alarm = Alarm(self);
         let mut worker = Worker::new();
         let mut before = Before::default();
         let mut looked = false;
         let mut state = lock(&self.state);
         loop {
+            state = pause(state);
             if let Some(work) = state.next() {
                 before.update(&state.pieces);
                 self.release(state);
@@ -225,7 +245,7 @@ impl<'i, 'o> Run<'i, 'o> {
     }
 
     /// Gives the state back, and calls threads for the work that is left.
-    fn release(&self, mut state: MutexGuard<'_, State<'i, 'o>>) {
+    fn release(&self, mut state: Guard<'_, 'i, 'o>) {
         let (count, urgent) = state.count();
         self.urgent.store(urgent, Ordering::Relaxed);
         self.ready.store(count > 0, Ordering::Relaxed);
@@ -256,7 +276,7 @@ impl<'i, 'o> Run<'i, 'o> {
         work: Work<'i, 'o>,
         worker: &mut Worker,
         before: &mut Before<'o>,
-    ) -> MutexGuard<'_, State<'i, 'o>> {
+    ) -> Guard<'_, 'i, 'o> {
         match work {
             Work::Decode(number, blocks, memory) => {
                 let size = 2 * self.portion;
@@ -301,11 +321,7 @@ impl<'i, 'o> Run<'i, 'o> {
     }
 
     /// Does `work`, and returns the state with the result.
-    fn step_urgent(
-        &self,
-        work: Urgent<'i, 'o>,
-        before: &mut Before<'o>,
-    ) -> MutexGuard<'_, State<'i, 'o>> {
+    fn step_urgent(&self, work: Urgent<'i, 'o>, before: &mut Before<'o>) -> Guard<'_, 'i, 'o> {
         match work {
             Urgent::Write(group, place, mut end) => {
                 let drafts = end.fill();
@@ -336,7 +352,7 @@ struct Alarm<'r, 'i, 'o>(&'r Run<'i, 'o>);
 
 impl Drop for Alarm<'_, '_, '_> {
     fn drop(&mut self) {
-        lock(&self.0.state).panicked = true;
+        lock(&self.0.state).quit = true;
         self.0.wake.notify_all();
     }
 }
@@ -344,11 +360,14 @@ impl Drop for Alarm<'_, '_, '_> {
 #[cfg(test)]
 mod tests {
     use alloc::vec::Vec;
+    use core::cell::Cell;
 
     use super::*;
+    use crate::zstd::decode::crew::tests::sample;
     use crate::zstd::decode::execute::SLACK;
+    use crate::zstd::decode::sequences::FIRST_OFFSETS;
     use crate::zstd::frame::{Header, Parsed, read_header};
-    use crate::zstd::{DecodeOptions, Encoder, Level, decompress};
+    use crate::zstd::{DecodeOptions, Encoder, Level, compress, decompress};
 
     /// Blocks with a literal and a match of 131,071 bytes: one with the last
     /// offset, and one with an offset of about 2^27, which is too far.
@@ -357,13 +376,76 @@ mod tests {
     /// A block of 30,000 equal bytes, enough to end a portion.
     const EQUAL: &[u8] = b"\x82\xA9\x03\x07";
 
-    /// Does the steps of `threads` threads in any order. When all that were
-    /// taken are done, there has to be a new one, or nothing left.
-    fn run(run: &Run<'_, '_>, threads: usize, below: &mut impl FnMut(usize) -> usize) {
+    /// The start of the blocks of `frame`, and its window.
+    fn start(frame: &[u8]) -> (Front<'_>, usize) {
+        let Ok(Parsed::Header(Header::Frame(header), start)) = read_header(frame) else {
+            unreachable!("the header is not damaged");
+        };
+        let front = Front {
+            walk: Walk::new(frame, start, header.block_max()),
+            place: Place {
+                start: 0,
+                offsets: FIRST_OFFSETS,
+            },
+        };
+        (front, header.window as usize)
+    }
+
+    #[test]
+    fn threads_that_join_later() {
+        let data = sample(3_000_000);
+        let frame = compress(&data, Level::FASTEST);
+        for (first, most) in [(1, 2), (1, 7), (2, 4), (4, 5)] {
+            let (mut front, window) = start(&frame);
+            let size = data.len();
+            let limits = Limits { size, window };
+            let mut out = alloc::vec![0; size + SLACK];
+            // Another one before each step, up to so many.
+            let joined = Cell::new(0);
+            let more = |_: &Front<'_>, threads| {
+                let more = usize::from(threads < most);
+                joined.set(joined.get() + more);
+                Some(more)
+            };
+            let mut threads = first;
+            let needed = decode(&mut front, &mut None, &mut out, limits, &mut threads, more);
+            assert_eq!((needed, threads), (None, first + joined.get()));
+            assert!(joined.get() > 0 && front.walk.ended);
+            assert!(out[..size] == data);
+        }
+    }
+
+    #[test]
+    fn a_run_that_nobody_needs_ends() {
+        let data = sample(3_000_000);
+        let frame = compress(&data, Level::FASTEST);
+        let (mut front, window) = start(&frame);
+        let size = data.len();
+        let mut out = alloc::vec![0; size + SLACK];
+        let steps = Cell::new(0);
+        let more = |_: &Front<'_>, _| {
+            steps.set(steps.get() + 1);
+            (steps.get() < 5).then_some(0)
+        };
+        let limits = Limits { size, window };
+        let needed = decode(&mut front, &mut None, &mut out, limits, &mut 1, more);
+        assert_eq!((needed, steps.get()), (None, 5));
+        assert!(!front.walk.ended);
+    }
+
+    /// Does the steps of `threads` threads, and of some more later on, in any
+    /// order. When all that were taken are done, there has to be a new one,
+    /// or nothing left.
+    fn run(run: &Run<'_, '_>, mut threads: usize, below: &mut impl FnMut(usize) -> usize) {
         let mut worker = Worker::new();
         let mut taken = Vec::new();
         loop {
             let mut state = lock(&run.state);
+            if below(100) == 0 {
+                threads += below(4);
+                state.plan.ahead += below(4);
+                state.plan.leave &= below(2) > 0;
+            }
             let more = taken.is_empty() || taken.len() < threads && below(3) > 0;
             if more && let Some(work) = state.next() {
                 let mut before = Before::default();
@@ -433,16 +515,13 @@ mod tests {
                 5 => frame.truncate(at),
                 _ => {}
             }
-            let Ok(Parsed::Header(Header::Frame(header), start)) = read_header(&frame) else {
-                unreachable!("the header is not damaged");
-            };
+            let (mut front, window) = start(&frame);
             let expected = decompress(&frame, &DecodeOptions::default());
             let size = expected.as_ref().map_or(4 << 20, Vec::len);
             let mut out = alloc::vec![0; size + SLACK];
             // The output may have to grow soon after that place.
             let near = size.min(place + below(1 << 20));
             let mut room = [size, near][below(2)] + SLACK;
-            let mut front = Front::new(&frame, start, header.block_max());
             let mut checksum = Some(Checksum {
                 hash: Xxh64::new(),
                 len: 0,
@@ -458,7 +537,7 @@ mod tests {
             loop {
                 plan.room = room;
                 let state = State::new(plan, front, checksum, &mut out[..room]);
-                let threads_run = Run::new(state, header.window as usize, plan.portion);
+                let threads_run = Run::new(state, window, plan.portion);
                 run(&threads_run, threads, &mut below);
                 let state = threads_run.state.into_inner();
                 let state = state.unwrap_or_else(PoisonError::into_inner);

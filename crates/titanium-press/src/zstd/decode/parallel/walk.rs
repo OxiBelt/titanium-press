@@ -64,18 +64,26 @@ impl<'i> Walk<'i> {
         let mut blocks = Vec::new();
         let mut expected = 0;
         while !self.ended && expected < size && blocks.len() < BLOCKS {
-            let (header, rest) = self.input.get(self.at..)?.split_first_chunk()?;
-            let block = Block::read(*header, self.block_max).ok()?;
-            let content = rest.get(..block.payload())?;
-            expected += match block.kind {
-                BlockKind::Raw | BlockKind::Rle => block.size,
-                BlockKind::Compressed => self.compressed(content)?,
-            };
-            self.at += BLOCK_HEADER + block.payload();
-            self.ended = block.last;
+            let (block, content, size) = self.one()?;
+            expected += size;
             blocks.push((block, content));
         }
         Some(Blocks { start, blocks })
+    }
+
+    /// Takes the next block, and returns it with its content and about how
+    /// many bytes it decodes to, or `None` if it is malformed.
+    pub(in crate::zstd::decode) fn one(&mut self) -> Option<(Block, &'i [u8], usize)> {
+        let (header, rest) = self.input.get(self.at..)?.split_first_chunk()?;
+        let block = Block::read(*header, self.block_max).ok()?;
+        let content = rest.get(..block.payload())?;
+        let expected = match block.kind {
+            BlockKind::Raw | BlockKind::Rle => block.size,
+            BlockKind::Compressed => self.compressed(content)?,
+        };
+        self.at += BLOCK_HEADER + block.payload();
+        self.ended = block.last;
+        Some((block, content, expected))
     }
 
     /// Notes the tables of a compressed block, and returns about how many
