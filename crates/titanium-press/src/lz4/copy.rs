@@ -2,7 +2,7 @@
 
 /// Copies a match within `out` exactly (`distance <= op`). The source may
 /// overlap the destination, which repeats the last `distance` bytes.
-pub(super) fn copy_exact(out: &mut [u8], op: usize, distance: usize, len: usize) {
+pub(super) fn copy_exact<T: Copy>(out: &mut [T], op: usize, distance: usize, len: usize) {
     let from = op - distance;
     let mut done = 0;
     while done < len {
@@ -14,10 +14,11 @@ pub(super) fn copy_exact(out: &mut [u8], op: usize, distance: usize, len: usize)
     }
 }
 
-/// Copies `N` bytes, whose number the compiler knows: two moves.
+/// Copies `N` elements, whose number the compiler knows: two moves for each
+/// vector.
 #[inline(always)]
-fn copy_chunk<const N: usize>(out: &mut [u8], from: usize, to: usize) {
-    let mut chunk = [0; N];
+pub(super) fn copy_chunk<T: Copy + Default, const N: usize>(out: &mut [T], from: usize, to: usize) {
+    let mut chunk = [T::default(); N];
     chunk.copy_from_slice(&out[from..from + N]);
     out[to..to + N].copy_from_slice(&chunk);
 }
@@ -29,12 +30,12 @@ pub(super) fn copy_short(out: &mut [u8], op: usize, distance: usize, len: usize)
     debug_assert!(len <= 18);
     let from = op - distance;
     if distance >= 16 {
-        copy_chunk::<16>(out, from, op);
-        copy_chunk::<2>(out, from + 16, op + 16);
+        copy_chunk::<_, 16>(out, from, op);
+        copy_chunk::<_, 2>(out, from + 16, op + 16);
     } else if distance >= 8 {
-        copy_chunk::<8>(out, from, op);
-        copy_chunk::<8>(out, from + 8, op + 8);
-        copy_chunk::<2>(out, from + 16, op + 16);
+        copy_chunk::<_, 8>(out, from, op);
+        copy_chunk::<_, 8>(out, from + 8, op + 8);
+        copy_chunk::<_, 2>(out, from + 16, op + 16);
     } else {
         copy_near(out, op, distance, len);
     }
@@ -55,7 +56,7 @@ pub(super) fn copy_match(out: &mut [u8], op: usize, distance: usize, len: usize)
     }
     let mut done = 0;
     while done < len {
-        copy_chunk::<16>(out, from + done, op + done);
+        copy_chunk::<_, 16>(out, from + done, op + done);
         done += 16;
     }
 }
@@ -82,7 +83,7 @@ fn copy_near(out: &mut [u8], op: usize, distance: usize, len: usize) {
     let mut at = op;
     if distance >= 8 {
         while at < end {
-            copy_chunk::<8>(out, at - distance, at);
+            copy_chunk::<_, 8>(out, at - distance, at);
             at += 8;
         }
     } else if len < 64

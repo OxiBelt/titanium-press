@@ -7,12 +7,68 @@ use crate::lz4::encode::tests::mixed;
 use crate::lz4::tests::{Frames, Random};
 use crate::lz4::{BlockSize, EncodeOptions, Encoder, Header, Level, compress};
 
+/// The most output that `options` allow.
+fn limit(options: &DecodeOptions) -> usize {
+    options
+        .max_output
+        .map_or(usize::MAX, |limit| limit as usize)
+}
+
+/// A plan for the jobs in `items` without places in the output.
+fn plan(items: &[Item], most_maps: usize, limit: usize) -> Plan<'_> {
+    let jobs = items.iter().filter_map(Item::job);
+    Plan::new(jobs, &mut [], most_maps, limit)
+}
+
+/// Goes ahead over all jobs that a scout may go over at the moment. Returns
+/// how many that are, and the jobs that are ready to be decoded.
+fn scout<'a>(shared: &Shared<'a>) -> (usize, Vec<Work<'a>>) {
+    let mut scout = Scout::default();
+    let mut scouted = 0;
+    let mut ready = Vec::new();
+    loop {
+        let task = lock(&shared.plan).take();
+        match task {
+            Some(Task::Scout(number, job)) => {
+                shared.scout(&mut scout, number, job);
+                scouted += 1;
+            }
+            Some(Task::Decode(work)) => ready.push(work),
+            None => return (scouted, ready),
+        }
+    }
+}
+
+/// Decodes on this thread alone, in an order that many threads could come to:
+/// the scouts are as far ahead as they can be, and of the jobs that are ready
+/// the last one is decoded first.
+fn decode_last_first(
+    stream: &[u8],
+    options: &DecodeOptions,
+    job_room: usize,
+) -> Result<Vec<u8>, DecodeError> {
+    let limit = limit(options);
+    let items = scan(stream, options.multi_frame, job_room);
+    let plan = plan(&items, usize::MAX, limit);
+    let shared = Shared::new(stream, &items, limit, options.multi_frame, plan);
+    let mut ready = Vec::new();
+    while !shared.stop.load(Ordering::Relaxed) {
+        ready.append(&mut scout(&shared).1);
+        let Some(work) = ready.pop() else { break };
+        shared.decode(work);
+    }
+    let (pieces, total) = shared.end()?;
+    Ok(join(Vec::new(), pieces, total, 1).unwrap())
+}
+
 /// Decodes with jobs of several lengths and compares with one thread.
 fn check(stream: &[u8], options: &DecodeOptions) -> Result<Vec<u8>, DecodeError> {
     let expected = decompress(stream, options);
     for (threads, job_room) in [(2, 1), (3, 100_000), (4, JOB_ROOM)] {
         let result = decode(stream, options, threads, job_room);
         assert!(result == expected, "jobs of {job_room} bytes");
+        let result = decode_last_first(stream, options, job_room);
+        assert!(result == expected, "jobs of {job_room} bytes, last first");
     }
     expected
 }
@@ -49,9 +105,12 @@ fn frames_of_the_encoder_decode_to_their_data() {
 fn short_blocks_move_what_follows() {
     let data = mixed(1_500_000, 22);
     let mut random = Random(23);
-    for content_checksum in [false, true] {
+    for (linked_blocks, content_checksum) in
+        [(false, false), (false, true), (true, false), (true, true)]
+    {
         let mut encoder = Encoder::with_options(EncodeOptions {
             block_size: BlockSize::KiB64,
+            linked_blocks,
             content_checksum,
             ..EncodeOptions::default()
         });
@@ -73,25 +132,26 @@ fn short_blocks_move_what_follows() {
 fn damage_and_limits_give_the_result_of_one_thread() {
     let data = mixed(700_000, 24);
     let mut random = Random(25);
-    let mut stream = Vec::new();
-    let options = EncodeOptions {
-        block_size: BlockSize::KiB64,
-        block_checksums: false,
-        ..EncodeOptions::default()
-    };
     // A large frame, small ones, and one without a content size.
-    for (len, content_size) in [(500_000, true), (100, true), (0, true), (199_900, false)] {
-        let (part, _) = data[data.len() - len..].split_at(len);
-        stream.extend(compress(
-            part,
-            &EncodeOptions {
+    let parts = [(500_000, true), (100, true), (0, true), (199_900, false)];
+    let streams = [false, true].map(|linked_blocks| {
+        let frames = parts.map(|(len, content_size)| {
+            let options = EncodeOptions {
+                block_size: BlockSize::KiB64,
+                block_checksums: false,
+                linked_blocks,
                 content_size,
-                ..options
-            },
-        ));
+                ..EncodeOptions::default()
+            };
+            compress(&data[data.len() - len..], &options)
+        });
+        frames.concat()
+    });
+    for stream in &streams {
+        check(stream, &DecodeOptions::default()).unwrap();
     }
-    check(&stream, &DecodeOptions::default()).unwrap();
-    for round in 0..60 {
+    for round in 0..120 {
+        let stream = &streams[round / 3 % 2];
         let mut damaged = stream.clone();
         for _ in 0..round % 3 {
             let at = random.below(damaged.len());
@@ -107,6 +167,74 @@ fn damage_and_limits_give_the_result_of_one_thread() {
         };
         let _ = check(&damaged, &options);
     }
+}
+
+#[test]
+fn linked_blocks_stay_in_their_frame() {
+    let header = Header {
+        linked_blocks: true,
+        ..Header::default()
+    };
+    // The second block refers to the first one, whose length matters.
+    for (len, distance) in [(10, 14), (10, 15), (70_000, MAX_DISTANCE)] {
+        let mut frames = Frames::default();
+        frames.begin(header);
+        frames.stored(&vec![1; 100_000]);
+        frames.end();
+        frames.begin(header);
+        frames.stored(&mixed(len, 27));
+        frames.sequence(b"abcd", Some((distance, 100)));
+        frames.sequence(b"12345", None);
+        frames.end_block();
+        frames.stored(&[2; 100_000]);
+        frames.end();
+        let result = check(&frames.stream, &DecodeOptions::default());
+        if distance <= len + 4 {
+            assert!(result.is_ok_and(|output| output == frames.data));
+        } else {
+            assert_eq!(result, Err(DecodeError::DistanceTooFarBack));
+        }
+    }
+}
+
+#[test]
+fn damage_after_a_known_window_is_found() {
+    let mut frames = Frames::default();
+    frames.begin(Header {
+        block_size: BlockSize::KiB64,
+        linked_blocks: true,
+        block_checksums: true,
+        ..Header::default()
+    });
+    // After the first block of a job, a scout knows the window.
+    for i in 0..8 {
+        frames.stored(&mixed(1 << 16, 32 + i));
+    }
+    frames.end();
+    let block = 4 + (1 << 16) + 4;
+    for i in 0..8 {
+        let mut damaged = frames.stream.clone();
+        damaged[7 + i * block + 1000] ^= 1;
+        assert!(check(&damaged, &DecodeOptions::default()).is_err());
+    }
+    assert!(check(&frames.stream, &DecodeOptions::default()).is_ok());
+}
+
+#[test]
+fn a_panic_ends_the_call() {
+    let options = EncodeOptions {
+        block_size: BlockSize::KiB64,
+        linked_blocks: true,
+        level: Level::new(9).unwrap(),
+        ..EncodeOptions::default()
+    };
+    let input = compress(&mixed(1_500_000, 28), &options);
+    let items = scan(&input, true, 1);
+    // All blocks but the first few are gone when a thread gets to them.
+    let plan = plan(&items, 100, usize::MAX);
+    let shared = Shared::new(&input[..100_000], &items, usize::MAX, true, plan);
+    let call = AssertUnwindSafe(|| on_threads(4, || shared.work()));
+    assert!(catch_unwind(call).is_err());
 }
 
 #[test]
@@ -131,18 +259,81 @@ fn a_wrong_content_size_only_changes_the_place() {
 }
 
 #[test]
-fn a_panic_ends_the_call() {
+fn linked_jobs_are_ready_once_the_first_one_is_decoded() {
     let options = EncodeOptions {
         block_size: BlockSize::KiB64,
+        linked_blocks: true,
+        level: Level::new(9).unwrap(),
         ..EncodeOptions::default()
     };
-    let input = compress(&mixed(1_500_000, 28), &options);
-    let items = scan(&input, true, 1);
-    // The first block is gone when a thread gets to it. The others wait for
-    // what it makes.
-    let shared = Shared::new(&input[..1000], &items, &mut [], 1, true);
-    let call = AssertUnwindSafe(|| on_threads(4, || shared.work()));
-    assert!(catch_unwind(call).is_err());
+    let stream = compress(&mixed(2_000_000, 30), &options);
+    let items = scan(&stream, true, 100_000);
+    let jobs = items.iter().filter_map(Item::job).count();
+    let shared = |most_maps| {
+        let plan = plan(&items, most_maps, usize::MAX);
+        Shared::new(&stream, &items, usize::MAX, true, plan)
+    };
+    let far = shared(usize::MAX);
+    let (scouted, mut ready) = scout(&far);
+    assert!(scouted > jobs / 2);
+    assert!(ready.len() < jobs / 2);
+    assert!(lock(&far.plan).goes_on());
+    far.decode(ready.swap_remove(0));
+    let (more, rest) = scout(&far);
+    assert_eq!((more, 1 + ready.len() + rest.len()), (0, jobs));
+    // The scouts wait if the decoders cannot keep up.
+    let (scouted, _) = scout(&shared(2));
+    assert!((2..jobs / 2).contains(&scouted));
+}
+
+#[test]
+fn an_error_stops_the_other_threads() {
+    let mut frames = Frames::default();
+    frames.begin(Header {
+        block_size: BlockSize::KiB64,
+        block_checksums: true,
+        ..Header::default()
+    });
+    for _ in 0..4 {
+        frames.stored(&[8; 1 << 16]);
+    }
+    frames.end();
+    let mut stream = frames.stream;
+    stream[200_000] ^= 1;
+    let items = scan(&stream, true, 1);
+    let plan = plan(&items, 0, usize::MAX);
+    let shared = Shared::new(&stream, &items, usize::MAX, true, plan);
+    let (_, mut ready) = scout(&shared);
+    assert_eq!(ready.len(), 4);
+    // It is in the last block. The front has not come to the first one yet.
+    shared.decode(ready.remove(3));
+    assert!(shared.take().is_none());
+    assert_eq!(
+        shared.end().err(),
+        decompress(&stream, &DecodeOptions::default()).err()
+    );
+}
+
+#[test]
+fn a_known_window_makes_the_next_job_ready() {
+    let mut frames = Frames::default();
+    frames.begin(Header {
+        block_size: BlockSize::KiB64,
+        linked_blocks: true,
+        ..Header::default()
+    });
+    for _ in 0..8 {
+        frames.stored(&[7; 1 << 16]);
+    }
+    frames.end();
+    let items = scan(&frames.stream, true, 1);
+    let plan = plan(&items, 1, usize::MAX);
+    let shared = Shared::new(&frames.stream, &items, usize::MAX, true, plan);
+    // A scout finds the window after every other block, without a map. The
+    // last block needs none.
+    let (scouted, ready) = scout(&shared);
+    let ready: Vec<_> = ready.iter().map(|work| work.number).collect();
+    assert_eq!((scouted, ready), (3, vec![0, 2, 4, 6]));
 }
 
 #[test]
@@ -152,51 +343,54 @@ fn the_output_limit_bounds_the_jobs() {
         block_size: BlockSize::KiB64,
         ..Header::default()
     });
-    for _ in 0..4 << 20 >> 16 {
+    for _ in 0..30 {
         frames.sequence(b"a", Some((1, 65_530)));
         frames.sequence(b"12345", None);
         frames.end_block();
     }
     frames.end();
     let stream = &frames.stream;
-    let limit = 200_000;
+    let shared = |items, limit| Shared::new(stream, items, limit, true, plan(items, 0, limit));
 
     // As many jobs at a time as may be needed.
     let items = scan(stream, true, 1);
-    let blocks = Shared::new(stream, &items, &mut [], limit, true);
-    for made in 0..4 {
-        lock(&blocks.queue).made = made << 16;
-        for _ in made..4 {
-            assert!(blocks.take().is_some());
-        }
-        let mut queue = lock(&blocks.queue);
-        assert!(queue.made + queue.under_way > limit as u64);
-        queue.under_way = 0;
+    let blocks = shared(&items, 200_000);
+    let (_, mut ready) = scout(&blocks);
+    assert_eq!(ready.len(), 4);
+    for made in 1..=4 {
+        assert!(lock(&blocks.plan).goes_on());
+        blocks.decode(ready.remove(0));
+        ready.append(&mut scout(&blocks).1);
+        assert_eq!(ready.len(), 4 - made);
     }
-    lock(&blocks.queue).made = 4 << 16;
-    assert!(blocks.take().is_none());
+    assert!(!lock(&blocks.plan).goes_on());
+    assert_eq!(blocks.end().err(), Some(DecodeError::OutputLimit));
 
     // One job that is longer than the limit.
-    let items = scan(stream, true, 1 << 17);
-    let long = Shared::new(stream, &items, &mut [], limit, true);
-    let (_, job, place) = long.take().unwrap();
-    let done = long.run(job, place);
-    assert_eq!((done.piece.bytes().len(), done.error), (200_001, None));
-    assert_eq!(long.end().err(), Some(DecodeError::OutputLimit));
+    let items = scan(stream, true, 1 << 20);
+    let long = shared(&items, 200_000);
+    let (_, ready) = scout(&long);
+    assert_eq!(ready.len(), 1);
+    let (job, window) = (
+        ready[0].job,
+        Window::new(0, HistoryPolicy::Eager, WindowTransfer::Compact),
+    );
+    let done = long.run(job.range.clone(), start(job, 0), &window, None, job.room);
+    assert_eq!((done.len(), done.error), (200_001, None));
 }
 
 #[test]
 fn more_threads_have_more_jobs() {
     let len = 256 << 20;
-    for threads in [2, 63, 64, 128, 10_000, usize::MAX] {
+    for threads in [2, 31, 32, 64, 128, 10_000, usize::MAX] {
         let jobs = len / job_room(len, threads);
         assert!(
             jobs >= threads.min(256),
             "{jobs} jobs for {threads} threads"
         );
     }
-    assert_eq!(job_room(1 << 31, 63), JOB_ROOM);
-    assert_eq!(job_room(1 << 31, 128), 3 * JOB_ROOM);
+    assert_eq!(job_room(1 << 31, 31), JOB_ROOM);
+    assert_eq!(job_room(1 << 31, 64), 3 * JOB_ROOM);
 }
 
 #[test]
@@ -242,6 +436,7 @@ fn all_jobs_have_places_or_none_has() {
         most: room,
         room,
         placed,
+        linked: false,
     };
     let len = |jobs: &[Job], most, limit| places(jobs.iter(), most, limit, 0).len();
     let jobs = [job(10, true), job(20, true)];

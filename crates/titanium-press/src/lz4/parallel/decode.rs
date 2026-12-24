@@ -1,9 +1,11 @@
 //! Decompression on several threads.
 //!
 //! The length of a block comes before it, so all blocks of a frame are found
-//! without decoding them ([`super::scan`]). If they are independent, any
-//! thread can decode any of them. A job is some blocks in a row, or some
-//! small frames.
+//! without decoding them ([`super::scan`]). A job is some blocks in a row,
+//! or some small frames. If the blocks are independent, any thread can
+//! decode any job. If they are linked, a job needs the last 64 KiB of the
+//! output before it. Threads that go ahead find out what those are before
+//! that output is there ([`super::plan`]).
 //!
 //! Where the output of a job starts depends on all blocks before it, which
 //! may be shorter than the header allows. In practice only the last one of
@@ -25,6 +27,7 @@
 #[cfg(test)]
 mod tests;
 
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -34,19 +37,27 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 
+use super::ahead::{Ahead, Scout, WINDOW};
+use super::plan::{Before, Plan, Rest, Task, Work};
 use super::scan::{Item, Job, RATIO, scan};
 use crate::deflate::parallel::{lock, on_threads};
 use crate::deflate::{DecodeError, HistoryPolicy, Status, Window, WindowTransfer};
+use crate::lz4::block::MAX_DISTANCE;
 use crate::lz4::decode::{Core, RESERVE_CAP, grow, zeroed};
 use crate::lz4::{DecodeOptions, decompress};
 
 /// The output of a job, unless its blocks are longer.
 const JOB_ROOM: usize = if cfg!(fuzzing) { 1 << 12 } else { 1 << 20 };
 /// So many threads for each [`JOB_ROOM`] more in a job.
-const THREADS_PER_ROOM: usize = 64;
+const THREADS_PER_ROOM: usize = 32;
 /// The jobs for each thread that longer jobs must leave, so that the threads
 /// come to the end at about the same time.
 const JOBS_PER_THREAD: usize = 4;
+/// The memory that a thread needs besides the output, or a bit more.
+const MEMORY: usize = 1 << 21;
+/// The maps of linked jobs that may wait for the window before them, for
+/// each thread. More than one for each only do if one takes very long.
+const MAPS: usize = 4;
 /// The bytes that a thread copies at a time to join the pieces.
 const COPY: usize = 1 << 20;
 
@@ -58,16 +69,21 @@ const COPY: usize = 1 << 20;
 ///
 /// How much faster it gets depends on the stream. Independent blocks can be
 /// decoded at the same time, and so can whole frames. With blocks of 4 MiB,
-/// it takes that much data for each thread. Frames of linked blocks are
-/// decoded on one thread. If a frame has a checksum of its content, that has
-/// to be computed from the first byte to the last. One thread does it while
-/// the others decode, but no number of threads makes it faster.
+/// it takes that much data for each thread. Linked blocks need the output
+/// before them. The threads find out ahead of time what they need of it, so
+/// they go over most of such a frame twice, and two threads are hardly faster
+/// than one. If the blocks are far shorter than their maximum, a few threads
+/// can even be slower than [`decompress`]. If a frame has a checksum of its
+/// content, that has to be computed from the first byte to the last. One
+/// thread does it while the others decode, but no number of threads makes it
+/// faster.
 ///
 /// If the lengths in the frames do not tell where the output of a thread
 /// belongs, it is copied there at the end. So the call can hold the output
-/// twice for a while. [`DecodeOptions::max_output`] limits both. If it leaves
-/// too little room for blocks that may be longer than they are, they are
-/// decoded on one thread.
+/// twice for a while. [`DecodeOptions::max_output`] limits both, but for
+/// about 1 MiB that each thread needs besides. If it leaves too little room
+/// for blocks that may be longer than they are, they are decoded on one
+/// thread.
 ///
 /// The allocator of the system may set aside address space for each thread,
 /// such as 64 MiB with glibc. If the process may use only little of it, a
@@ -99,9 +115,9 @@ pub fn decompress_parallel(
     }
 }
 
-/// The output of a job if `threads` threads decode `len` bytes. The
-/// bookkeeping takes as long for a long job as for a short one. So it keeps
-/// the same share of the time for any number of threads.
+/// The output of a job if `threads` threads decode `len` bytes. What is done
+/// for one job after the other takes as long for a long job as for a short
+/// one. So it keeps the same share of the time for any number of threads.
 fn job_room(len: usize, threads: usize) -> usize {
     // The output is hardly ever shorter than the input.
     let enough = len / JOB_ROOM / threads.saturating_mul(JOBS_PER_THREAD);
@@ -126,8 +142,9 @@ pub(in crate::lz4) fn decode(
         return decompress(input, options);
     }
     let most = RESERVE_CAP.max(input.len().saturating_mul(32));
-    let mut output = places(jobs(), most, limit, 0);
-    let shared = Shared::new(input, &items, &mut output, limit, options.multi_frame);
+    let mut output = places(jobs(), most, limit, threads.saturating_mul(MEMORY));
+    let plan = Plan::new(jobs(), &mut output, MAPS.saturating_mul(threads), limit);
+    let shared = Shared::new(input, &items, limit, options.multi_frame, plan);
     on_threads(threads, || shared.work());
     let (pieces, total) = shared.end()?;
     match join(output, pieces, total, threads) {
@@ -175,44 +192,26 @@ fn places<'a>(
     zeroed(room, besides).unwrap_or_default()
 }
 
-/// The one-shot decoders have their history in the output.
-fn no_window() -> Window {
-    Window::new(0, HistoryPolicy::Eager, WindowTransfer::Compact)
-}
-
 /// What the threads share.
 struct Shared<'a> {
     input: &'a [u8],
     items: &'a [Item],
     /// The output limit.
     limit: usize,
-    queue: Mutex<Queue<'a>>,
-    /// For the threads that wait until fewer jobs are under way.
+    /// The jobs that are still to be done.
+    plan: Mutex<Plan<'a>>,
+    /// For the threads that wait for something to do.
     wake: Condvar,
     /// The jobs that are done and that the front has not reached yet, by
-    /// their number among the items.
+    /// their number.
     done: Mutex<BTreeMap<usize, Done<'a>>>,
     /// No more jobs are needed: there is an error in one, or before one.
     stop: AtomicBool,
     front: Mutex<Front>,
 }
 
-/// The jobs that are still to be done.
-struct Queue<'a> {
-    /// The next item.
-    next: usize,
-    /// The places of the jobs from there on: where they start in the output,
-    /// and all of it from there on.
-    at: usize,
-    rest: &'a mut [u8],
-    /// The output of the jobs that are done, and the most that the ones
-    /// under way can add to it.
-    made: u64,
-    under_way: u64,
-}
-
-/// The output of a job, or of the front itself.
-enum Piece<'a> {
+/// A part of the output.
+pub(super) enum Piece<'a> {
     /// In its place in the output, which starts there.
     Place(usize, &'a mut [u8]),
     Own(Vec<u8>),
@@ -228,12 +227,19 @@ impl Piece<'_> {
 }
 
 /// A job that is done.
-struct Done<'a> {
+pub(super) struct Done<'a> {
     /// All output, or the output before the error.
-    piece: Piece<'a>,
+    pieces: Vec<Piece<'a>>,
     error: Option<DecodeError>,
     /// The state of its decoder at the end.
     core: Core,
+}
+
+impl Done<'_> {
+    /// The length of the output.
+    fn len(&self) -> usize {
+        self.pieces.iter().map(|piece| piece.bytes().len()).sum()
+    }
 }
 
 /// Ends the work of all threads if it is dropped: one of them panics then,
@@ -247,32 +253,28 @@ impl Drop for Alarm<'_, '_> {
 }
 
 impl<'a> Shared<'a> {
-    /// The threads have not started yet.
+    /// The threads have not started yet. The `plan` is for the jobs among
+    /// the `items`.
     fn new(
         input: &'a [u8],
         items: &'a [Item],
-        output: &'a mut [u8],
         limit: usize,
         multi_frame: bool,
+        plan: Plan<'a>,
     ) -> Self {
         Self {
             input,
             items,
             limit,
-            queue: Mutex::new(Queue {
-                next: 0,
-                at: 0,
-                rest: output,
-                made: 0,
-                under_way: 0,
-            }),
+            plan: Mutex::new(plan),
             wake: Condvar::new(),
             done: Mutex::new(BTreeMap::new()),
             stop: AtomicBool::new(false),
             front: Mutex::new(Front {
                 core: Core::new(multi_frame),
-                window: no_window(),
+                window: Window::new(WINDOW, HistoryPolicy::Eager, WindowTransfer::Compact),
                 next: 0,
+                job: 0,
                 total: 0,
                 pieces: Vec::new(),
                 error: None,
@@ -283,84 +285,171 @@ impl<'a> Shared<'a> {
     /// What each thread does.
     fn work(&self) {
         let alarm = Alarm(self);
-        while let Some((number, job, place)) = self.take() {
-            let done = self.run(job, place);
-            let made = done.piece.bytes().len();
-            if done.error.is_some() {
-                self.stop();
+        let mut scout = Scout::default();
+        while let Some(task) = self.take() {
+            match task {
+                Task::Decode(work) => self.decode(work),
+                Task::Scout(number, job) => self.scout(&mut scout, number, job),
             }
-            lock(&self.done).insert(number, done);
-            let mut queue = lock(&self.queue);
-            queue.under_way -= job.most as u64;
-            queue.made += made as u64;
-            drop(queue);
-            self.wake.notify_all();
-            self.move_front();
         }
         mem::forget(alarm);
     }
 
-    /// Lets no thread start another job.
+    /// Takes the next task. Waits for it if there will be one.
+    fn take(&self) -> Option<Task<'a>> {
+        let mut plan = lock(&self.plan);
+        loop {
+            // The front does what is still missing before an error.
+            if self.stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            let task = plan.take();
+            if task.is_some() || !plan.goes_on() {
+                return task;
+            }
+            let woken = self.wake.wait(plan);
+            plan = woken.unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Lets no thread start another task.
     fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
         // A thread that has not seen it waits by now.
-        drop(lock(&self.queue));
+        drop(lock(&self.plan));
         self.wake.notify_all();
     }
 
-    /// Takes the next job, with its number and its place. All jobs before it
-    /// have been taken, so an error or too much output in the ones that are
-    /// done means that no other is needed.
-    fn take(&self) -> Option<(usize, &'a Job, Option<Piece<'a>>)> {
-        let mut queue = lock(&self.queue);
-        loop {
-            if self.stop.load(Ordering::Relaxed) || queue.made > self.limit as u64 {
-                return None;
-            }
-            // If those under way might exceed the limit, one more would take
-            // memory for output that may not be needed.
-            if queue.made + queue.under_way <= self.limit as u64 {
-                break;
-            }
-            let woken = self.wake.wait(queue);
-            queue = woken.unwrap_or_else(PoisonError::into_inner);
+    /// Decodes a job.
+    fn decode(&self, work: Work<'a>) {
+        let Work {
+            number,
+            job,
+            most,
+            rest,
+            ..
+        } = work;
+        let before = work.before.as_deref();
+        // The other jobs have their history in their output.
+        let empty = Window::new(0, HistoryPolicy::Eager, WindowTransfer::Compact);
+        let window = before.map_or(&empty, |before| &before.window);
+        let start = start(job, before.map_or(0, |before| before.reach));
+        let (end, room) = match &rest {
+            Some(rest) => (rest.start, rest.before),
+            None => (job.range.end, job.room),
+        };
+        let mut done = self.run(job.range.start..end, start, window, work.place, room);
+        let len = done.len();
+        let whole = rest.is_none();
+        if let Some(rest) = rest
+            && done.error.is_none()
+        {
+            done.pieces.extend(rest.done.pieces);
+            done.error = rest.done.error;
+            done.core = rest.done.core;
         }
+        if done.error.is_some() {
+            self.stop();
+        } else if whole {
+            self.pass_on(number, before, &done);
+        }
+        lock(&self.done).insert(number, done);
+        lock(&self.plan).end(number, most, len);
+        self.wake.notify_all();
+        self.move_front();
+    }
+
+    /// Goes over a linked job without the window before it. From where that
+    /// is of no more use, decodes the rest of the job.
+    fn scout(&self, scout: &mut Scout, number: usize, job: &'a Job) {
+        let mut rest = None;
+        let mut len = 0;
+        match scout.run(self.input, job) {
+            Some(Ahead::Map(map)) => lock(&self.plan).keep_map(number, map),
+            Some(Ahead::Known {
+                input,
+                output,
+                window,
+            }) => {
+                let before = Before::new(&window, MAX_DISTANCE);
+                if input == job.range.end {
+                    lock(&self.plan).know(number + 1, before);
+                } else {
+                    let place = lock(&self.plan).split_place(number, output);
+                    let start = start(job, before.reach);
+                    let range = input..job.range.end;
+                    let room = job.room.saturating_sub(output);
+                    let done = self.run(range, start, &before.window, place, room);
+                    len = done.len();
+                    if done.error.is_none() {
+                        self.pass_on(number, Some(&before), &done);
+                    }
+                    rest = Some(Box::new(Rest {
+                        start: input,
+                        before: output,
+                        done,
+                    }));
+                }
+            }
+            None => {}
+        }
+        lock(&self.plan).scouted(number, rest);
+        self.wake.notify_all();
+        self.follow(number);
+        self.follow(number + 1);
+        lock(&self.plan).end(number, job.most, len);
+        self.wake.notify_all();
+    }
+
+    /// Takes note of the window after a job, unless it is known or nothing
+    /// needs it.
+    fn pass_on(&self, number: usize, before: Option<&Before>, done: &Done<'_>) {
+        let plan = lock(&self.plan);
+        if !plan.leads(number) || !plan.wants(number + 1) {
+            return;
+        }
+        drop(plan);
+        let [piece] = &done.pieces[..] else { return };
+        let after = Before::after(before, piece.bytes());
+        lock(&self.plan).know(number + 1, after);
+        self.wake.notify_all();
+        self.follow(number + 1);
+    }
+
+    /// Goes from the window before a job to the later ones, as far as there
+    /// are maps.
+    fn follow(&self, mut number: usize) {
         loop {
-            let number = queue.next;
-            let item = self.items.get(number)?;
-            queue.next += 1;
-            let Some(job) = item.job() else { continue };
-            queue.under_way += job.most as u64;
-            // The place at the end of the output may be too short.
-            let len = if job.placed {
-                job.room.min(queue.rest.len())
-            } else {
-                0
+            let Some((before, map)) = lock(&self.plan).step(number) else {
+                return;
             };
-            let (place, rest) = mem::take(&mut queue.rest).split_at_mut(len);
-            queue.rest = rest;
-            let place = (len > 0).then_some(Piece::Place(queue.at, place));
-            queue.at += len;
-            return Some((number, job, place));
+            let after = before.mapped(&map);
+            number += 1;
+            lock(&self.plan).know(number, after);
+            self.wake.notify_all();
         }
     }
 
-    /// Does a job, in its place if it has one and needs no more. If it gives
-    /// more than the output limit, the result is one byte more than that.
-    fn run(&self, job: &Job, place: Option<Piece<'a>>) -> Done<'a> {
-        let input = &self.input[..job.range.end];
-        let window = no_window();
-        let start = match job.frame {
-            Some(header) => Core::in_frame(header),
-            None => Core::between_frames(job.range.start == 0),
-        };
+    /// Decodes a part of the input that ends with a block or a frame, in
+    /// its place if it has one and needs no more. It is expected to give
+    /// `room` bytes. If it gives more than the output limit, the result is
+    /// one byte more than that.
+    fn run(
+        &self,
+        range: Range<usize>,
+        start: Core,
+        window: &Window,
+        place: Option<Piece<'a>>,
+        room: usize,
+    ) -> Done<'a> {
+        let input = &self.input[..range.end];
         if let Some(Piece::Place(at, bytes)) = place {
             let mut core = start.clone();
-            let (mut ip, mut op) = (job.range.start, 0);
-            let result = core.run(input, &mut ip, bytes, &mut op, &window);
+            let (mut ip, mut op) = (range.start, 0);
+            let result = core.run(input, &mut ip, bytes, &mut op, window);
             if result != Ok(Status::NeedsOutput) {
                 return Done {
-                    piece: Piece::Place(at, &mut bytes[..op]),
+                    pieces: vec![Piece::Place(at, &mut bytes[..op])],
                     error: result.err(),
                     core,
                 };
@@ -368,11 +457,10 @@ impl<'a> Shared<'a> {
         }
         let mut core = start;
         let most = self.limit.saturating_add(1);
-        let room = job.room.min(job.range.len().saturating_mul(RATIO));
-        let mut bytes = vec![0; room.min(most)];
-        let (mut ip, mut op) = (job.range.start, 0);
+        let mut bytes = vec![0; room.min(range.len().saturating_mul(RATIO)).min(most)];
+        let (mut ip, mut op) = (range.start, 0);
         let error = loop {
-            match core.run(input, &mut ip, &mut bytes, &mut op, &window) {
+            match core.run(input, &mut ip, &mut bytes, &mut op, window) {
                 // The front ends with an error here, or before.
                 Ok(Status::NeedsOutput) if op == most => break None,
                 Ok(Status::NeedsOutput) => grow(&mut bytes, None, 0, most),
@@ -382,7 +470,7 @@ impl<'a> Shared<'a> {
         bytes.truncate(op);
         bytes.shrink_to_fit();
         Done {
-            piece: Piece::Own(bytes),
+            pieces: vec![Piece::Own(bytes)],
             error,
             core,
         }
@@ -396,7 +484,7 @@ impl<'a> Shared<'a> {
                 return;
             }
             // Jobs that got done in the meantime found the front locked.
-            let next = front.next;
+            let next = front.job;
             drop(front);
             if !lock(&self.done).contains_key(&next) {
                 return;
@@ -409,13 +497,23 @@ impl<'a> Shared<'a> {
     fn end(&self) -> Result<(Vec<Kept>, usize), DecodeError> {
         let mut front = lock(&self.front);
         while let Some(job) = front.advance(self)? {
-            // The threads leave out no job before an error or before the
-            // limit, so this only makes sure that the result does not depend
-            // on that.
-            let done = self.run(job, None);
-            lock(&self.done).insert(front.next, done);
+            // The threads leave out jobs only if there is an error in a later
+            // one, or if all jobs together exceed the limit.
+            debug_assert!(self.stop.load(Ordering::Relaxed) || lock(&self.plan).is_over());
+            let start = start(job, front.core.reach());
+            let done = self.run(job.range.clone(), start, &front.window, None, job.room);
+            lock(&self.done).insert(front.job, done);
         }
         Ok((mem::take(&mut front.pieces), front.total))
+    }
+}
+
+/// The decoder at the start of a job, which can refer to `reach` bytes
+/// before it if it is linked.
+fn start(job: &Job, reach: usize) -> Core {
+    match job.frame {
+        Some(header) => Core::in_frame(header, reach),
+        None => Core::between_frames(job.range.start == 0),
     }
 }
 
@@ -428,9 +526,11 @@ enum Kept {
 /// The state of the serial decoder between two items.
 struct Front {
     core: Core,
+    /// The last 64 KiB of a frame of linked blocks.
     window: Window,
-    /// The next item.
+    /// The next item, and the next job.
     next: usize,
+    job: usize,
     /// The length of the output so far, and the pieces that it consists of.
     total: usize,
     pieces: Vec<Kept>,
@@ -455,10 +555,11 @@ impl Front {
             match item {
                 Item::Front(range) => self.decode(shared, range)?,
                 Item::Job(job) => {
-                    let Some(done) = lock(&shared.done).remove(&self.next) else {
+                    let Some(done) = lock(&shared.done).remove(&self.job) else {
                         return Ok(Some(job));
                     };
                     self.jump(shared.limit, job, done)?;
+                    self.job += 1;
                 }
             }
             self.next += 1;
@@ -492,6 +593,9 @@ impl Front {
         }
         if op > 0 {
             out.truncate(op);
+            if self.core.needs_history() {
+                self.window.update(&out);
+            }
             self.total += op;
             self.pieces.push(Kept::Own(out));
         }
@@ -500,23 +604,29 @@ impl Front {
 
     /// Goes on after a job.
     fn jump(&mut self, limit: usize, job: &Job, done: Done<'_>) -> Result<(), DecodeError> {
-        let bytes = done.piece.bytes();
-        if bytes.len() > limit - self.total {
+        let len = done.len();
+        if len > limit - self.total {
             return Err(DecodeError::OutputLimit);
         }
         if let Some(error) = done.error {
             return Err(error);
         }
-        self.total += bytes.len();
-        if job.frame.is_some() {
-            self.core.jump(bytes);
-        } else {
+        self.total += len;
+        if job.frame.is_none() {
             self.core.follow(done.core);
         }
-        match done.piece {
-            Piece::Place(at, bytes) => self.pieces.push(Kept::Place(at..at + bytes.len())),
-            Piece::Own(bytes) if bytes.is_empty() => {}
-            Piece::Own(bytes) => self.pieces.push(Kept::Own(bytes)),
+        for piece in done.pieces {
+            if job.frame.is_some() {
+                self.core.jump(piece.bytes());
+                if self.core.needs_history() {
+                    self.window.update(piece.bytes());
+                }
+            }
+            match piece {
+                Piece::Place(at, bytes) => self.pieces.push(Kept::Place(at..at + bytes.len())),
+                Piece::Own(bytes) if bytes.is_empty() => {}
+                Piece::Own(bytes) => self.pieces.push(Kept::Own(bytes)),
+            }
         }
         Ok(())
     }
