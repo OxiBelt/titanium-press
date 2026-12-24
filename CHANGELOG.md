@@ -6,6 +6,10 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: `zstd::decompress` decodes Zstandard frames, and
+  `zstd::decompress_with_dictionary` those that need a dictionary. Limits
+  for the output and the window are in `zstd::DecodeOptions`. Errors are
+  `DecodeError::Zstd` or one of the shared variants.
 - `titanium-press`: `checksum::Xxh64` computes XXH64, the checksum of
   Zstandard frames.
 - `titanium-press`: with the `tokio` feature, the `pool` module decides

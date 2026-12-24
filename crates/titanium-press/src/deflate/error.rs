@@ -1,6 +1,10 @@
-//! The decoding errors of DEFLATE and its zlib and gzip containers.
+//! The decoding errors of DEFLATE and its zlib and gzip containers. The
+//! decoders of the other formats share them, and have reasons of their own
+//! in a variant of [`DecodeError`] each.
 
 use core::fmt;
+
+use crate::zstd;
 
 /// Why a compressed stream could not be decoded.
 ///
@@ -49,21 +53,23 @@ pub enum DecodeError {
     InvalidHeaderCheck,
     /// The zlib header declares a window larger than 32 KiB.
     InvalidWindowSize,
-    /// The zlib stream needs a preset dictionary with this Adler-32 and
-    /// none was given.
+    /// The stream needs a dictionary with this identifier and none was
+    /// given.
     DictionaryRequired {
-        /// The dictionary identifier (DICTID) of the stream.
+        /// The dictionary identifier of the stream; for zlib, the Adler-32
+        /// of the dictionary (DICTID).
         id: u32,
     },
-    /// The preset dictionary given is not the one the zlib stream needs.
+    /// The dictionary given is not the one the stream needs.
     DictionaryMismatch {
-        /// The dictionary identifier (DICTID) of the stream.
+        /// The dictionary identifier of the stream.
         expected: u32,
-        /// The Adler-32 of the dictionary given.
+        /// The identifier of the dictionary given.
         actual: u32,
     },
     /// The checksum of the decoded data (Adler-32 for zlib, CRC-32 for
-    /// gzip) does not match the stream's trailer.
+    /// gzip, the low 32 bits of XXH64 for Zstandard) does not match the
+    /// one in the stream.
     ChecksumMismatch {
         /// The checksum stored in the stream.
         expected: u32,
@@ -92,6 +98,8 @@ pub enum DecodeError {
         /// The decoded size modulo 2^32.
         actual: u32,
     },
+    /// A Zstandard frame is malformed.
+    Zstd(zstd::FormatError),
 }
 
 impl fmt::Display for DecodeError {
@@ -142,6 +150,7 @@ impl fmt::Display for DecodeError {
                     "gzip size mismatch: stream has {expected}, data has {actual}"
                 );
             }
+            Self::Zstd(error) => return write!(f, "invalid Zstandard frame: {error}"),
         };
         f.write_str(message)
     }
