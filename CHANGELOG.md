@@ -21,6 +21,11 @@ published crate of the workspace (docs/Maintenance.md#releases).
 - Fuzzing: the `xz_decode` target checks that the xz decoders agree, also on
   several threads, over any bytes and over files that it makes itself, whose
   headers and checks are right.
+- `titanium-press`: the `xz` module also encodes, at levels 0 to 9 with
+  the dictionary sizes of the `xz` program: whole inputs with
+  `xz::compress` and in pieces with `xz::Encoder`, whose output does not
+  depend on the pieces. `xz::EncodeOptions` chooses the check, and a block
+  size for streams that others decode on several threads.
 - `titanium-press`: `checksum::Crc64` and `checksum::Sha256`, the larger
   checks of xz files. Both are incremental, and `Crc64::append` joins the
   checksums of parts of a stream that were computed apart.

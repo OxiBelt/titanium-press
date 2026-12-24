@@ -1,13 +1,12 @@
 //! Compression and decompression formats in Rust.
 //!
 //! titanium-press is in initial development. This crate names the formats
-//! the project plans to support ([`Format`]), recognizes their encoded
-//! streams by their leading magic bytes ([`Format::detect`]), and decodes
-//! and encodes raw DEFLATE ([`deflate`]) and its [`zlib`] and [`gzip`]
-//! containers, Zstandard ([`zstd`]), Brotli ([`brotli`]), [`bzip2`] and LZ4
-//! frames ([`lz4`]). It also decodes [`xz`] files. The [`stream`] traits cover
-//! the streaming decoders and encoders of every format, and `io` has
-//! `std::io` adapters over them. See the
+//! that it supports ([`Format`]), recognizes their encoded streams by their
+//! leading magic bytes ([`Format::detect`]), and decodes and encodes raw
+//! DEFLATE ([`deflate`]) and its [`zlib`] and [`gzip`] containers, Zstandard
+//! ([`zstd`]), Brotli ([`brotli`]), [`xz`], [`bzip2`] and LZ4 frames
+//! ([`lz4`]). The [`stream`] traits cover the streaming decoders and encoders
+//! of every format, and `io` has `std::io` adapters over them. See the
 //! [roadmap](https://github.com/OxiBelt/titanium-press/blob/main/docs/Roadmap.md).
 //!
 //! # `no_std`

@@ -13,7 +13,7 @@
 //! | gzip | [`gzip::Decoder`] | [`gzip::Encoder`] |
 //! | Zstandard | [`zstd::Decoder`] | [`zstd::Encoder`] |
 //! | Brotli | [`brotli::Decoder`] | [`brotli::Encoder`] |
-//! | xz | [`xz::Decoder`] | |
+//! | xz | [`xz::Decoder`] | [`xz::Encoder`] |
 //! | bzip2 | [`bzip2::Decoder`] | [`bzip2::Encoder`] |
 //! | LZ4 frames | [`lz4::Decoder`] | [`lz4::Encoder`] |
 //!
@@ -187,6 +187,7 @@ encode!(zlib::Encoder);
 encode!(gzip::Encoder);
 encode!(zstd::Encoder);
 encode!(brotli::Encoder);
+encode!(xz::Encoder);
 encode!(bzip2::Encoder);
 encode!(lz4::Encoder);
 #[cfg(feature = "tokio")]

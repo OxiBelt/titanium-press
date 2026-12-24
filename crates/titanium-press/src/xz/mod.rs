@@ -4,7 +4,8 @@
 //! followed by a [`Check`] of its data, and an index with the sizes of the
 //! blocks. A file can hold several streams with padding between them. The
 //! decoders read all of them, verify every check, size and header CRC, and
-//! undo the Delta and BCJ filters.
+//! undo the Delta and BCJ filters. The encoders write one stream with the
+//! LZMA2 filter alone.
 //!
 //! Small streams can decode to a lot: LZMA2 expands data up to about 7000
 //! times. Set [`DecodeOptions::max_output`] for input that is not trusted,
@@ -28,6 +29,7 @@
 //! ```
 
 mod decode;
+mod encode;
 mod error;
 mod filter;
 mod header;
@@ -36,6 +38,7 @@ mod index;
 #[cfg(feature = "std")]
 pub use decode::decompress_parallel;
 pub use decode::{DecodeOptions, Decoder, decompress};
+pub use encode::{EncodeOptions, Encoder, Level, compress, compress_with};
 pub use error::FormatError;
 
 /// The integrity check that a stream keeps of the data of each block.
@@ -63,6 +66,16 @@ impl Check {
             10 => Self::Sha256,
             _ => return None,
         })
+    }
+
+    /// The ID of the check in the stream header.
+    pub(crate) const fn id(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Crc32 => 1,
+            Self::Crc64 => 4,
+            Self::Sha256 => 10,
+        }
     }
 
     /// The size of the check after each block.

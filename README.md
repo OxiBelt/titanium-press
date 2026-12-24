@@ -5,9 +5,8 @@ zlib and gzip containers, Zstandard, Brotli, xz, bzip2 and LZ4.
 
 titanium-press is in initial development. The repository has its foundation
 (workspace, CI and tooling), the `Format` type that names the formats and
-detects them by their magic bytes, the DEFLATE, zlib, gzip, Zstandard,
-Brotli, bzip2 and LZ4 decoders and encoders, and the xz decoder; the xz
-encoder is not implemented yet.
+detects them by their magic bytes, and decoders and encoders for all of
+them.
 
 - `crates/titanium-press`: the crate applications depend on
   ([README](crates/titanium-press/README.md)).
