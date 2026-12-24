@@ -10,7 +10,7 @@ use titanium_press::deflate::{
     DecodeError, Deflater, InflateOptions, Level, deflate, deflate_parallel, inflate,
     inflate_parallel,
 };
-use titanium_press::{gzip, zlib};
+use titanium_press::{bzip2, gzip, zlib};
 
 const SEGMENT_LEN: usize = Deflater::SEGMENT_LEN;
 
@@ -93,6 +93,30 @@ fn containers_frame_the_bytes_of_one_thread() {
                 zlib::compress_parallel(input, level, n) == zlib::compress(input, level),
                 "{level:?} {len} {n}"
             );
+        }
+    }
+}
+
+#[test]
+fn bzip2_blocks_are_those_of_one_thread() {
+    let mut input = sample(300_000);
+    // A run over several parts of the input.
+    input.splice(130_000..130_000, vec![b' '; 900_000]);
+    for (level, len) in [
+        (1, 0),
+        (1, 1),
+        (1, 100_000),
+        (1, 130_000),
+        (1, 1_000_000),
+        (1, input.len()),
+        (2, input.len()),
+    ] {
+        let input = &input[..len];
+        let level = bzip2::Level::new(level).unwrap();
+        let one = bzip2::compress(input, level);
+        for n in [1, 2, 3, 5, 9] {
+            let several = bzip2::compress_parallel(input, level, threads(n));
+            assert!(several == one, "{level:?} {len} {n}");
         }
     }
 }

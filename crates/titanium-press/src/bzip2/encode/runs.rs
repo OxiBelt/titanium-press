@@ -36,6 +36,12 @@ pub(in crate::bzip2) const fn share(level: Level) -> usize {
     BLOCK_UNIT / SHORTER * level.get() as usize - 19 - RUN_TOKEN
 }
 
+/// The bytes of the token for `len` equal ones, at most 255.
+#[cfg(feature = "std")]
+pub(in crate::bzip2) const fn token_len(len: usize) -> usize {
+    if len < MIN_RUN { len } else { RUN_TOKEN }
+}
+
 /// Where the tokens go.
 pub(in crate::bzip2) trait Text {
     /// The bytes of the tokens so far.

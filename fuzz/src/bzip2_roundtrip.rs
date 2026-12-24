@@ -1,6 +1,7 @@
 //! `bzip2_roundtrip`: the bzip2 encoders over any data.
 
 use std::iter::repeat_n;
+use std::num::NonZeroUsize;
 
 use titanium_press::bzip2::{self, DecodeOptions, Decoder, Encoder, Level};
 use titanium_press::deflate::Status;
@@ -17,20 +18,23 @@ const MAX_DATA: usize = 1 << 16;
 ///
 /// - the output decodes back to the data, one-shot and streaming;
 /// - after each flush, the output so far decodes to all the data so far;
-/// - without flushes, the output is that of the one-shot function.
+/// - without flushes, the output is that of the one-shot function, on one
+///   thread and on several.
 ///
 /// With `--cfg fuzzing`, as `cargo fuzz` builds it, the library makes the
 /// blocks a hundred times shorter than otherwise: then data of 1 KiB can have
-/// several.
+/// several, which several threads compress.
 ///
-/// Input: the level (byte modulo 9, plus one), a byte whose bit 0 selects the
-/// form of the data, a repeat count (byte, plus one), the piece sizes and
-/// flush bits (8-bit length-prefixed fields; bit `i` of the flush bits
-/// flushes after piece `i`), then the data, repeated: as it is, or as runs,
-/// each of them a byte and its length.
+/// Input: the level (byte modulo 9, plus one), the number of threads (byte
+/// modulo 4, plus 2), a byte whose bit 0 selects the form of the data, a
+/// repeat count (byte, plus one), the piece sizes and flush bits (8-bit
+/// length-prefixed fields; bit `i` of the flush bits flushes after piece
+/// `i`), then the data, repeated: as it is, or as runs, each of them a byte
+/// and its length.
 pub fn bzip2_roundtrip(data: &[u8]) {
     let mut input = Input::new(data);
     let level = Level::new(input.byte() % 9 + 1).unwrap();
+    let threads = NonZeroUsize::MIN.saturating_add(input.choose(4) + 1);
     let runs = input.bool();
     let repeat = usize::from(input.byte()) + 1;
     let sizes = input.short_field();
@@ -79,6 +83,10 @@ pub fn bzip2_roundtrip(data: &[u8]) {
         assert!(
             out == bzip2::compress(&data, level),
             "streaming and one-shot output differ"
+        );
+        assert!(
+            out == bzip2::compress_parallel(&data, level, threads),
+            "the output of {threads} threads differs"
         );
     }
 }
