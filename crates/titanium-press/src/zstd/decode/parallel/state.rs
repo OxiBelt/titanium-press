@@ -36,6 +36,12 @@ pub(super) struct Plan {
     /// Threads look for the missing bytes of so many groups at the same time.
     pub(super) early: usize,
     pub(super) runs: usize,
+    /// Whether a thread gets the memory that it had before, copies the groups
+    /// that it decoded, and fills the output from its own drafts, if it can.
+    pub(super) threads: usize,
+    pub(super) own_memory: bool,
+    pub(super) own_groups: bool,
+    pub(super) own_drafts: bool,
 }
 
 /// What a thread does next.
@@ -125,6 +131,8 @@ pub(super) struct Task<'o> {
     /// The piece, or all of the output from it on if it is not full.
     out: &'o mut [u8],
     parts: Vec<Part>,
+    /// The thread that made the last of the drafts.
+    owner: usize,
 }
 
 impl<'o> End<'o> {
@@ -149,6 +157,7 @@ impl<'o> End<'o> {
                 index: self.index,
                 out: piece,
                 parts: mem::take(&mut self.parts),
+                owner: draft.owner,
             });
             self.out = rest;
             self.index += 1;
@@ -173,6 +182,7 @@ impl<'o> End<'o> {
             index: self.index,
             out: self.out,
             parts: self.parts,
+            owner: 0,
         }
     }
 }
@@ -228,6 +238,8 @@ pub(super) struct State<'i, 'o> {
     groups: Queue<Placed<'i>>,
     /// All groups from this number on wait to be copied.
     later: usize,
+    /// How many groups wait to be copied.
+    waits: usize,
     /// So does this one before it, if there is one. It is left out because
     /// it is likely to be copied to the output soon.
     skipped: Option<usize>,
@@ -254,8 +266,8 @@ pub(super) struct State<'i, 'o> {
     hashing: bool,
 
     /// Memory for the next groups.
-    memories: Vec<Memory>,
-    spare: Vec<Draft>,
+    memories: Vec<Vec<Memory>>,
+    spare: Vec<Vec<Draft>>,
 
     /// The number of threads that wait, of those that were called and are not
     /// awake yet, and of those that will look for work again soon.
@@ -269,6 +281,8 @@ pub(super) struct State<'i, 'o> {
 struct Portion<'i> {
     /// The place after them.
     after: Walk<'i>,
+    /// The thread that decodes them.
+    owner: usize,
     /// What they decode to, once that is done.
     groups: Option<Vec<Group<'i>>>,
 }
@@ -276,6 +290,7 @@ struct Portion<'i> {
 /// A group whose place is known.
 struct Placed<'i> {
     place: Place,
+    owner: usize,
     step: Step<'i>,
     /// If it is the last one of a portion, the place after that.
     after: Option<Front<'i>>,
@@ -362,6 +377,7 @@ impl<'i, 'o> State<'i, 'o> {
             place: front.place,
             groups: Queue::new(),
             later: 0,
+            waits: 0,
             skipped: None,
             drafted: 0,
             links: VecDeque::new(),
@@ -377,8 +393,8 @@ impl<'i, 'o> State<'i, 'o> {
             tasks: VecDeque::new(),
             checksum,
             hashing: false,
-            memories: Vec::new(),
-            spare: Vec::new(),
+            memories: (0..plan.threads).map(|_| Vec::new()).collect(),
+            spare: (0..plan.threads).map(|_| Vec::new()).collect(),
             waiting: 0,
             called: 0,
             looking: 0,
@@ -452,8 +468,8 @@ impl<'i, 'o> State<'i, 'o> {
 
     /// The number of groups that may be copied to drafts.
     fn may_draft(&self) -> usize {
-        let later = self.later + usize::from(self.plan.leave && self.skipped.is_none());
-        let waiting = self.groups.end().saturating_sub(later);
+        // One of them is left out, or will be.
+        let waiting = self.waits.saturating_sub(usize::from(self.plan.leave));
         waiting.min(self.plan.ahead.saturating_sub(self.drafted))
     }
 
@@ -517,8 +533,9 @@ impl<'i, 'o> State<'i, 'o> {
             && let Some(end) = self.end.take()
         {
             let place = *place;
+            self.waits -= 1;
             if self.skipped.take_if(|skipped| *skipped == first).is_none() {
-                self.later = first + 1;
+                self.later = self.later.max(first + 1);
             }
             return Some(Urgent::Write(group, place, end));
         }
@@ -551,7 +568,7 @@ impl<'i, 'o> State<'i, 'o> {
     }
 
     /// Takes what is best to do next, if there is anything.
-    pub(super) fn next(&mut self) -> Option<Work<'i, 'o>> {
+    pub(super) fn next(&mut self, me: usize) -> Option<Work<'i, 'o>> {
         if self.panicked {
             return None;
         }
@@ -561,7 +578,13 @@ impl<'i, 'o> State<'i, 'o> {
         if let Some(link) = self.next_link() {
             return Some(Work::Link(link));
         }
-        if let Some(task) = self.tasks.pop_front() {
+        let own = self.tasks.iter().position(|task| task.owner == me);
+        let own = own.filter(|_| self.plan.own_drafts);
+        if let Some(task) = own.and_then(|own| self.tasks.remove(own)) {
+            return Some(Work::Fill(task));
+        }
+        let later = self.plan.own_drafts && self.may_decode() > 0;
+        if !later && let Some(task) = self.tasks.pop_front() {
             return Some(Work::Fill(task));
         }
         if self.may_end()
@@ -578,8 +601,9 @@ impl<'i, 'o> State<'i, 'o> {
         }
         // What is decoded can still be copied in both ways. But it may be in
         // the cache of this thread now.
+        let own = self.plan.own_groups.then_some(me);
         if !self.plan.leave
-            && let Some(work) = self.next_draft()
+            && let Some(work) = self.next_draft(own)
         {
             return Some(work);
         }
@@ -587,21 +611,26 @@ impl<'i, 'o> State<'i, 'o> {
             if let Some(blocks) = self.walk.next(self.plan.portion) {
                 let number = self.portions.push(Portion {
                     after: self.walk,
+                    owner: me,
                     groups: None,
                 });
                 self.active += 1;
-                let memory = self.memories.pop().unwrap_or_default();
+                let memory = take(&mut self.memories, me, self.plan.own_memory);
                 return Some(Work::Decode(number, blocks, memory));
             }
             // The last steps may wait for this.
             self.stopped = true;
-            return self.next();
+            return self.next(me);
         }
-        self.next_draft()
+        if let Some(task) = self.tasks.pop_front() {
+            return Some(Work::Fill(task));
+        }
+        self.next_draft(None)
     }
 
-    /// Takes the next group to copy to drafts, if there is one.
-    fn next_draft(&mut self) -> Option<Work<'i, 'o>> {
+    /// Takes the next group to copy to drafts, if there is one, or the next
+    /// one that this thread decoded.
+    fn next_draft(&mut self, owner: Option<usize>) -> Option<Work<'i, 'o>> {
         if self.may_draft() == 0 {
             return None;
         }
@@ -609,14 +638,22 @@ impl<'i, 'o> State<'i, 'o> {
             self.skipped = Some(self.later);
             self.later += 1;
         }
-        let number = self.later;
-        self.later += 1;
+        let first = self.later.max(self.groups.first);
+        let mut waiting = (first..).zip(self.groups.entries.range(first - self.groups.first..));
+        let (number, _) = waiting.find(|(_, group)| {
+            let own = owner.is_none_or(|owner| owner == group.owner);
+            own && matches!(group.step, Step::Waiting(_))
+        })?;
+        if number == self.later {
+            self.later += 1;
+        }
         let group = self.groups.get_mut(number)?;
         let place = group.place;
         let Step::Waiting(group) = mem::replace(&mut group.step, Step::Taken) else {
             return None;
         };
         self.drafted += 1;
+        self.waits -= 1;
         Some(Work::Draft(number, group, place))
     }
 
@@ -697,7 +734,7 @@ impl<'i, 'o> State<'i, 'o> {
         while let Some(portion) = self.portions.entries.front_mut()
             && let Some(groups) = portion.groups.take()
         {
-            let after = portion.after;
+            let (after, owner) = (portion.after, portion.owner);
             let size: usize = groups.iter().map(|group| group.size).sum();
             let end = self.place.start + size;
             if end > self.plan.size || end + SLACK > self.plan.room {
@@ -712,8 +749,10 @@ impl<'i, 'o> State<'i, 'o> {
             for group in groups {
                 let place = self.place;
                 self.place = place.after(&group);
+                self.waits += 1;
                 self.groups.push(Placed {
                     place,
+                    owner,
                     step: Step::Waiting(group),
                     after: None,
                 });
@@ -747,6 +786,10 @@ impl<'i, 'o> State<'i, 'o> {
         self.portions.truncate(0);
         self.groups.truncate(number);
         self.links.retain(|link| *link < number);
+        let steps = self.groups.entries.iter().map(|group| &group.step);
+        self.waits = steps
+            .filter(|step| matches!(step, Step::Waiting(_)))
+            .count();
         self.later = self.later.min(self.groups.end());
         self.skipped = self.skipped.filter(|skipped| *skipped < number);
     }
@@ -791,7 +834,7 @@ impl<'i, 'o> State<'i, 'o> {
             let draft = if from < piece + end.written {
                 // What was written there is not in a final piece, and may be
                 // needed while a thread fills this one.
-                let mut draft = self.spare.pop().unwrap_or_default();
+                let mut draft = take(&mut self.spare, 0, false);
                 draft.copy_from(from, &end.out[from - piece..end.written]);
                 Arc::new(draft)
             } else if let Some(first) = drafts.front() {
@@ -884,7 +927,8 @@ impl<'i, 'o> State<'i, 'o> {
     pub(super) fn recycle(&mut self, draft: Arc<Draft>) {
         if let Some(mut draft) = Arc::into_inner(draft) {
             let mates = draft.take_mates();
-            self.spare.push(draft);
+            let owner = if self.plan.own_memory { draft.owner } else { 0 };
+            self.spare[owner].push(draft);
             for draft in mates {
                 self.recycle(draft);
             }
@@ -892,8 +936,10 @@ impl<'i, 'o> State<'i, 'o> {
     }
 
     /// The memory for a draft.
-    pub(super) fn spare(&mut self) -> Draft {
-        self.spare.pop().unwrap_or_default()
+    pub(super) fn spare(&mut self, me: usize) -> Draft {
+        let mut draft = take(&mut self.spare, me, self.plan.own_memory);
+        draft.owner = me;
+        draft
     }
 
     /// Takes the checksum back.
@@ -903,9 +949,19 @@ impl<'i, 'o> State<'i, 'o> {
     }
 
     /// Takes the memory of a group that is copied.
-    pub(super) fn copied(&mut self, group: Group<'_>) {
-        if self.memories.len() < self.plan.ahead {
-            self.memories.push(group.into_memory());
+    pub(super) fn copied(&mut self, group: Group<'_>, me: usize) {
+        let me = if self.plan.own_memory { me } else { 0 };
+        let count: usize = self.memories.iter().map(Vec::len).sum();
+        if count < self.plan.ahead {
+            self.memories[me].push(group.into_memory());
         }
     }
+}
+
+/// Takes memory that this thread had before, or any other.
+fn take<T: Default>(pools: &mut [Vec<T>], me: usize, own: bool) -> T {
+    let mine = if own { pools[me].pop() } else { None };
+    let mut others = pools.iter_mut();
+    mine.or_else(|| others.find_map(Vec::pop))
+        .unwrap_or_default()
 }

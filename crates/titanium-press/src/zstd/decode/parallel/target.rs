@@ -115,6 +115,8 @@ pub(super) struct Draft {
     pub(super) end: usize,
     /// Whether it is the last one of its group.
     pub(super) last: bool,
+    /// The thread that made it.
+    pub(super) owner: usize,
     /// The numbers of its bytes, and [`SLACK`] more.
     numbers: Vec<u16>,
     /// What the numbers stand for: [`LIST`] bytes. Several threads may find

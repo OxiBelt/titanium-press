@@ -35,7 +35,7 @@ mod stats;
 mod target;
 mod walk;
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use core::time::Duration;
 use core::{hint, mem};
 use std::sync::Condvar;
@@ -158,6 +158,10 @@ pub(super) fn decode(
         set,
         early: env("TP_EARLY", (2 * set).max(4)),
         runs: env("TP_RUNS", RUNS),
+        threads,
+        own_memory: env("TP_OWN", 0) & 1 > 0,
+        own_groups: env("TP_OWN", 0) & 2 > 0,
+        own_drafts: env("TP_OWN", 0) & 4 > 0,
     };
     let state = State::new(plan, *front, *checksum, out);
     let run = Run::new(state, limits.window, plan.portion);
@@ -189,6 +193,7 @@ struct Run<'i, 'o> {
     urgent: AtomicBool,
     /// Whether there is any work that no thread has taken.
     ready: AtomicBool,
+    ids: AtomicUsize,
     looking: usize,
     look: Duration,
     /// The sequences that a thread copies until it looks for other work.
@@ -204,6 +209,7 @@ impl<'i, 'o> Run<'i, 'o> {
             wake: Condvar::new(),
             urgent: AtomicBool::new(false),
             ready: AtomicBool::new(true),
+            ids: AtomicUsize::new(0),
             looking: env("TP_LOOKING", LOOKING),
             look: Duration::from_micros(env("TP_LOOK", LOOK.as_micros() as usize) as u64),
             every: env("TP_EVERY", 1 << 20),
@@ -214,11 +220,12 @@ impl<'i, 'o> Run<'i, 'o> {
     fn work(&self) {
         let alarm = Alarm(self);
         let mut worker = Worker::new();
+        worker.me = self.ids.fetch_add(1, Ordering::Relaxed);
         let mut before = Before::default();
         let mut looked = false;
         let mut state = lock(&self.state);
         loop {
-            if let Some(work) = state.next() {
+            if let Some(work) = state.next(worker.me) {
                 before.update(&state.pieces);
                 self.release(state);
                 let timer = Timer::of(&work);
@@ -269,7 +276,7 @@ impl<'i, 'o> Run<'i, 'o> {
     }
 
     /// Does the work that others wait for, if there is any.
-    fn help(&self, before: &mut Before<'o>) {
+    fn help(&self, before: &mut Before<'o>, me: usize) {
         if !self.urgent.load(Ordering::Relaxed) {
             return;
         }
@@ -282,7 +289,7 @@ impl<'i, 'o> Run<'i, 'o> {
             let Work::Urgent(work) = work else {
                 return;
             };
-            let new = self.step_urgent(work, before);
+            let new = self.step_urgent(work, before, me);
             drop(timer);
             state = new;
         }
@@ -299,22 +306,24 @@ impl<'i, 'o> Run<'i, 'o> {
         match work {
             Work::Decode(number, blocks, memory) => {
                 let size = 2 * self.portion;
-                let groups = worker.decode(&blocks, size, memory, || self.help(before));
+                let me = worker.me;
+                let groups = worker.decode(&blocks, size, memory, || self.help(before, me));
                 let mut state = lock(&self.state);
                 state.decoded(number, groups);
                 state
             }
             Work::Draft(number, group, place) => {
+                let me = worker.me;
                 let refresh = |before: &mut Before<'o>| {
-                    self.help(before);
+                    self.help(before, me);
                     before.update(&lock(&self.state).pieces);
                 };
-                let every = (self.every, |before: &mut Before<'o>| self.help(before));
-                let new = || lock(&self.state).spare();
+                let every = (self.every, |before: &mut Before<'o>| self.help(before, me));
+                let new = || lock(&self.state).spare(me);
                 let drafts = draft(&group, place, self.window, before, refresh, every, new);
                 let mut state = lock(&self.state);
                 state.drafted(number, drafts);
-                state.copied(group);
+                state.copied(group, me);
                 state
             }
             Work::Link(work) => {
@@ -343,7 +352,7 @@ impl<'i, 'o> Run<'i, 'o> {
                 state.filled(task);
                 state
             }
-            Work::Urgent(work) => self.step_urgent(work, before),
+            Work::Urgent(work) => self.step_urgent(work, before, worker.me),
         }
     }
 
@@ -352,6 +361,7 @@ impl<'i, 'o> Run<'i, 'o> {
         &self,
         work: Urgent<'i, 'o>,
         before: &mut Before<'o>,
+        me: usize,
     ) -> Held<'_, State<'i, 'o>> {
         match work {
             Urgent::Write(group, place, mut end) => {
@@ -361,7 +371,7 @@ impl<'i, 'o> Run<'i, 'o> {
                 let after = written.map(|()| place.start + group.size);
                 let mut state = lock(&self.state);
                 state.wrote(end, after);
-                state.copied(group);
+                state.copied(group, me);
                 for draft in drafts {
                     state.recycle(draft);
                 }
@@ -412,7 +422,7 @@ mod tests {
         loop {
             let mut state = lock(&run.state);
             let more = taken.is_empty() || taken.len() < threads && below(3) > 0;
-            if more && let Some(work) = state.next() {
+            if more && let Some(work) = state.next(worker.me) {
                 let mut before = Before::default();
                 before.update(&state.pieces);
                 run.release(state);
@@ -426,6 +436,7 @@ mod tests {
                 return;
             }
             let (work, mut before) = taken.swap_remove(below(taken.len()));
+            worker.me = below(threads);
             drop(run.step(work, &mut worker, &mut before));
         }
     }
@@ -504,6 +515,10 @@ mod tests {
                 set: 1 + below(5),
                 early: 1 + below(8),
                 runs: RUNS,
+                threads,
+                own_memory: below(2) > 0,
+                own_groups: below(2) > 0,
+                own_drafts: below(2) > 0,
             };
             loop {
                 plan.room = room;

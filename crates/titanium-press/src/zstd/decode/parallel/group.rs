@@ -76,6 +76,8 @@ pub(super) struct Worker {
     have: [bool; 3],
     /// Memory to sort the missing bytes of a draft.
     pub(super) missing: Vec<Missing>,
+    /// The number of the thread.
+    pub(super) me: usize,
 }
 
 impl Worker {
@@ -85,6 +87,7 @@ impl Worker {
             code: Code::new(),
             have: [false; 3],
             missing: Vec::new(),
+            me: 0,
         }
     }
 

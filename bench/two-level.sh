@@ -60,34 +60,29 @@ explore)
       m() { measure "$1" 8,12,16,20,24,30 5 "$file" "${@:2}"; }
       m main
       m 1 TP_SET=1
-      m 1-nospin TP_SET=1 TP_SPIN=0
-      m 1-early8 TP_SET=1 TP_EARLY=8
-      m 1-runs512 TP_SET=1 TP_RUNS=512
-      m 1-portion256 TP_SET=1 TP_PORTION=262144
-      m 1-portion512 TP_SET=1 TP_PORTION=524288
+      m 1-own1 TP_SET=1 TP_OWN=1
+      m 1-own3 TP_SET=1 TP_OWN=3
+      m 1-own7 TP_SET=1 TP_OWN=7
+      m 1-ahead100 TP_SET=1 TP_AHEAD=100
+      m 1-own3-ahead175 TP_SET=1 TP_OWN=3 TP_AHEAD=175
       m 2 TP_SET=2
-      m 3 TP_SET=3
+      m 2-own3 TP_SET=2 TP_OWN=3
       m 4 TP_SET=4
-      m 6 TP_SET=6
-      m 8 TP_SET=8
-      m 4-nospin TP_SET=4 TP_SPIN=0
-      m 4-every TP_SET=4 TP_EVERY=2000
-      m 4-runs512 TP_SET=4 TP_RUNS=512
-      m 4-runs2048 TP_SET=4 TP_RUNS=2048
-      m 4-early16 TP_SET=4 TP_EARLY=16
-      m 2-ahead175 TP_SET=2 TP_AHEAD=175
-      m 4-ahead175 TP_SET=4 TP_AHEAD=175
-      m 4-ahead250 TP_SET=4 TP_AHEAD=250
-      m 8-ahead250 TP_SET=8 TP_AHEAD=250
+      m 4-own1 TP_SET=4 TP_OWN=1
+      m 4-own3 TP_SET=4 TP_OWN=3
+      m 4-own7 TP_SET=4 TP_OWN=7
+      m 4-own3-ahead175 TP_SET=4 TP_OWN=3 TP_AHEAD=175
+      m 4-own7-ahead175 TP_SET=4 TP_OWN=7 TP_AHEAD=175
     done
   done
   table
   ;;
 times)
-  for set in 1 2 4 6; do
+  for set in "1 0" "1 3" "1 7" "4 0" "4 3" "4 7"; do
     for threads in 8 16 24 30; do
-      echo "== set $set, silesia.3.zst"
-      flock "$lock" env TP_TIMES=1 TP_SET=$set ./bench-two \
+      echo "== set and own $set, silesia.3.zst"
+      # shellcheck disable=SC2086
+      flock "$lock" env TP_TIMES=1 TP_SET=${set% *} TP_OWN=${set#* } ./bench-two \
         --threads "$threads" --format zstd --rounds 7 silesia.3.zst \
         2>&1 >/dev/null | sort -t' ' -k3,3n | sed -n 4p
     done
