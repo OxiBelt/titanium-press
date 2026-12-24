@@ -36,7 +36,8 @@
 //! # Several threads
 //!
 //! With the `std` feature, `compress_parallel` compresses one input on
-//! several threads, to the bytes of [`compress`].
+//! several threads, to the bytes of [`compress`], and `decompress_parallel`
+//! decodes one with the result of [`decompress`].
 //!
 //! # Memory and untrusted input
 //!
@@ -64,7 +65,7 @@ pub use encode::{EncodeOptions, Encoder, Level, compress};
 pub use error::FormatError;
 pub use header::Header;
 #[cfg(feature = "std")]
-pub use parallel::compress_parallel;
+pub use parallel::{compress_parallel, decompress_parallel};
 
 /// The most bytes that a block of a frame decodes to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -123,6 +123,48 @@ impl Core {
         }
     }
 
+    /// A decoder before a block of a frame with this header, for some of its
+    /// blocks. The size and checksum of the content are left to the decoder
+    /// of the whole frame.
+    #[cfg(feature = "std")]
+    pub(super) fn in_frame(header: Header) -> Self {
+        let mut core = Self::new(false);
+        core.begin(Header {
+            content_checksum: false,
+            content_size: None,
+            ..header
+        });
+        core
+    }
+
+    /// A decoder between two frames, or before the `first` one.
+    #[cfg(feature = "std")]
+    pub(super) fn between_frames(first: bool) -> Self {
+        let mut core = Self::new(true);
+        core.later = !first;
+        core
+    }
+
+    /// Goes on after whole independent blocks, which decoded to `data`.
+    #[cfg(feature = "std")]
+    pub(super) fn jump(&mut self, data: &[u8]) {
+        self.add(&[], data);
+    }
+
+    /// Goes on after whole frames, with the decoder that has read them.
+    #[cfg(feature = "std")]
+    pub(super) fn follow(&mut self, other: Self) {
+        let first = self.first.or(other.first);
+        *self = other;
+        self.first = first;
+    }
+
+    /// The content size of the current frame, if it says one.
+    #[cfg(feature = "std")]
+    pub(super) const fn content_size(&self) -> Option<u64> {
+        self.frame.content_size
+    }
+
     fn is_done(&self) -> bool {
         self.state == State::End
     }
@@ -442,7 +484,7 @@ impl Decoder {
 }
 
 /// The most output that is reserved before there is output to show for it.
-const RESERVE_CAP: usize = 1 << 26;
+pub(super) const RESERVE_CAP: usize = 1 << 26;
 /// No byte of a block decodes to more than this many bytes: that is what a
 /// byte adds to the length of a match.
 pub(super) const MAX_RATIO: usize = 255;
@@ -490,7 +532,7 @@ pub fn decompress(input: &[u8], options: &DecodeOptions) -> Result<Vec<u8>, Deco
 /// Adds room to the full one-shot output, up to `limit` bytes in all.
 /// `claim` is the content size of the current frame, which is not to be
 /// trusted, and `input` the length of the input.
-fn grow(out: &mut Vec<u8>, claim: Option<u64>, input: usize, limit: usize) {
+pub(super) fn grow(out: &mut Vec<u8>, claim: Option<u64>, input: usize, limit: usize) {
     let expected = claim
         .and_then(|size| usize::try_from(size).ok())
         .filter(|&size| size <= input.saturating_mul(MAX_RATIO))
@@ -498,7 +540,7 @@ fn grow(out: &mut Vec<u8>, claim: Option<u64>, input: usize, limit: usize) {
     if out.is_empty() {
         match expected {
             Some(size) if size <= RESERVE_CAP.max(input.saturating_mul(32)) => {
-                *out = zeroed(size.max(1), 0);
+                *out = zeroed_or_less(size.max(1));
                 return;
             }
             _ => out.reserve(input.saturating_mul(2).min(RESERVE_CAP).min(limit)),
@@ -509,20 +551,27 @@ fn grow(out: &mut Vec<u8>, claim: Option<u64>, input: usize, limit: usize) {
 }
 
 /// A zeroed vector of `size` bytes, or less if the system does not have that
-/// many and `besides` more. Pages that stay untouched take no memory where
-/// the system hands them out zeroed.
-fn zeroed(mut size: usize, besides: usize) -> Vec<u8> {
-    // The size is a guess: that must not end the program, as a failed
-    // allocation of `vec!` would.
+/// many. The size is a guess: that must not end the program, as a failed
+/// allocation of `vec!` would.
+fn zeroed_or_less(mut size: usize) -> Vec<u8> {
     while size > RESERVE_CAP {
-        let mut probe = Vec::<u8>::new();
-        let result = probe.try_reserve_exact(size.saturating_add(besides));
-        // Keeps the compiler from leaving the allocation out.
-        core::hint::black_box(&probe);
-        if result.is_ok() {
-            break;
+        if let Some(out) = zeroed(size, 0) {
+            return out;
         }
         size /= 2;
     }
     vec![0; size]
+}
+
+/// A zeroed vector of `size` bytes, if the system has that many and `besides`
+/// more. Pages that stay untouched take no memory where the system hands them
+/// out zeroed.
+pub(super) fn zeroed(size: usize, besides: usize) -> Option<Vec<u8>> {
+    let mut probe = Vec::<u8>::new();
+    let result = probe.try_reserve_exact(size.saturating_add(besides));
+    // Keeps the compiler from leaving the allocation out.
+    core::hint::black_box(&probe);
+    drop(probe);
+    result.ok()?;
+    Some(vec![0; size])
 }

@@ -719,6 +719,43 @@ segments in order, as jobs.
   the one before, so one thread computes it, while the others compress.
   It is off by default for that reason.
 
+### Decoding on several threads
+
+`lz4::decompress_parallel` (feature `std`) gives the output or the error of
+`lz4::decompress` on any number of threads.
+
+- `lz4/parallel/scan.rs` goes from block to block by the lengths alone and
+  cuts the input into jobs: independent blocks that may decode to 1 MiB or
+  more, from 128 KiB of input or more, or some small frames. Whatever is not
+  regular is no job.
+- Only the last block of a frame may be shorter than the others, unless the
+  encoder had to end some early. So it is known where the output of a job
+  starts, as long as the frames before it have a content size.
+  `lz4/parallel/decode.rs` gives such jobs their places in the output, and
+  the threads decode right into them. If a guess was wrong, all threads
+  copy the pieces together at the end. A single job without a place makes
+  that necessary as well, so then all jobs get buffers of their own.
+- Whether an encoder ends its blocks early shows in the first one. If it is
+  shorter than 1/8 of a full block, the scan adds up the lengths in it.
+- The places take no more room than the output limit. If they need more than
+  the one-shot decoder reserves for a content size, or more than the system
+  has, no job gets one. Pages that stay untouched take no memory. If there
+  is none for the copy at the end, one thread decodes everything again,
+  which takes less.
+- The front is the state of the serial decoder. It reads what is no job and
+  jumps over the jobs in order: it adds up the length, checks the output
+  limit, takes the error of a job, and computes the checksum of the content.
+  So the first error in the stream wins, as on one thread.
+- Once a job has an error, or all jobs together have more output than the
+  limit, no more jobs start. If those under way might exceed the limit, the
+  next one waits for what they really make. No job goes on after one byte
+  more than the limit. So the threads hold about as much output as the
+  limit allows, or twice that if it has to be copied at the end. No more
+  threads start than there are jobs that the limit lets go on at a time.
+- What runs one after the other is the scan, which reads a few bytes of each
+  block, some operations per job, and the checksum of the content if there
+  is one. The last one goes through all data, so it limits the speed.
+
 ## Several threads
 
 With the `std` feature, `deflate::deflate_parallel`,

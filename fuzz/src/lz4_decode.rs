@@ -1,16 +1,18 @@
 //! `lz4_decode`: the LZ4 frame decoders over any bytes.
 
+use std::num::NonZeroUsize;
+
 use titanium_press::checksum::Xxh32;
 use titanium_press::lz4::{self, DecodeOptions};
 
 use crate::input::Input;
 use crate::stream::{MAX_OUTPUT, MAX_STREAM, check_agree, check_limit_boundary, decode_split};
 
-/// Decodes the rest of the input as LZ4 frames, one-shot and with a
-/// [`lz4::Decoder`] over fuzzed input pieces and output slices, and checks
-/// that both give the same output or the same error, within the output
-/// limit. Decoded data must decode the same at an output limit of exactly
-/// its length and fail one byte below it.
+/// Decodes the rest of the input as LZ4 frames, one-shot, on 2 to 4 threads
+/// and with a [`lz4::Decoder`] over fuzzed input pieces and output slices,
+/// and checks that all give the same output or the same error, within the
+/// output limit. Decoded data must decode the same at an output limit of
+/// exactly its length and fail one byte below it.
 ///
 /// Input: the multi-frame bit, whether to [`repair`] the checksums, four
 /// bytes for the output limit, which is at most [`MAX_OUTPUT`], the input
@@ -36,6 +38,8 @@ pub fn lz4_decode(data: &[u8]) {
             multi_frame,
         };
         let one_shot = lz4::decompress(&stream, &options);
+        let threads = NonZeroUsize::MIN.saturating_add(1 + in_sizes.len() % 3);
+        assert!(lz4::decompress_parallel(&stream, &options, threads) == one_shot);
         let mut decoder = lz4::Decoder::with_options(options);
         let streaming = decode_split(&mut decoder, &stream, in_sizes, out_sizes, max_output);
         check_agree(&one_shot, &streaming, max_output);
