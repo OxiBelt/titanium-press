@@ -6,6 +6,9 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: `checksum::Crc64` and `checksum::Sha256`, the larger
+  checks of xz files. Both are incremental, and `Crc64::append` joins the
+  checksums of parts of a stream that were computed apart.
 - `titanium-press`: the LZ4 decoders are faster on frames with checksums and
   long blocks.
 - `titanium-press`: `lz4::decompress_parallel` also decodes frames of linked

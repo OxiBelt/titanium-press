@@ -1016,6 +1016,26 @@ Decompression:
   there is put together with the rest at the end, so for a moment it is in
   memory twice.
 
+## Checksums
+
+`titanium_press::checksum` has the checksums of the containers: CRC-32,
+Adler-32, XXH64, xxHash32, CRC-64 and SHA-256. All take their input in
+pieces of any size.
+
+- CRC-32 and Adler-32 have kernels for processor instructions
+  ([Hardware acceleration](#hardware-acceleration)).
+- CRC-64 is portable code: tables for the eight bytes of a word, and five
+  interleaved lanes of words, so that the lookups of one lane do not wait
+  for those of another. That takes a few percent of the time that LZMA
+  needs for the same data.
+- SHA-256 is portable code as well. It is about 20 times slower than
+  CRC-64, because each step needs the result of the one before.
+- `append` joins the checksums of two parts of a stream, so that threads
+  can compute them apart ([Several threads](#several-threads)). For a CRC
+  it multiplies polynomials, once for each bit that is set in the length of
+  the second part. XXH64, xxHash32 and SHA-256 have no such step: they have
+  to see the data in order.
+
 ## Hardware acceleration
 
 `titanium_press::accel` chooses, on each call, a backend for each family of
