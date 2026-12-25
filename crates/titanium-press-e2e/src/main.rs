@@ -18,13 +18,15 @@
 //! The peer compresses and decompresses every format but raw DEFLATE:
 //! `gzip`, `zlib`, `zstd`, `brotli`, `xz`, `bzip2` and `lz4`, streaming
 //! through the crate's `std::io` adapters with fixed-size buffers, at the
-//! default level. Decompression reads every member of a gzip stream, every xz
-//! and bzip2 stream and every Zstandard and LZ4 frame, and fails on truncated
-//! input and on bytes after the stream. Every other operation is refused.
+//! default level. Longer data becomes several Zstandard frames. Decompression
+//! reads every member of a gzip stream, every xz and bzip2 stream and every
+//! Zstandard and LZ4 frame, and fails on truncated input and on bytes after
+//! the stream. Every other operation is refused.
 
 mod pool;
 
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::num::NonZeroU64;
 use std::process::ExitCode;
 
 use titanium_press::deflate::{DecodeError, Level};
@@ -59,6 +61,9 @@ const USAGE: &str = "usage: titanium-press-e2e <capabilities | version | \
 
 /// The size of the input buffer.
 const BUFFER: usize = 64 * 1024;
+
+/// The input of a Zstandard frame. Some inputs of the harness are longer.
+const FRAME_SIZE: NonZeroU64 = NonZeroU64::new(200_000).unwrap();
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -154,7 +159,9 @@ fn run(
         (true, Format::Gzip) => encode(gzip::Encoder::new(level), input, output),
         (true, Format::Zlib) => encode(zlib::Encoder::new(level), input, output),
         (true, Format::Zstd) => {
-            let encoder = zstd::Encoder::builder().checksum(true);
+            let encoder = zstd::Encoder::builder()
+                .checksum(true)
+                .frame_size(Some(FRAME_SIZE));
             encode(encoder.build(zstd::Level::DEFAULT), input, output)
         }
         (true, Format::Brotli) => {
@@ -258,6 +265,17 @@ mod tests {
             ..lz4::EncodeOptions::default()
         };
         assert_eq!(lz4, lz4::compress(&data, &options));
+    }
+
+    #[test]
+    fn compresses_to_several_zstandard_frames() {
+        let data = sample();
+        let stream = apply(true, Format::Zstd, &data).unwrap();
+        // The second frame has the rest of the data.
+        let start = stream.len() - apply(true, Format::Zstd, &data[200_000..]).unwrap().len();
+        let first = apply(false, Format::Zstd, &stream[..start]).unwrap();
+        assert_eq!(first, data[..200_000]);
+        assert_eq!(Format::detect(&stream[start..]), Some(Format::Zstd));
     }
 
     #[test]

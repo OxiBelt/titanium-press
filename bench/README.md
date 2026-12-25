@@ -128,8 +128,9 @@ output is compared with that of the serial functions first. Without
 `--levels`, the levels are 1 and 6 for gzip, brotli and xz, 1, 3 and 9 for
 zstd, and 1 and 9 for bzip2.
 
-`call_ms` is the median time of one call, `call_best_ms` the least. The
-time ends when the output is there: that to free it is not included.
+`compressed` is the size of the stream. `call_ms` is the median time of one
+call, `call_best_ms` the least. The time ends when the output is there: that
+to free it is not included.
 `apart_ms` is the same work on as many threads without a joint: they
 compress units of the input, or decode a stream for each, and keep what
 they get. A unit is a segment for gzip, brotli and xz, 1 MiB, and for zstd,
@@ -146,6 +147,11 @@ Brotli streams can be decoded on several threads only from one stripe to the
 next. The encoder starts one after every 16 MiB of input at levels 0 to 4, 32
 MiB at 5 to 9 and 64 MiB at 10 and 11, so an input has to have as many of
 them as there are threads.
+
+A Zstandard frame is decoded about four times as fast at most, however many
+threads there are, but several frames can be decoded at the same time.
+`--frame-sizes 0,16777216,4194304` compares streams with a new frame after so
+many bytes of input. Zero makes a single frame, as without the option.
 
 An xz stream can be decoded on several threads only from one block to the
 next. By default the encoder starts one after 48 times the dictionary size,

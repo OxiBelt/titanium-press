@@ -87,6 +87,7 @@ pub(crate) fn run() {
     let plan = |threads| Plan {
         threads,
         levels: None,
+        frame_sizes: Vec::new(),
         rounds,
         paths: Vec::new(),
     };

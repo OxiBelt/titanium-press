@@ -21,7 +21,8 @@ use std::{env, fs, iter, process, thread};
 use crate::load;
 
 const USAGE: &str = "usage: titanium-press-bench --threads N[,N]... \
-    [--format gzip|zstd|brotli|xz|bzip2] [--levels L[,L]...] [--rounds N] PATH...";
+    [--format gzip|zstd|brotli|xz|bzip2] [--levels L[,L]...] \
+    [--frame-sizes N[,N]...] [--rounds N] PATH...";
 
 /// The functions of a format that are measured, and what a thread keeps
 /// from unit to unit.
@@ -33,6 +34,13 @@ trait Codec: Default {
     type Level: Copy + Sync;
 
     fn level(level: u8) -> Option<Self::Level>;
+
+    /// `level` with a new frame after `size` bytes of input, or with a single
+    /// one if that is zero. `None` if the format has no such option.
+    fn with_frame_size(level: Self::Level, size: u64) -> Option<Self::Level> {
+        let _ = (level, size);
+        None
+    }
 
     /// The function for one call on so many threads, or the serial one.
     fn compress(data: &[u8], level: Self::Level, threads: Option<NonZeroUsize>) -> Vec<u8>;
@@ -55,8 +63,9 @@ type Output = Box<dyn Any>;
 /// A function of the number of threads.
 type Work<'a> = Box<dyn Fn(NonZeroUsize) -> Output + 'a>;
 
-/// What is measured: a name, the size of the data, the call on so many
-/// threads and the same work without a joint.
+/// What is measured: a name, which fills all columns up to that of the
+/// threads, the size of the data, the call on so many threads and the same
+/// work without a joint.
 struct Case<'a> {
     name: String,
     bytes: usize,
@@ -68,6 +77,8 @@ struct Case<'a> {
 struct Plan {
     threads: Vec<NonZeroUsize>,
     levels: Option<Vec<usize>>,
+    /// To be compared at each level.
+    frame_sizes: Vec<usize>,
     rounds: usize,
     paths: Vec<String>,
 }
@@ -78,6 +89,7 @@ pub(crate) fn run() {
     let mut plan = Plan {
         threads: Vec::new(),
         levels: None,
+        frame_sizes: Vec::new(),
         rounds: 5,
         paths: Vec::new(),
     };
@@ -87,6 +99,7 @@ pub(crate) fn run() {
             "--threads" => threads = numbers(args.next()),
             "--format" => format = args.next().or_else(|| usage()),
             "--levels" => plan.levels = Some(numbers(args.next())),
+            "--frame-sizes" => plan.frame_sizes = numbers(args.next()),
             "--rounds" => plan.rounds = numbers(args.next())[0].max(1),
             _ if arg.starts_with("--") => usage(),
             _ => plan.paths.push(arg),
@@ -122,7 +135,8 @@ fn numbers(list: Option<String>) -> Vec<usize> {
 impl Plan {
     fn run<C: Codec>(&self) {
         println!(
-            "input,bytes,operation,threads,call_ms,call_best_ms,apart_ms,apart_best_ms,rounds"
+            "input,bytes,operation,compressed,threads,\
+             call_ms,call_best_ms,apart_ms,apart_best_ms,rounds"
         );
         let levels = self.levels.as_deref().unwrap_or(C::LEVELS);
         for path in &self.paths {
@@ -134,7 +148,9 @@ impl Plan {
                 .is_some_and(|e| e == C::EXTENSION)
             {
                 let stream = fs::read(path).expect("read the stream");
-                self.measure(&name, &self.decode::<C>(&stream, None));
+                let mut case = self.decode::<C>(&stream, None);
+                case.name += &format!(",{}", stream.len());
+                self.measure(&name, &case);
                 continue;
             }
             let data: Vec<u8> = load(&[path.into()])
@@ -145,18 +161,35 @@ impl Plan {
                 let Some(level) = number.try_into().ok().and_then(C::level) else {
                     usage()
                 };
-                let mut case = self.encode::<C>(&data, level);
-                case.name += &format!(" level {number}");
-                self.measure(&name, &case);
-                let stream = C::compress(&data, level, None);
-                let units: Vec<(Vec<u8>, usize)> = (data.chunks(C::unit(level)))
-                    .map(|unit| (C::compress(unit, level, None), unit.len()))
-                    .collect();
-                let mut case = self.decode::<C>(&stream, Some(&units));
-                case.name += &format!(" level {number}");
-                self.measure(&name, &case);
+                let suffix = format!(" level {number}");
+                if self.frame_sizes.is_empty() {
+                    self.level::<C>(&name, &data, level, &suffix);
+                }
+                for &size in &self.frame_sizes {
+                    let Some(level) = C::with_frame_size(level, size as u64) else {
+                        usage()
+                    };
+                    let suffix = format!("{suffix} frames {size}");
+                    self.level::<C>(&name, &data, level, &suffix);
+                }
             }
         }
+    }
+
+    /// Both directions for `data` at `level`. The names of the operations
+    /// end with `suffix`.
+    fn level<C: Codec>(&self, input: &str, data: &[u8], level: C::Level, suffix: &str) {
+        let stream = C::compress(data, level, None);
+        let suffix = format!("{suffix},{}", stream.len());
+        let mut case = self.encode::<C>(data, level);
+        case.name += &suffix;
+        self.measure(input, &case);
+        let units: Vec<(Vec<u8>, usize)> = (data.chunks(C::unit(level)))
+            .map(|unit| (C::compress(unit, level, None), unit.len()))
+            .collect();
+        let mut case = self.decode::<C>(&stream, Some(&units));
+        case.name += &suffix;
+        self.measure(input, &case);
     }
 
     /// Compression of `data`. Any number of threads has to give the output

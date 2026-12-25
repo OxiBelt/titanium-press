@@ -1,10 +1,11 @@
 //! Zstandard: the units have the length of a segment. A thread goes on with
-//! one frame from unit to unit, so it has some data before each as well.
+//! its frame from unit to unit, so it has some data before each as well.
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 
 use titanium_press::zstd::{
-    DecodeOptions, Encoder, Level, compress, compress_parallel, decompress, decompress_parallel,
+    DecodeOptions, EncodeOptions, Encoder, Level, compress_parallel_with, compress_with,
+    decompress, decompress_parallel,
 };
 
 use super::Codec;
@@ -19,16 +20,24 @@ pub(super) struct Zstd {
 impl Codec for Zstd {
     const EXTENSION: &'static str = "zst";
     const LEVELS: &'static [usize] = &[1, 3, 9];
-    type Level = Level;
+    type Level = EncodeOptions;
 
-    fn level(level: u8) -> Option<Level> {
-        Level::new(level)
+    fn level(level: u8) -> Option<EncodeOptions> {
+        Level::new(level).map(EncodeOptions::from)
     }
 
-    fn compress(data: &[u8], level: Level, threads: Option<NonZeroUsize>) -> Vec<u8> {
+    fn with_frame_size(options: EncodeOptions, size: u64) -> Option<EncodeOptions> {
+        let frame_size = NonZeroU64::new(size);
+        Some(EncodeOptions {
+            frame_size,
+            ..options
+        })
+    }
+
+    fn compress(data: &[u8], options: EncodeOptions, threads: Option<NonZeroUsize>) -> Vec<u8> {
         match threads {
-            Some(threads) => compress_parallel(data, level, threads),
-            None => compress(data, level),
+            Some(threads) => compress_parallel_with(data, &options, threads),
+            None => compress_with(data, &options),
         }
     }
 
@@ -41,13 +50,20 @@ impl Codec for Zstd {
         .expect("decode the stream")
     }
 
-    fn unit(level: Level) -> usize {
-        if level.get() > 8 { 4 << 20 } else { 2 << 20 }
+    fn unit(options: EncodeOptions) -> usize {
+        if options.level.get() > 8 {
+            4 << 20
+        } else {
+            2 << 20
+        }
     }
 
-    fn compress_unit(&mut self, _: &[u8], unit: &[u8], level: Level) -> Vec<u8> {
+    fn compress_unit(&mut self, _: &[u8], unit: &[u8], options: EncodeOptions) -> Vec<u8> {
         let mut out = Vec::new();
-        let encoder = self.encoder.get_or_insert_with(|| Encoder::new(level));
+        let encoder = self.encoder.get_or_insert_with(|| {
+            let builder = Encoder::builder().frame_size(options.frame_size);
+            builder.build(options.level)
+        });
         encoder.write(unit, &mut out);
         encoder.flush(&mut out);
         out
