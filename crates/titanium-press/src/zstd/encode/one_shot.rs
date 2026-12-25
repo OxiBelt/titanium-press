@@ -5,6 +5,8 @@ use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 use core::ops::Range;
 
+#[cfg(feature = "std")]
+use super::grove::{Grove, Spot};
 use super::level::{Config, Level};
 use super::segment::Segments;
 use super::{Effort, EncodeOptions, frame_limit};
@@ -63,8 +65,11 @@ pub fn compress_with(input: &[u8], options: &EncodeOptions) -> Vec<u8> {
 /// shorter input uses one thread only, and one of many segments keeps any
 /// number of threads busy. Each thread needs the memory of an encoder, up to
 /// about 45 MiB at level 12, and that of the output it is working on, which
-/// is that of a few segments. From level 16 on, a frame is the work of one
-/// thread.
+/// is that of a few segments.
+///
+/// From level 16 on, the segments have 1 MiB, or 2 MiB from level 20 on, and
+/// the threads share the largest part of the memory ([`Level`]). Each one
+/// needs about 50 to 100 MiB of its own.
 ///
 /// ```
 /// use std::num::NonZeroUsize;
@@ -93,8 +98,7 @@ pub fn compress_parallel_with(
     threads: NonZeroUsize,
 ) -> Vec<u8> {
     let frames = Frames::new(options);
-    let serial = threads.get() == 1 || frames.are_whole();
-    if serial || input.len() <= frames.config.segment {
+    if threads.get() == 1 || input.len() <= frames.config.segment {
         return frames.compress(input);
     }
     let mut output = frames.compress_jobs(input, threads.get());
@@ -172,28 +176,83 @@ impl Frames {
     /// [`compress`](Self::compress) on several threads.
     #[cfg(feature = "std")]
     fn compress_jobs(&self, input: &[u8], threads: usize) -> Vec<u8> {
+        if self.config.lookahead() > 0 && self.size > self.config.segment {
+            return self.compress_with_grove(input, threads);
+        }
         let ends = self.job_ends(input.len(), threads);
+        self.join(input, threads, ends.len(), |segments, job, out| {
+            let start = if job > 0 { ends[job - 1] } else { 0 };
+            self.encode(segments, input, start..ends[job], out);
+        })
+    }
+
+    /// The output of all jobs, one after the other. `work` gets an encoder
+    /// as [`encode`](Self::encode) does, and the number of a job.
+    #[cfg(feature = "std")]
+    fn join(
+        &self,
+        input: &[u8],
+        threads: usize,
+        jobs: usize,
+        work: impl Fn(&mut Option<Segments>, usize, &mut Vec<u8>) + Sync,
+    ) -> Vec<u8> {
         // The part of it that stays empty is never touched, so it takes no
         // memory where the system hands out zeroed pages on demand.
         let output = alloc::vec![0; self.most(input.len())];
-        let (output, ()) = join_jobs(output, 0, threads, ends.len(), |segments, job, bytes| {
+        let (output, ()) = join_jobs(output, 0, threads, jobs, |segments, job, bytes| {
             let mut piece = Piece {
                 bytes,
                 check: (),
                 len: 0,
             };
-            let start = if job > 0 { ends[job - 1] } else { 0 };
-            self.encode(segments, input, start..ends[job], &mut piece.bytes);
+            work(segments, job, &mut piece.bytes);
             piece
         });
         output
     }
 
-    /// Whether no other thread can start at a segment in a frame, as trees go
-    /// on through a whole one.
+    /// [`compress`](Self::compress) on several threads, for frames that are
+    /// longer than a segment, at the levels whose trees go on through them.
+    /// Each job is a segment.
     #[cfg(feature = "std")]
-    fn are_whole(&self) -> bool {
-        self.config.lookahead() > 0 && self.size > self.config.segment
+    fn compress_with_grove(&self, input: &[u8], threads: usize) -> Vec<u8> {
+        let segment = self.config.segment;
+        let (_, layout) = self.config.trees();
+        let layout = layout.for_threads(threads);
+        let frame = |number: usize| {
+            let first = number * self.size;
+            &input[first..input.len().min(first.saturating_add(self.size))]
+        };
+        let in_frame = self.size.min(input.len()).div_ceil(segment);
+        let spot = |number: usize| {
+            let frame = frame(number / in_frame);
+            let (limits, own) = self.config.for_len(frame.len()).trees();
+            let start = number % in_frame * segment;
+            Spot {
+                frame,
+                start,
+                end: frame.len().min(start + segment),
+                limits,
+                layout: own.with_parts_of(layout),
+            }
+        };
+        let whole = input.len() / self.size;
+        let rest = input.len() % self.size;
+        let jobs = whole * in_frame + rest.div_ceil(segment);
+        let grove = Grove::new(layout.parts(), spot);
+        self.join(input, threads, jobs, |segments, job, out| {
+            let Spot {
+                frame, start, end, ..
+            } = spot(job);
+            let lists = grove.lists(job);
+            let config = self.config.for_len(frame.len());
+            if start == 0 {
+                let header = config.frame(Some(frame.len() as u64), false);
+                header.write_header(out);
+            }
+            let segments = Segments::reuse(segments, config);
+            grove.recycle(segments.segment(frame, [start, end], lists, out));
+        })
     }
 
     /// Where the jobs of `threads` threads end that compress `len` bytes.
@@ -306,9 +365,6 @@ pub(super) mod tests {
         for (config, size) in configs().zip(sizes) {
             for size in [usize::MAX, size] {
                 let frames = Frames { config, size };
-                if frames.are_whole() {
-                    continue;
-                }
                 let one = frames.compress(&input);
                 for threads in [1, 3, 200] {
                     let output = frames.compress_jobs(&input, threads);

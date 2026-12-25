@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 
 use super::block::BlockWriter;
 use super::blocks::{Blocks, Part};
-use super::level::{Config, Rounds};
+use super::level::{Config, Rounds, Strategy, Trees};
 use super::matches::{Parse, load_u32};
 use super::optimal::{Choices, Finder};
 use crate::trees::{Input, Layout, Limits, Lists, Reader, Tree};
@@ -40,13 +40,18 @@ pub(super) const fn epoch(offset: u64, window: u32) -> u64 {
 }
 
 impl Config {
-    /// The limits of the trees.
-    pub(super) fn limits(&self, depth: u32, nice: u32) -> Limits {
-        Limits {
+    /// The limits of the trees and their layout, if the strategy has trees.
+    pub(super) fn trees(&self) -> (Limits, Layout) {
+        let (depth, nice) = match self.strategy {
+            Strategy::Trees(Trees { depth, rounds }) => (depth, rounds.nice),
+            _ => (0, 0),
+        };
+        let limits = Limits {
             window: self.history.min(1 << self.window) as u32,
             depth,
             nice: nice.min(MAX_NICE) as usize,
-        }
+        };
+        (limits, Layout::new(1 << self.table))
     }
 }
 
@@ -61,7 +66,7 @@ fn insert_end(data: &[u8], end: usize, last: bool) -> usize {
     }
 }
 
-/// The trees of the encoder of one thread.
+/// The trees of the encoder of one thread, and its parser.
 #[derive(Clone, Debug)]
 pub(super) struct Forest {
     limits: Limits,
@@ -72,6 +77,8 @@ pub(super) struct Forest {
     /// The positions that the trees have.
     found: u32,
     lists: Lists,
+    /// Whether the lists are from other trees.
+    lent: bool,
     threes: Threes,
     blocks: Blocks,
 }
@@ -87,6 +94,7 @@ impl Forest {
             epoch: 0,
             found: 0,
             lists: Lists::default(),
+            lent: false,
             threes: Threes::new(limits.window),
             blocks: Blocks::new(),
         }
@@ -127,8 +135,24 @@ impl Forest {
     ) {
         let start = (offset - self.epoch) as u32;
         let base = start - part.start as u32;
+        if !self.lent {
+            self.insert(part, base);
+        }
+        self.threes.find(part.data, base, part.start, part.end);
+        let found = Found {
+            reader: Reader::new(&self.lists, false),
+            threes: &self.threes.offsets,
+            position: start,
+        };
+        (self.blocks).write(part, rounds, &found, parse, writer, out);
+    }
+
+    /// Adds the positions of `part` to the trees and finds their matches. The
+    /// first byte of the data has the position `base`.
+    fn insert(&mut self, part: Part<'_>, base: u32) {
         let to = base + insert_end(part.data, part.end, part.whole) as u32;
         let end = base + part.end as u32;
+        let start = base + part.start as u32;
         let input = Input {
             data: part.data,
             base,
@@ -145,13 +169,23 @@ impl Forest {
             let list = &mut self.lists.parts[number];
             tree.insert::<TEXT, 2>(input, positions, list);
         }
-        self.threes.find(part.data, base, part.start, part.end);
-        let found = Found {
-            reader: Reader::new(&self.lists, false),
-            threes: &self.threes.offsets,
-            position: start,
-        };
-        (self.blocks).write(part, rounds, &found, parse, writer, out);
+    }
+
+    /// Takes the matches of the segment at `offset` in the frame, which other
+    /// trees have found. Those here stay as they are.
+    #[cfg(feature = "std")]
+    pub(super) fn lend(&mut self, offset: u64, lists: Lists) {
+        self.blocks.reset();
+        self.threes.reset();
+        self.epoch = epoch(offset, self.limits.window);
+        (self.lists, self.lent) = (lists, true);
+    }
+
+    /// Gives these back.
+    #[cfg(feature = "std")]
+    pub(super) fn give_back(&mut self) -> Lists {
+        self.lent = false;
+        core::mem::take(&mut self.lists)
     }
 }
 

@@ -16,7 +16,8 @@ published crate of the workspace (docs/Maintenance.md#releases).
   0.3% to 3.6% smaller than at the same levels of the reference
   implementation, and 10.4% smaller at level 22 than at level 12. From level
   16 on, an encoder needs about 30 times the memory of the window, which is
-  up to 4 GiB at level 22.
+  up to 4 GiB at level 22. The threads of `zstd::compress_parallel` share
+  most of it.
 - `titanium-press`: `xz::EncodeOptions` has a `block_budget`, a share of the
   output for more blocks, so that decoders can work on several at the same
   time. The encoder looks for the places where a new block costs the least

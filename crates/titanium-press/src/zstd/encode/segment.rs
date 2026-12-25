@@ -19,7 +19,8 @@ use super::level::{Config, Strategy, Trees};
 use super::matches::{Offsets, Parse};
 use super::pairs::Pairs;
 use super::rows::Rows;
-use crate::trees::Layout;
+#[cfg(feature = "std")]
+use crate::trees::Lists;
 use crate::zstd::frame::BLOCK_MAX;
 
 /// The match finder of a level.
@@ -44,9 +45,8 @@ impl Finder {
             Strategy::Rows { row: 5, .. } => Self::Rows32(Rows::new(table)),
             Strategy::Rows { .. } => Self::Rows64(Rows::new(table)),
             Strategy::Pairs { long, .. } => Self::Pairs(Box::new(Pairs::new(table, long))),
-            Strategy::Trees(Trees { depth, rounds }) => {
-                let limits = config.limits(depth, rounds.nice);
-                let layout = Layout::new(1 << table);
+            Strategy::Trees(_) => {
+                let (limits, layout) = config.trees();
                 Self::Trees(Box::new(Forest::new(limits, layout)))
             }
         }
@@ -140,14 +140,19 @@ impl Segments {
     /// the last one that this encoder has seen. With trees it has to, unless
     /// it is the first one.
     pub(crate) fn start(&mut self, data: &[u8], start: usize, offset: u64, follows: bool) {
+        let by = follows.then(|| self.end - start);
+        self.finder.start(&self.config, data, start, by, offset);
+        self.start_over(start, offset);
+    }
+
+    /// Forgets what the blocks before had, for a segment at `offset`.
+    fn start_over(&mut self, start: usize, offset: u64) {
         self.writer.reset(offset == 0);
         self.parse.offsets = if offset == 0 {
             Offsets::FIRST
         } else {
             Offsets::UNKNOWN
         };
-        let by = follows.then(|| self.end - start);
-        self.finder.start(&self.config, data, start, by, offset);
         (self.end, self.offset) = (start, offset);
     }
 
@@ -202,6 +207,31 @@ impl Segments {
         }
         self.offset += (end - start) as u64;
         self.end = end;
+    }
+
+    /// Appends the segment `frame[start..end]` to `out`, whose matches are in
+    /// `lists`, and returns these. For the levels with trees.
+    #[cfg(feature = "std")]
+    pub(crate) fn segment(
+        &mut self,
+        frame: &[u8],
+        [start, end]: [usize; 2],
+        lists: Lists,
+        out: &mut Vec<u8>,
+    ) -> Lists {
+        let Finder::Trees(finder) = &mut self.finder else {
+            return lists;
+        };
+        finder.lend(start as u64, lists);
+        let from = start.saturating_sub(self.config.history);
+        self.start_over(start - from, start as u64);
+        let to = frame.len().min(end + self.config.lookahead());
+        let part = [start - from, end - from];
+        self.part(&frame[from..to], part, to == frame.len(), out);
+        match &mut self.finder {
+            Finder::Trees(finder) => finder.give_back(),
+            _ => Lists::default(),
+        }
     }
 
     /// Appends the segments of `input[range]`, which starts at the start of
