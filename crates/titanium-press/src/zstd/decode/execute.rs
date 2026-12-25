@@ -5,9 +5,24 @@
 //! past their end. What comes next overwrites that; after the end of the
 //! block there has to be [`SLACK`] for it. Where a copy is too close to the
 //! end of either side, it is exact instead.
+//!
+//! Kernels for some processors ([`crate::accel`], family `ZstdDecode`) run
+//! most of the loop that decodes the sequences at the same time
+//! ([`decode_and_execute`]). They do exactly the same.
 
 use super::sequences::{Reader, Sequence};
+use crate::accel::{self, Backend, Candidate};
 use crate::deflate::DecodeError;
+
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    not(titanium_press_force_soft)
+))]
+mod x86_64;
+
+#[cfg(test)]
+mod tests;
 
 /// How many bytes after a block the output should have, which the copies
 /// may overwrite. With less they are only slower.
@@ -20,6 +35,57 @@ const HALF: usize = 8;
 
 /// From this length on, a copy that does not overlap goes in one piece.
 const LONG: usize = 96;
+
+/// The kernels of [`decode_and_execute`], the best first.
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    not(titanium_press_force_soft)
+))]
+const CANDIDATES: &[Candidate<Kernel>] = &x86_64::CANDIDATES;
+/// The kernels of [`decode_and_execute`], the best first.
+#[cfg(not(all(
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    not(titanium_press_force_soft)
+)))]
+const CANDIDATES: &[Candidate<Kernel>] = &[];
+
+/// Where [`decode_and_execute`] is in a block.
+struct Progress {
+    /// The number of sequences that are not decoded yet.
+    left: usize,
+    /// The end of the output so far.
+    to: usize,
+    /// The end of the literals that are used up.
+    from: usize,
+}
+
+/// A kernel: decodes sequences and executes them, as many as it can, given
+/// the literals and the output, each with [`SLACK`] at its end, and the size
+/// of the window. It leaves the last one. If it cannot execute one that it
+/// has decoded, it returns that one.
+type Kernel = fn(&mut Reader<'_>, &mut Progress, &[u8], &mut [u8], usize) -> Option<Sequence>;
+
+/// The kernel that [`accel`] selects, or `None` for the portable loop.
+#[cfg(not(test))]
+fn kernel() -> Option<Kernel> {
+    accel::select(CANDIDATES).map(|(_, kernel)| kernel)
+}
+
+/// The kernel that [`accel`] selects, or the one this thread's test chose
+/// ([`tests::FORCED`]).
+#[cfg(test)]
+fn kernel() -> Option<Kernel> {
+    tests::FORCED
+        .get()
+        .unwrap_or_else(|| accel::select(CANDIDATES).map(|(_, kernel)| kernel))
+}
+
+/// The backend of [`decode_and_execute`] now ([`crate::accel`]).
+pub(crate) fn backend() -> Backend {
+    accel::select(CANDIDATES).map_or(Backend::PORTABLE, |(backend, _)| backend)
+}
 
 /// What a match can reach.
 #[derive(Clone, Copy)]
@@ -236,10 +302,23 @@ pub(crate) fn decode_and_execute(
     if literals.len() < lits + SLACK {
         return None;
     }
-    let mut to = start;
-    let mut from = 0;
-    for left in (0..count).rev() {
-        let sequence = reader.next(left == 0);
+    let with_slack = &literals[..lits + SLACK];
+    let mut kernel = kernel();
+    let mut progress = Progress {
+        left: count,
+        to: start,
+        from: 0,
+    };
+    while progress.left > 0 {
+        let pending = kernel
+            .and_then(|kernel| kernel(&mut reader, &mut progress, with_slack, out, history.window));
+        let sequence = pending.unwrap_or_else(|| {
+            // The end of the block is near, so the rest goes without it.
+            kernel = None;
+            progress.left -= 1;
+            reader.next(progress.left == 0)
+        });
+        let Progress { to, from, .. } = progress;
         let len = sequence.literals as usize;
         let match_len = sequence.match_len as usize;
         let offset = sequence.offset as usize;
@@ -258,9 +337,10 @@ pub(crate) fn decode_and_execute(
             }
             copy_exactly(history.before, out, at, offset, match_len);
         }
-        from += len;
-        to = end;
+        progress.from += len;
+        progress.to = end;
     }
+    let Progress { to, from, .. } = progress;
     let offsets = reader.finish().ok()?;
     let rest = &literals[from..lits];
     let end = to + rest.len();
@@ -269,106 +349,4 @@ pub(crate) fn decode_and_execute(
     }
     out[to..end].copy_from_slice(rest);
     Some((end, offsets))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Executes one byte at a time.
-    fn simple(sequences: &[Sequence], literals: &[u8], before: &[u8], out: &mut Vec<u8>) {
-        let mut literals = literals.iter();
-        for sequence in sequences {
-            out.extend(literals.by_ref().take(sequence.literals as usize));
-            for _ in 0..sequence.match_len {
-                let (at, offset) = (out.len(), sequence.offset as usize);
-                out.push(if offset <= at {
-                    out[at - offset]
-                } else {
-                    before[before.len() + at - offset]
-                });
-            }
-        }
-        out.extend(literals);
-    }
-
-    #[test]
-    fn copies_do_what_single_bytes_do() {
-        let literals: Vec<u8> = (0..4000u32).map(|i| ((i * i) >> 3) as u8).collect();
-        let before: Vec<u8> = (0..500u32).map(|i| (i * 7 + 13) as u8).collect();
-        let lens = [0, 1, 5, 15, 16, 17, 33, 95, 96, 97, 130];
-        let offsets = [
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 31, 40, 100, 200, 400,
-        ];
-        for (turn, &offset) in offsets.iter().enumerate() {
-            for match_len in 3..140 {
-                let sequences: Vec<Sequence> = (0..12)
-                    .map(|i| Sequence {
-                        literals: lens[(turn + match_len as usize + i) % lens.len()],
-                        match_len: if i % 3 == 0 { 3 + i as u32 } else { match_len },
-                        offset: if i % 4 == 1 { 1 + i as u32 } else { offset },
-                    })
-                    .collect();
-                let count: u32 = sequences.iter().map(|sequence| sequence.literals).sum();
-                let count = count as usize + 9;
-                let mut expected = Vec::new();
-                simple(&sequences, &literals[..count], &before, &mut expected);
-                // With and without room after either side.
-                for (more, slack) in [(0, 0), (0, SLACK), (SLACK, 0), (SLACK, SLACK), (9, 7)] {
-                    let mut out = vec![0; expected.len() + slack];
-                    let history = History {
-                        before: &before,
-                        window: 1 << 20,
-                        later: false,
-                    };
-                    execute(
-                        &sequences,
-                        &literals[..count + more],
-                        count,
-                        &mut out,
-                        0,
-                        history,
-                    )
-                    .unwrap();
-                    assert_eq!(out[..expected.len()], expected, "{offset} {match_len}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn matches_stay_within_the_window() {
-        let run = |at: u32, offset: u32, before: &[u8], later: bool| {
-            let sequence = Sequence {
-                literals: at,
-                match_len: 3,
-                offset,
-            };
-            let history = History {
-                before,
-                window: 100,
-                later,
-            };
-            let literals = [7; 200];
-            let mut out = [0; 300];
-            execute(&[sequence], &literals, at as usize, &mut out, 0, history)
-        };
-        let far = Err(DecodeError::DistanceTooFarBack);
-        // At the start of a frame: all of the output, then the window.
-        assert_eq!(run(50, 50, &[], false), Ok(()));
-        assert_eq!(run(50, 51, &[], false), far);
-        assert_eq!(run(150, 100, &[], false), Ok(()));
-        assert_eq!(run(150, 101, &[], false), far);
-        // A dictionary is in reach until more than a window is done.
-        let dictionary = [1; 60];
-        assert_eq!(run(50, 110, &dictionary, false), Ok(()));
-        assert_eq!(run(50, 111, &dictionary, false), far);
-        assert_eq!(run(100, 160, &dictionary, false), Ok(()));
-        assert_eq!(run(101, 101, &dictionary, false), far);
-        // Later in the frame there is always a window.
-        assert_eq!(run(50, 100, &dictionary, true), Ok(()));
-        assert_eq!(run(50, 101, &dictionary, true), far);
-        // Not reached: a window that is not all there is still no panic.
-        assert_eq!(run(10, 100, &dictionary, true), far);
-    }
 }

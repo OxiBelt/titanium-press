@@ -40,6 +40,7 @@ pub const TARGETS: &[Target] = &[
         inflate_parallel,
     ),
     ("zstd_parallel", crate::zstd_parallel, zstd_parallel),
+    ("zstd_accel", crate::zstd_accel, zstd_accel),
     ("brotli_decode", crate::brotli_decode, brotli_decode),
     (
         "brotli_roundtrip",
@@ -310,6 +311,37 @@ fn zstd_decode() -> Vec<Vec<u8>> {
     splits(&mut seed, 1);
     seed.extend_from_slice(WITH_DICTIONARY);
     seeds.push(seed);
+    seeds
+}
+
+/// Data that is compressed at every level, some of it damaged or cut, and
+/// frames of the reference library.
+fn zstd_accel() -> Vec<Vec<u8>> {
+    const FRAMES: [&[u8]; 2] = [
+        include_bytes!("../../crates/titanium-press/tests/data/zstd/fast.zst"),
+        include_bytes!("../../crates/titanium-press/tests/data/zstd/small-window.zst"),
+    ];
+    let head = |mode: u8, i: u8| {
+        // The level, and now and then a limit of 2,000 bytes.
+        let limit = if i % 8 == 7 { [7, 0xD0] } else { [0, 0] };
+        let mut seed = vec![mode, i, limit[0], limit[1]];
+        splits(&mut seed, i.into());
+        seed.extend_from_slice(&0x1B72_E4D8_936C_A54Eu64.to_be_bytes());
+        // Two corruptions, then the truncation length.
+        seed.extend_from_slice(&[2, 3, 40, 0x10, 0x20, 90, 0x81, 0x03, 0x00]);
+        seed
+    };
+    let mut seeds = Vec::new();
+    for i in 0..16 {
+        let mut seed = head([1, 1, 3, 5][usize::from(i % 4)], i);
+        seed.extend(sample(400 * usize::from(i) + 1500));
+        seeds.push(seed);
+    }
+    for (i, frame) in (0..).zip(FRAMES) {
+        let mut seed = head(0, i);
+        seed.extend_from_slice(frame);
+        seeds.push(seed);
+    }
     seeds
 }
 

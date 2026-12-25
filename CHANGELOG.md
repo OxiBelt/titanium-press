@@ -10,6 +10,11 @@ published crate of the workspace (docs/Maintenance.md#releases).
   implementation, down to -131072. They are faster than level 1 and make
   larger output: level -5 is like `zstd --fast=5`. So the number of a level
   is an `i32` now.
+- `titanium-press`: the Zstandard decoder is 15 to 30% faster on x86-64
+  processors with BMI2 and SSSE3, for frames that one thread decodes, and
+  more if the memory for the output was in use before.
+  `accel::Family` has the new variant `ZstdDecode` for this kernel. The
+  `zstd_accel` fuzz target compares it with the portable code.
 - `titanium-press`: `xz::EncodeOptions` has a `block_budget`, a share of the
   output for more blocks, so that decoders can work on several at the same
   time. The encoder looks for the places where a new block costs the least

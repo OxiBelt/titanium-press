@@ -169,6 +169,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "zstd_accel"
+path = "fuzz_targets/zstd_accel.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "xz_decode"
 path = "fuzz_targets/xz_decode.rs"
 test = false

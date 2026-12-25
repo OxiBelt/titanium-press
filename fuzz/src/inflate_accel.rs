@@ -154,7 +154,7 @@ fn sizes(field: &[u8], default: u16) -> Vec<u16> {
 /// `rest` with copies: a byte with its top two bits set copies earlier
 /// bytes instead of standing for itself, so that the encoder finds long
 /// matches. At most [`MAX_SOURCE`] bytes.
-fn source(rest: &[u8]) -> Vec<u8> {
+pub(crate) fn source(rest: &[u8]) -> Vec<u8> {
     let mut source = Vec::new();
     for (k, &b) in rest.iter().enumerate() {
         if source.len() >= MAX_SOURCE {

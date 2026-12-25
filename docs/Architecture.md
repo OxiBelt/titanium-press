@@ -1354,7 +1354,8 @@ pieces of any size.
 ## Hardware acceleration
 
 `titanium_press::accel` chooses, on each call, a backend for each family of
-hot loops: CRC-32, Adler-32 and the DEFLATE decoder's main loop. A
+hot loops: CRC-32, Adler-32, the DEFLATE decoder's main loop and the loop
+of the Zstandard decoder that decodes and executes sequences. A
 backend is the portable Rust code or a kernel
 that uses processor instructions of one or both kinds:
 
@@ -1387,6 +1388,7 @@ The kernels so far:
 |---|---|---|
 | CRC-32 | x86-64: VPCLMULQDQ on four 512-bit (AVX-512) or 256-bit (AVX2) vectors, PCLMULQDQ on four 128-bit lanes with a Barrett reduction; aarch64: the CRC32X instruction on three interleaved streams combined with PMULL, or on one stream | Dedicated; the VPCLMULQDQ ones also SIMD |
 | Inflate | x86-64: BMI1/BMI2 with SSSE3 match copies, BMI1/BMI2 alone | Dedicated; the first also SIMD |
+| ZstdDecode | x86-64: BMI1/BMI2 with SSSE3 match copies | Dedicated and SIMD |
 | Adler-32 | x86-64: AVX-512 with VNNI (VPDPBUSD), AVX-512BW, AVX2 (PSADBW byte sums, PMADDUBSW weighted sums); aarch64: Advanced SIMD | SIMD |
 
 Inputs shorter than a kernel's minimum (32 bytes for CRC-32 on x86-64,
@@ -1395,7 +1397,7 @@ reports the kernel used for longer ones. The CRC-32 folding and shift
 constants are derived in the modules' documentation and recomputed from
 the polynomial by the tests.
 
-The decoder's kernels run the portable fast loop's decoding, on the same
+The DEFLATE decoder's kernels run the portable fast loop's decoding, on the same
 tables with the same checks in the same order, with the next table entry
 looked up before each refill, bit fields extracted with `shrx` and
 `bzhi`, input loads and literal stores without bounds checks, and
@@ -1407,6 +1409,21 @@ larger output margin (291 bytes) and leaves the rest of the block to the
 portable loop. aarch64 uses the portable loop. Each kernel has a second
 form, made from the same generic function, that writes two planes.
 
+The kernel of the Zstandard decoder decodes a sequence and executes it at
+once, like the portable loop for blocks that go straight to the output:
+the serial decoder, the streaming one, and frames that a thread decodes on
+its own. It keeps the state of the bitstream in registers, takes fields
+out with `shrx` and `bzhi`, and copies 32 bytes at a time without bounds
+checks, or for offsets below 16 a pattern that `pshufb` repeats. Each
+sequence is checked once before it is executed: its literals and its match
+must end 32 bytes before the end of their buffers, and the match must
+start in the output and the window. A sequence that fails this goes to the
+portable loop, which copies exactly, reads from the window or dictionary
+before the output, or reports the error. The portable loop also takes the
+last sequence and those whose bits start in the first 45 bytes of the
+bitstream. The parallel decoder of a single frame, which decodes blocks
+before the ones in front of them are done, uses portable code.
+
 The encoder's match search uses safe Rust. Most candidates fail the
 four-byte tests. A trial accelerating longer matches with AVX2 had
 a narrow benefit. The encoders still use the checksum kernels.
@@ -1415,7 +1432,7 @@ The fuzz targets `inflate_accel` and `deflate_accel` compare the
 backends that `accel::Policy` selects (portable, all kinds, no SIMD, no
 dedicated instructions, and a policy per call) through the public API;
 kernels that no policy selects on the fuzzing machine are covered by the
-unit tests.
+unit tests. `zstd_accel` does the same for the Zstandard decoder.
 
 ### Unsafe code
 
