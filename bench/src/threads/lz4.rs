@@ -88,6 +88,7 @@ pub(crate) fn run() {
         threads,
         levels: None,
         frame_sizes: Vec::new(),
+        block_budgets: Vec::new(),
         rounds,
         paths: Vec::new(),
     };
