@@ -36,8 +36,8 @@ fn far_matches(dictionary: usize) -> Vec<u8> {
     out
 }
 
-/// An input with a level, given by its place in [`LEVELS`], a block size as
-/// the input has it, pieces and steps.
+/// An input with a level, given by its place in [`LEVELS`], a block size or
+/// budget as the input has it, pieces and steps.
 fn seed(level: usize, block: &[u8], pieces: &[u16], steps: &[u8]) -> Vec<u8> {
     let mut out = vec![level as u8, level as u8 % 4];
     out.extend_from_slice(block);
@@ -69,6 +69,9 @@ pub(crate) fn seeds() -> Vec<Vec<u8>> {
         // Blocks that are shorter than a segment, down to a single byte.
         seed(3, &[2, 0, 0], &[7, FLUSH | 3], &all_steps(500)),
         seed(4, &[2, 0, 99], &[7, FLUSH | 3], &all_steps(500)),
+        // A budget for a few blocks, and one for all that there can be.
+        seed(3, &[1, 0x01, 0xf4], &[TAKE | 3000], &all_steps(3000)),
+        seed(11, &[1, 0xff, 0xff], &[5000, FLUSH | 100], &all_steps(1200)),
         // No data.
         seed(0, &[0], &[FLUSH], &[]),
     ]);

@@ -6,6 +6,12 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: `xz::EncodeOptions` has a `block_budget`, a share of the
+  output for more blocks, so that decoders can work on several at the same
+  time. The encoder looks for the places where a new block costs the least
+  and makes the longest block as short as the budget allows. It needs the
+  whole input, so only `xz::compress_with` and `xz::compress_parallel_with`
+  use it. Without one, blocks are as before.
 - `titanium-press`: `zstd::EncodeOptions` has a `frame_size`, after which the
   Zstandard encoder starts a new frame, so that decoders can work on several
   at the same time. `zstd::compress_with` and `zstd::compress_parallel_with`

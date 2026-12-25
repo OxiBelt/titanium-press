@@ -705,6 +705,43 @@ block makes such a file larger by 2 to 4 KB at level 0, 1 to 7 KB at level
 length cost up to 0.1% for each kind of data. At level 6, blocks of 24 MiB
 instead of 384 MiB make the whole corpus 0.5% larger, and text 1.6%.
 
+What a new block costs depends much more on the place where it starts than
+on the length of the blocks: in the Silesia corpus at level 6 anything from
+250 bytes to 120 KB, and least where one file ends and another one starts. So
+`EncodeOptions::block_budget` does not say where blocks end, but how much
+they may cost in all, as a share of the output (`encode/blocks/`):
+
+1. *Scan.* One of 64 strings of 8 bytes, chosen by a hash, is looked up in a
+   table of the latest ones. So are the 16 and the 32 bytes from the same
+   place, as 8 bytes often have a copy by chance in a genome or in text in
+   UTF-16. One of 256 strings of 4 bytes stands for the shorter matches.
+   What a match with the latest copy saves is lost if a block starts between
+   the two. A match has fewer strings than bytes, so each counts for some
+   more bytes, as far as there is room. The sums over the matches are the
+   estimates for all places after a whole number of MiB. In a genome or
+   among random numbers, even the best matches are ones by chance. They get
+   longer with the data before them, so there every block costs a share of
+   the window behind its start, if that is longer than 1 MiB. The scan takes
+   about 5 ms for each MiB on one thread, and the threads share it.
+2. *Plan.* A decoder with a thread for every block needs the time of the
+   longest one. That is measured in packed bytes, with a small share for the
+   bytes that come out. Data that cannot be compressed counts little, as it
+   is only copied. The plan has the shortest longest block that the budget
+   allows, found by halving: for a given length, the cheapest cuts come from
+   one pass over the places. A plan that saves a decoder less than a quarter
+   of the time is not worth its cost, so short inputs often stay in one
+   block.
+
+All of this is done with integers, so the output is the same on every
+machine and for any number of threads. The streaming encoder cannot look
+ahead and leaves a budget aside.
+
+The estimates are not always good. For most data the blocks cost about half
+of the budget, but for random words up to four times as much as it allows.
+The scan does not know that a match takes only a few bits if it has the
+distance of one just before it. So data that comes again and again with a
+changed byte in every nine can cost up to twelve times the budget.
+
 Data that cannot be compressed is stored, in units of up to 64 KiB. Which
 units these are follows from their tokens alone and not from the state that
 they would be coded with, and the state starts over after them.
