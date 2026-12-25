@@ -2,7 +2,11 @@
 
 mod bits;
 pub(crate) mod block;
+#[cfg(feature = "std")]
+mod crew;
 mod execute;
+#[cfg(feature = "std")]
+mod frames;
 mod fse;
 mod huffman;
 pub(crate) mod literals;
@@ -13,7 +17,7 @@ pub(crate) mod sequences;
 mod stream;
 
 #[cfg(feature = "std")]
-pub use one_shot::decompress_parallel;
+pub use frames::decompress_parallel;
 pub use one_shot::{decompress, decompress_with_dictionary};
 pub use stream::Decoder;
 

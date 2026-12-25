@@ -315,8 +315,41 @@ threads, whichever encoder wrote it. The code is in `decode/parallel`.
   take much up to 15 MiB, in measurements with 2 to 32 threads.
 
 A frame of less than 8 KiB, one that cannot decode to 512 KiB and one with
-a dictionary are decoded on one thread. So are the frames of an input, one
-after the other.
+a dictionary are decoded on one thread.
+
+### Frames on several threads
+
+One frame is decoded about four times as fast at most, because its bytes
+come from the ones before. No frame needs another one, though. So
+`zstd::decompress_parallel` decodes several frames at the same time if it
+can. Then no work goes from thread to thread, and the throughput has no
+upper limit of its own. The code is in `decode/frames` and `decode/crew`.
+
+- A thread decodes a frame right to its place in the output. For that the
+  headers of all frames before it have to say how long their content is.
+  So this ends at the first frame that does not say so. That one is decoded
+  as above, and then the next ones are looked at.
+- The frames are divided into jobs that have at least 256 KiB of output or
+  of input: one large frame or some small ones. Each thread takes the next
+  job until none is left.
+- A thread that finds no job helps with those that others are at. For
+  that, each thread looks for free ones before every block of a large
+  frame. It takes its share of them, by how much its frame still decodes
+  to, and they decode the other blocks of the frame together, as above.
+  More threads can join them later on. This is for inputs with fewer frames
+  than threads, and for the last frames if they are long.
+- A thread that helps does less than one with a frame of its own, and it
+  slows the others down. So only frames that have more than a quarter of what
+  is left get their share rounded up. With many frames, some threads may have
+  no work until fewer are left, and the throughput is best with at least as
+  many frames as threads.
+- The headers are not trusted. The size of a frame counts only if its
+  blocks can decode to that much, and what the output has room for then is
+  never more than for one thread. Once it is full, one more frame is
+  decoded alone, which makes more room.
+- As in a frame, nothing of this makes an error. If a job goes wrong, the
+  threads leave the jobs after it, the output before it is kept, and the
+  decoder of one thread goes on from there.
 
 ## Zstandard encoder
 

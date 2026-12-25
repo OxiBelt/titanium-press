@@ -1,14 +1,13 @@
 //! The one-shot decoder.
 
 use alloc::vec::Vec;
-#[cfg(feature = "std")]
-use std::num::NonZeroUsize;
+use core::ops::DerefMut;
 
 use super::DecodeOptions;
 use super::block::BlockDecoder;
-use super::execute::{History, SLACK};
 #[cfg(feature = "std")]
-use super::parallel::{Checksum, Front, INPUT_PER_THREAD, Limits, PER_THREAD, decode};
+use super::crew::Member;
+use super::execute::{History, SLACK};
 use crate::checksum::Xxh64;
 use crate::deflate::DecodeError;
 use crate::zstd::frame::{BLOCK_HEADER, Block, BlockKind, Frame, Header, Parsed, read_header};
@@ -44,7 +43,7 @@ const SURE: usize = 1 << 20;
 /// input ends too early or goes on with something else than a frame, or an
 /// option does not allow it.
 pub fn decompress(input: &[u8], options: &DecodeOptions) -> Result<Vec<u8>, DecodeError> {
-    OneShot::new(input, options, None).run()
+    OneShot::new(input, Vec::new(), options, None).run()
 }
 
 /// Decodes all frames of `input` like [`decompress`], with a dictionary.
@@ -58,40 +57,7 @@ pub fn decompress_with_dictionary(
     options: &DecodeOptions,
     dictionary: &Dictionary,
 ) -> Result<Vec<u8>, DecodeError> {
-    OneShot::new(input, options, Some(dictionary)).run()
-}
-
-/// Decodes all frames of `input` like [`decompress`], on up to `threads`
-/// threads, one of which is the calling one.
-///
-/// The result, or the error, is the same as that of [`decompress`]. The
-/// frames may come from any encoder. They are decoded one after the other,
-/// and small ones on one thread: those of less than 8 KiB, and those whose
-/// blocks cannot decode to 512 KiB.
-///
-/// ```
-/// use std::num::NonZeroUsize;
-/// use titanium_press::zstd::{DecodeOptions, Level, compress, decompress_parallel};
-///
-/// let input = b"hello, hello ".repeat(200_000);
-/// let frame = compress(&input, Level::DEFAULT);
-/// let threads = NonZeroUsize::new(3).unwrap();
-/// let output = decompress_parallel(&frame, &DecodeOptions::default(), threads);
-/// assert!(output == Ok(input));
-/// ```
-///
-/// # Errors
-///
-/// As [`decompress`].
-#[cfg(feature = "std")]
-pub fn decompress_parallel(
-    input: &[u8],
-    options: &DecodeOptions,
-    threads: NonZeroUsize,
-) -> Result<Vec<u8>, DecodeError> {
-    let mut decoder = OneShot::new(input, options, None);
-    decoder.threads = threads.get();
-    decoder.run()
+    OneShot::new(input, Vec::new(), options, Some(dictionary)).run()
 }
 
 /// Reads the header of the frame at `at`, and moves `at` past it.
@@ -196,121 +162,199 @@ impl Budget {
     }
 }
 
-struct OneShot<'a> {
-    input: &'a [u8],
-    /// The bytes of the input that are done.
-    at: usize,
-    /// The output, and room for more.
-    out: Vec<u8>,
-    /// The length of the output.
-    len: usize,
-    options: &'a DecodeOptions,
-    dictionary: Option<&'a Dictionary>,
-    /// The most threads for a frame.
-    #[cfg(feature = "std")]
-    threads: usize,
-    blocks: BlockDecoder,
+/// Where the output goes, with some room after it.
+pub(super) trait Output: DerefMut<Target = [u8]> {
+    /// Makes room for `len` bytes, or for twice the output so far of `done`
+    /// bytes if there is as much memory.
+    fn grow_to(&mut self, len: usize, done: usize);
 }
 
-impl OneShot<'_> {
-    /// Decodes all frames.
-    fn run(mut self) -> Result<Vec<u8>, DecodeError> {
-        self.reserve();
-        loop {
-            match next_header(&mut self.at, self.input, self.options)? {
-                Header::Frame(frame) => self.frame(&frame)?,
-                Header::Skippable(len) => {
-                    let rest = self.input.len() - self.at;
-                    let len = usize::try_from(len).unwrap_or(usize::MAX);
-                    if len > rest {
-                        return Err(DecodeError::Truncated);
-                    }
-                    self.at += len;
+impl Output for Vec<u8> {
+    fn grow_to(&mut self, len: usize, done: usize) {
+        if len > self.len() {
+            let twice = len.max(done.saturating_mul(2));
+            let more = twice - self.len();
+            let enough = self.try_reserve_exact(more).is_ok();
+            self.resize(if enough { twice } else { len }, 0);
+        }
+    }
+}
+
+/// Decodes frames one after the other.
+pub(super) struct OneShot<'a, O> {
+    pub(super) input: &'a [u8],
+    /// The bytes of the input that are done.
+    pub(super) at: usize,
+    /// The output, and room for more.
+    pub(super) out: O,
+    /// The length of the output.
+    pub(super) len: usize,
+    pub(super) options: &'a DecodeOptions,
+    pub(super) dictionary: Option<&'a Dictionary>,
+    pub(super) blocks: BlockDecoder,
+    /// The threads that may help, if there are any.
+    #[cfg(feature = "std")]
+    pub(super) member: Option<&'a Member<'a>>,
+    /// It is settled which of the frames up to here are decoded at the same
+    /// time.
+    #[cfg(feature = "std")]
+    pub(super) planned: usize,
+}
+
+/// The frame that is being decoded.
+pub(super) struct Current<'a> {
+    pub(super) frame: Frame,
+    /// Where it starts in the output.
+    pub(super) start: usize,
+    pub(super) budget: Budget,
+    pub(super) history: History<'a>,
+    /// The checksum of its output, up to `hashed` in all of the output.
+    pub(super) hash: Xxh64,
+    pub(super) hashed: usize,
+    /// The last block is done.
+    pub(super) ended: bool,
+}
+
+impl<'a, O: Output> OneShot<'a, O> {
+    pub(super) const fn new(
+        input: &'a [u8],
+        out: O,
+        options: &'a DecodeOptions,
+        dictionary: Option<&'a Dictionary>,
+    ) -> Self {
+        Self {
+            input,
+            at: 0,
+            out,
+            len: 0,
+            options,
+            dictionary,
+            blocks: BlockDecoder::new(),
+            #[cfg(feature = "std")]
+            member: None,
+            #[cfg(feature = "std")]
+            planned: 0,
+        }
+    }
+
+    /// Decodes the next frame, or skips it if it is a skippable one.
+    pub(super) fn frame(&mut self) -> Result<(), DecodeError> {
+        match next_header(&mut self.at, self.input, self.options)? {
+            Header::Frame(frame) => {
+                let mut current = self.start(frame)?;
+                #[cfg(feature = "std")]
+                self.with_others(&mut current)?;
+                while !current.ended {
+                    self.block(&mut current)?;
                 }
+                self.end(&mut current)
             }
-            if self.at == self.input.len() {
-                return Ok(self.finish());
-            }
-            if !self.options.multi_frame {
-                return Err(DecodeError::TrailingData);
+            Header::Skippable(len) => {
+                let len = usize::try_from(len).unwrap_or(usize::MAX);
+                self.take(len).map(|_| ())
             }
         }
     }
 
-    /// Decodes a frame after its header.
-    fn frame(&mut self, frame: &Frame) -> Result<(), DecodeError> {
-        check_dictionary(frame, self.dictionary)?;
-        let block_max = frame.block_max();
-        let mut budget = Budget::new(frame, self.options, self.len as u64);
+    /// Starts a frame after its header.
+    fn start(&mut self, frame: Frame) -> Result<Current<'a>, DecodeError> {
+        check_dictionary(&frame, self.dictionary)?;
         self.blocks
             .start(self.dictionary.and_then(Dictionary::start));
-        let history = History {
-            before: self.dictionary.map_or(&[], Dictionary::content),
-            window: usize::try_from(frame.window).unwrap_or(usize::MAX),
-            later: false,
-        };
-        let start = self.len;
-        // The checksum of the output up to `hashed`.
-        let (mut hash, mut hashed) = (Xxh64::new(), start);
-        let mut ended = false;
-        #[cfg(feature = "std")]
-        if self.threads > 1 && self.dictionary.is_none() {
-            ended = self.on_threads(frame, &mut budget, &mut hash, &mut hashed)?;
-        }
-        while !ended {
-            let header = self.take(BLOCK_HEADER)?;
-            let header = header.first_chunk().ok_or(DecodeError::Truncated)?;
-            let block = Block::read(*header, block_max)?;
-            let payload = self.take(block.payload())?;
-            let from = self.len;
-            match block.kind {
-                BlockKind::Raw | BlockKind::Rle => {
-                    budget.take(block.size)?;
-                    self.grow(block.size);
-                    let out = &mut self.out[from..from + block.size];
-                    if block.kind == BlockKind::Raw {
-                        out.copy_from_slice(payload);
-                    } else {
-                        out.fill(payload[0]);
-                    }
-                    self.len += block.size;
+        Ok(Current {
+            frame,
+            start: self.len,
+            budget: Budget::new(&frame, self.options, self.len as u64),
+            history: History {
+                before: self.dictionary.map_or(&[], Dictionary::content),
+                window: usize::try_from(frame.window).unwrap_or(usize::MAX),
+                later: false,
+            },
+            hash: Xxh64::new(),
+            hashed: self.len,
+            ended: false,
+        })
+    }
+
+    /// Decodes the next block of a frame.
+    pub(super) fn block(&mut self, current: &mut Current<'_>) -> Result<(), DecodeError> {
+        let block_max = current.frame.block_max();
+        let (start, from) = (current.start, self.len);
+        let budget = &mut current.budget;
+        let header = self.take(BLOCK_HEADER)?;
+        let header = header.first_chunk().ok_or(DecodeError::Truncated)?;
+        let block = Block::read(*header, block_max)?;
+        let payload = self.take(block.payload())?;
+        match block.kind {
+            BlockKind::Raw | BlockKind::Rle => {
+                budget.take(block.size)?;
+                self.grow(block.size);
+                let out = &mut self.out[from..from + block.size];
+                if block.kind == BlockKind::Raw {
+                    out.copy_from_slice(payload);
+                } else {
+                    out.fill(payload[0]);
                 }
-                BlockKind::Compressed => {
-                    let block = self.blocks.prepare(payload, block_max)?;
-                    let end = from + budget.room(block_max) + SLACK;
-                    let end = self
-                        .out
-                        .get_mut(start..end)
-                        .and_then(|out| self.blocks.run(&block, out, from - start, history));
-                    let size = if let Some(end) = end {
-                        let size = start + end - from;
-                        budget.take(size)?;
-                        size
-                    } else {
-                        let size = self.blocks.sequences(&block, block_max)?;
-                        budget.take(size)?;
-                        self.grow(size);
-                        let out = &mut self.out[start..];
-                        self.blocks.finish(&block, out, from - start, history)?;
-                        size
-                    };
-                    self.len += size;
-                }
+                self.len += block.size;
             }
-            if frame.checksum && hashed < self.len {
-                hash.update(&self.out[hashed..self.len]);
-                hashed = self.len;
+            BlockKind::Compressed => {
+                let block = self.blocks.prepare(payload, block_max)?;
+                let end = from + budget.room(block_max) + SLACK;
+                let end = self
+                    .out
+                    .get_mut(start..end)
+                    .and_then(|out| (self.blocks).run(&block, out, from - start, current.history));
+                let size = if let Some(end) = end {
+                    let size = start + end - from;
+                    budget.take(size)?;
+                    size
+                } else {
+                    let size = self.blocks.sequences(&block, block_max)?;
+                    budget.take(size)?;
+                    self.grow(size);
+                    let out = &mut self.out[start..];
+                    (self.blocks).finish(&block, out, from - start, current.history)?;
+                    size
+                };
+                self.len += size;
             }
-            ended = block.last;
         }
-        budget.finish()?;
-        if frame.checksum {
-            hash.update(&self.out[hashed..self.len]);
+        self.hash(current);
+        current.ended = block.last;
+        Ok(())
+    }
+
+    /// Adds the output to the checksum of its frame, if there is one.
+    fn hash(&self, current: &mut Current<'_>) {
+        if current.frame.checksum && current.hashed < self.len {
+            current.hash.update(&self.out[current.hashed..self.len]);
+            current.hashed = self.len;
+        }
+    }
+
+    /// Ends a frame after its last block.
+    fn end(&mut self, current: &mut Current<'_>) -> Result<(), DecodeError> {
+        current.budget.finish()?;
+        if current.frame.checksum {
+            self.hash(current);
             let bytes = self.take(4)?;
             let bytes = bytes.first_chunk().ok_or(DecodeError::Truncated)?;
-            check_hash(*bytes, &hash)?;
+            check_hash(*bytes, &current.hash)?;
         }
         Ok(())
+    }
+
+    /// Takes the next `len` bytes of the input.
+    fn take(&mut self, len: usize) -> Result<&'a [u8], DecodeError> {
+        let rest = &self.input[self.at..];
+        let bytes = rest.get(..len).ok_or(DecodeError::Truncated)?;
+        self.at += len;
+        Ok(bytes)
+    }
+
+    /// Makes room for `size` more bytes and what may be written after them.
+    fn grow(&mut self, size: usize) {
+        self.out.grow_to(self.len + size + SLACK, self.len);
     }
 }
 
@@ -324,90 +368,32 @@ pub(super) fn check_hash(bytes: [u8; 4], hash: &Xxh64) -> Result<(), DecodeError
     Ok(())
 }
 
-impl<'a> OneShot<'a> {
-    fn new(
-        input: &'a [u8],
-        options: &'a DecodeOptions,
-        dictionary: Option<&'a Dictionary>,
-    ) -> Self {
-        Self {
-            input,
-            at: 0,
-            out: Vec::new(),
-            len: 0,
-            options,
-            dictionary,
+/// The part of the output that belongs to some frames. It cannot grow, but
+/// need not either: these say how long they are.
+#[cfg(feature = "std")]
+impl Output for &mut [u8] {
+    fn grow_to(&mut self, _: usize, _: usize) {}
+}
+
+impl OneShot<'_, Vec<u8>> {
+    /// Decodes all frames.
+    pub(super) fn run(mut self) -> Result<Vec<u8>, DecodeError> {
+        self.reserve();
+        loop {
             #[cfg(feature = "std")]
-            threads: 1,
-            blocks: BlockDecoder::new(),
+            let some = self.frames();
+            #[cfg(not(feature = "std"))]
+            let some = false;
+            if !some {
+                self.frame()?;
+            }
+            if self.at == self.input.len() {
+                return Ok(self.finish());
+            }
+            if !self.options.multi_frame {
+                return Err(DecodeError::TrailingData);
+            }
         }
-    }
-
-    /// Decodes blocks of a frame on several threads, as far as that is
-    /// possible, if the frame is long enough and may decode to enough.
-    /// Returns whether that was the whole frame.
-    #[cfg(feature = "std")]
-    fn on_threads(
-        &mut self,
-        frame: &Frame,
-        budget: &mut Budget,
-        hash: &mut Xxh64,
-        hashed: &mut usize,
-    ) -> Result<bool, DecodeError> {
-        let (most, len) = frame_max(&self.input[self.at..], frame);
-        let most = usize::try_from(most / PER_THREAD as u64).unwrap_or(usize::MAX);
-        let threads = self.threads.min(most).min(len / INPUT_PER_THREAD);
-        if threads < 2 {
-            return Ok(false);
-        }
-        let start = self.len;
-        let limits = Limits {
-            size: budget.room(usize::MAX),
-            window: usize::try_from(frame.window).unwrap_or(usize::MAX),
-        };
-        let mut front = Front::new(self.input, self.at, frame.block_max());
-        let mut checksum = frame.checksum.then_some(Checksum {
-            hash: *hash,
-            len: 0,
-        });
-        while let Some(needed) = decode(
-            &mut front,
-            &mut checksum,
-            &mut self.out[start..],
-            limits,
-            threads,
-        ) {
-            self.grow_to(start + needed, start + front.place.start);
-        }
-        self.at = front.walk.at;
-        self.len = start + front.place.start;
-        budget.take(front.place.start)?;
-        if let Some(checksum) = checksum {
-            *hash = checksum.hash;
-            *hashed = start + checksum.len;
-        }
-        if !front.walk.ended {
-            self.blocks.start(Some(&front.start()?));
-        }
-        Ok(front.walk.ended)
-    }
-
-    /// The output, without much memory after it.
-    fn finish(self) -> Vec<u8> {
-        let mut out = self.out;
-        out.truncate(self.len);
-        if out.capacity() - out.len() > out.len() / 4 + GUESS_MIN {
-            out.shrink_to_fit();
-        }
-        out
-    }
-
-    /// Takes the next `len` bytes of the input.
-    fn take(&mut self, len: usize) -> Result<&'a [u8], DecodeError> {
-        let rest = &self.input[self.at..];
-        let bytes = rest.get(..len).ok_or(DecodeError::Truncated)?;
-        self.at += len;
-        Ok(bytes)
     }
 
     /// Makes room for all bytes that are expected, within limits.
@@ -419,20 +405,14 @@ impl<'a> OneShot<'a> {
         self.out = zeroed(size.saturating_add(SLACK));
     }
 
-    /// Makes room for `size` more bytes and what may be written after them.
-    fn grow(&mut self, size: usize) {
-        self.grow_to(self.len + size + SLACK, self.len);
-    }
-
-    /// Makes room for `len` bytes, or for twice the output so far of `done`
-    /// bytes if there is as much memory.
-    fn grow_to(&mut self, len: usize, done: usize) {
-        if len > self.out.len() {
-            let twice = len.max(done.saturating_mul(2));
-            let more = twice - self.out.len();
-            let enough = self.out.try_reserve_exact(more).is_ok();
-            self.out.resize(if enough { twice } else { len }, 0);
+    /// The output, without much memory after it.
+    fn finish(self) -> Vec<u8> {
+        let mut out = self.out;
+        out.truncate(self.len);
+        if out.capacity() - out.len() > out.len() / 4 + GUESS_MIN {
+            out.shrink_to_fit();
         }
+        out
     }
 }
 
@@ -464,11 +444,11 @@ fn size_max(input: &[u8]) -> u64 {
         let skipped = match header {
             Header::Skippable(len) => usize::try_from(len).ok(),
             Header::Frame(frame) => {
-                let (most, len) = frame_max(rest, &frame);
+                let extent = frame_max(rest, &frame);
                 if frame.content_size.is_some() || rest.len() >= GUESS_MIN {
-                    size = size.saturating_add(most);
+                    size = size.saturating_add(extent.size);
                 }
-                Some(len)
+                extent.whole.then_some(extent.len)
             }
         };
         let Some(next) = skipped.and_then(|len| rest.get(len..)) else {
@@ -479,11 +459,21 @@ fn size_max(input: &[u8]) -> u64 {
     size
 }
 
-/// An upper bound of what the blocks at the start of `input` decode to, and
-/// the length of the frame from there on.
-fn frame_max(input: &[u8], frame: &Frame) -> (u64, usize) {
+/// What the headers of the blocks of a frame tell.
+pub(super) struct Extent {
+    /// The most that they decode to.
+    pub(super) size: u64,
+    /// Their length, with the checksum of the frame.
+    pub(super) len: usize,
+    /// They are all there, up to the last one and the checksum. If not, the
+    /// rest does not count.
+    pub(super) whole: bool,
+}
+
+/// Goes through the blocks of `frame`, which start at the start of `input`.
+pub(super) fn frame_max(input: &[u8], frame: &Frame) -> Extent {
     let block_max = frame.block_max();
-    let mut size = 0;
+    let (mut size, mut whole) = (0, false);
     let mut rest = input;
     while let Some((header, after)) = rest.split_first_chunk() {
         let Ok(block) = Block::read(*header, block_max) else {
@@ -498,12 +488,17 @@ fn frame_max(input: &[u8], frame: &Frame) -> (u64, usize) {
         };
         rest = next;
         if block.last {
-            rest = rest.get(4 * usize::from(frame.checksum)..).unwrap_or(&[]);
+            let next = rest.get(4 * usize::from(frame.checksum)..);
+            whole = next.is_some();
+            rest = next.unwrap_or(&[]);
             break;
         }
     }
-    let size = frame.content_size.map_or(size, |content| content.min(size));
-    (size, input.len() - rest.len())
+    Extent {
+        size: frame.content_size.map_or(size, |content| content.min(size)),
+        len: input.len() - rest.len(),
+        whole,
+    }
 }
 
 #[cfg(test)]

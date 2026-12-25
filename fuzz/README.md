@@ -29,7 +29,7 @@ returns without panicking.
 | `inflate_accel` | deflate | a container (raw, zlib, gzip), decoder options, a mode, a level, a zlib dictionary, input and output split sizes, per-call policy choices, corruptions and a truncation length, then a stream or data to compress into one | under every `accel::Policy` (portable, all kinds, no SIMD, no dedicated instructions) the one-shot functions give the portable code's output or error, and a streaming decoder fed fuzzed input pieces and exact-size output buffers gives the portable code's progress or error on every call and its output, also with the policy changed on every call; nothing is written past the output limit |
 | `deflate_accel` | deflate | a container (raw, zlib, gzip), a level, a repeat count, piece sizes and sync flush points, per-step policy choices and a zlib dictionary, then data | under every `accel::Policy`, and with the policy changed on every write and flush, the encoder gives exactly the portable code's output, as do the one-shot functions; the output decodes back to the data |
 | `inflate_parallel` | deflate | a container (raw, zlib, gzip), a number of threads, an output limit, a mode, a level, a zlib window size, a repeat count, the bytes between flushes, corruptions and a truncation length, then a stream or data to compress into one | `inflate_parallel` and `decompress_parallel` give the output or the error of the serial functions |
-| `zstd_parallel` | zstd | a number of threads, an output limit, a mode, a level, a repeat count, the bytes between flushes, corruptions and a truncation length, then frames or data to compress into one | `zstd::decompress_parallel` gives the output or the error of `zstd::decompress` |
+| `zstd_parallel` | zstd | a number of threads, an output limit, a mode, a level, a repeat count, the bytes between flushes, corruptions and a truncation length, a frame size, then frames or data to compress into one or several | `zstd::decompress_parallel` gives the output or the error of `zstd::decompress` |
 | `brotli_decode` | brotli | an output limit, how much the decoder takes before its reset, input and output split sizes, then a Brotli stream | `brotli::decompress` and a `brotli::Decoder` that was used and reset, fed in fuzzed input pieces and output slices, give the same output or the same error; the streaming contract holds on every call; the output limit is exact |
 | `brotli_roundtrip` | brotli | a level, a repeat count, a number of threads, piece sizes and flush points, then data | the output decodes back to the data, one-shot, streaming and on several threads; after each `flush` the output so far decodes to all the data so far; without flushes the output equals that of `compress` and `compress_parallel` |
 | `brotli_parallel` | brotli | a number of threads, an output limit, a mode, a level, a repeat count, corruptions and a truncation length, then a stream or data to compress into one | `decompress_parallel` gives the output or the error of `decompress` |
@@ -64,14 +64,14 @@ re-encode at most 64 KiB of decoded data and compress at most 64 KiB.
 to 4,096 flushes, and decodes all that comes out; built with
 `--cfg fuzzing`, the library cuts the work of these functions hundreds of
 times finer, so that such streams take several threads. `zstd_parallel`
-does the same with at most 256 KiB of data. `deflate_segments` needs a
-whole segment, 1 MiB, before its data: its runs start from copies of
-encoders that have taken all of it but the last 64 KiB, as zeros. It
-compresses at most 128 KiB with each and decodes the stream once, without a
-limit: at most 1 MiB and 64 KiB. `bzip2_roundtrip` compresses at most
-64 KiB; built with `--cfg fuzzing`, the library makes the blocks of the
-encoder a hundred times shorter, so that such data has many of them, which
-several threads compress.
+does the same with at most 256 KiB of data, in at most 256 frames.
+`deflate_segments` needs a whole segment, 1 MiB, before its data: its runs
+start from copies of encoders that have taken all of it but the last
+64 KiB, as zeros. It compresses at most 128 KiB with each and decodes the
+stream once, without a limit: at most 1 MiB and 64 KiB. `bzip2_roundtrip`
+compresses at most 64 KiB; built with `--cfg fuzzing`, the library makes
+the blocks of the encoder a hundred times shorter, so that such data has
+many of them, which several threads compress.
 
 The Brotli harnesses compress at most 128 KiB. Built with `--cfg fuzzing`,
 the encoder makes a new segment after every 1 KiB and a new stripe after 16

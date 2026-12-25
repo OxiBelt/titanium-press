@@ -11,6 +11,9 @@ published crate of the workspace (docs/Maintenance.md#releases).
   at the same time. `zstd::compress_with` and `zstd::compress_parallel_with`
   take it, and `zstd::EncoderBuilder` has the same option for the streaming
   encoder. The default stays one frame.
+- `titanium-press`: `zstd::decompress_parallel` decodes several frames at the
+  same time if their headers say how long their content is. The output and
+  the errors are the same as before.
 - `titanium-press`: the `xz` module decodes xz files, whole ones with
   `xz::decompress` and in pieces with `xz::Decoder`, which works with the
   I/O adapters like the other decoders. It knows every integrity check
