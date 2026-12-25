@@ -23,6 +23,7 @@ mod error;
 mod frame;
 mod prefetch;
 
+pub(crate) use decode::backend as decode_backend;
 #[cfg(feature = "std")]
 pub use decode::decompress_parallel;
 pub use decode::{DecodeOptions, Decoder, decompress, decompress_with_dictionary};

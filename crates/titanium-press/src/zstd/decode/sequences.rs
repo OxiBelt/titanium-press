@@ -343,7 +343,7 @@ pub(crate) fn known_offset(offset: u32, known: [u32; 3]) -> u32 {
 /// literals, given the last three offsets, the most recent one first, which
 /// it updates (section 3.1.1.5). It is 0 for a repeat offset that is.
 #[inline(always)]
-fn resolve(offsets: &mut [u32; 3], value: u32, literals: u32) -> u32 {
+pub(super) fn resolve(offsets: &mut [u32; 3], value: u32, literals: u32) -> u32 {
     let [first, second, third] = *offsets;
     if value > 3 {
         *offsets = [value - 3, first, second];
@@ -369,14 +369,14 @@ fn resolve(offsets: &mut [u32; 3], value: u32, literals: u32) -> u32 {
 
 /// Decodes the sequences of a block one after the other.
 pub(crate) struct Reader<'a> {
-    bits: Backward<'a>,
-    ll_table: &'a Table<LENGTH_STATES>,
-    of_table: &'a Table<OFFSET_STATES>,
-    ml_table: &'a Table<LENGTH_STATES>,
-    ll_state: usize,
-    of_state: usize,
-    ml_state: usize,
-    offsets: [u32; 3],
+    pub(super) bits: Backward<'a>,
+    pub(super) ll_table: &'a Table<LENGTH_STATES>,
+    pub(super) of_table: &'a Table<OFFSET_STATES>,
+    pub(super) ml_table: &'a Table<LENGTH_STATES>,
+    pub(super) ll_state: usize,
+    pub(super) of_state: usize,
+    pub(super) ml_state: usize,
+    pub(super) offsets: [u32; 3],
 }
 
 impl Reader<'_> {

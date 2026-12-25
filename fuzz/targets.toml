@@ -87,6 +87,13 @@ sources = [
   "crates/titanium-press/src/checksum/**",
 ]
 
+[targets.zstd_accel]
+topic = "zstd"
+sources = [
+  "crates/titanium-press/src/accel.rs",
+  "crates/titanium-press/src/zstd/**",
+]
+
 # The functions that decode on several threads: what they share between
 # them, the decoder that does not know the window, and the containers.
 [targets.inflate_parallel]

@@ -238,6 +238,7 @@ jobs:
           cargo miri test -p titanium-press --lib --locked --
           checksum::crc32::tests::kernels checksum::crc32::x86_64
           checksum::adler32::tests::kernels deflate::fast::
+          zstd::decode::execute::tests::kernels
 
       - name: aarch64 kernels
         env:
