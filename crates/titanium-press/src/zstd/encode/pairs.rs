@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 
 use super::block::BlockWriter;
 use super::blocks::{Blocks, Part};
+use super::level::Rounds;
 use super::matches::{LOAD, Parse, common, load_u32};
 use super::optimal::{Choices, Finder};
 use super::rows::Rows;
@@ -64,18 +65,18 @@ impl Pairs {
         &mut self,
         part: Part<'_>,
         depths: Depths,
-        nice: u32,
+        rounds: &Rounds,
         parse: &mut Parse,
         writer: &mut BlockWriter,
         out: &mut Vec<u8>,
     ) {
         let low = part.end.saturating_sub(part.window);
-        self.find(part.data, part.start, low, depths, nice as usize);
+        self.find(part.data, part.start, low, depths, rounds.nice as usize);
         let found = Found {
             ends: &self.ends,
             matches: &self.matches,
         };
-        (self.blocks).write(part, nice, &found, parse, writer, out);
+        (self.blocks).write(part, rounds, &found, parse, writer, out);
     }
 
     /// Finds the matches of the block `data[start..]`, from `low` on. Inside

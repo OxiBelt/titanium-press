@@ -10,11 +10,13 @@ published crate of the workspace (docs/Maintenance.md#releases).
   implementation, down to -131072. They are faster than level 1 and make
   larger output: level -5 is like `zstd --fast=5`. So the number of a level
   is an `i32` now.
-- `titanium-press`: `zstd::Level` has levels 13 to 15, and level 15 is
+- `titanium-press`: `zstd::Level` has levels 13 to 22, and level 22 is
   `zstd::Level::BEST`. They look for matches at every position and choose
-  the ones that take the fewest bits. The Silesia corpus gets 3.6% smaller
-  than with the same levels of the reference implementation, and 5.9%
-  smaller at level 15 than at level 12.
+  the ones that take the fewest bits. The files of the Silesia corpus get
+  0.3% to 3.6% smaller than at the same levels of the reference
+  implementation, and 10.4% smaller at level 22 than at level 12. From level
+  16 on, an encoder needs about 30 times the memory of the window, which is
+  up to 4 GiB at level 22.
 - `titanium-press`: `xz::EncodeOptions` has a `block_budget`, a share of the
   output for more blocks, so that decoders can work on several at the same
   time. The encoder looks for the places where a new block costs the least

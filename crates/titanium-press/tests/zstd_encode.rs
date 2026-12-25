@@ -16,7 +16,7 @@ use titanium_press::zstd::{
 
 fn levels() -> impl Iterator<Item = Level> {
     let fast = [-131_072, -1000, -50, -7, -2, -1];
-    fast.into_iter().chain(1..=15).filter_map(Level::new)
+    fast.into_iter().chain(1..=22).filter_map(Level::new)
 }
 
 fn decode(frame: &[u8]) -> Vec<u8> {
@@ -100,15 +100,15 @@ fn every_level_round_trips() {
 
 #[test]
 fn numbers_of_levels() {
-    for number in [-131_072, -131_071, -1, 1, 15] {
+    for number in [-131_072, -131_071, -1, 1, 22] {
         assert_eq!(Level::new(number).map(Level::get), Some(number));
     }
-    for number in [i32::MIN, -131_073, 0, 16, i32::MAX] {
+    for number in [i32::MIN, -131_073, 0, 23, i32::MAX] {
         assert_eq!(Level::new(number), None);
     }
     assert_eq!(Level::MIN.get(), -131_072);
     assert!(Level::MIN < Level::FASTEST && Level::FASTEST < Level::DEFAULT);
-    assert_eq!(Level::BEST.get(), 15);
+    assert_eq!(Level::BEST.get(), 22);
 }
 
 #[test]
@@ -133,7 +133,8 @@ fn higher_levels_make_smaller_frames() {
 #[test]
 fn short_inputs() {
     let data = mixed(3_000);
-    for level in [-300, -4, -1, 1, 3, 5, 8, 11, 12, 13, 15].map(|level| Level::new(level).unwrap())
+    for level in [-300, -4, -1, 1, 3, 5, 8, 11, 12, 13, 15, 16, 19, 22]
+        .map(|level| Level::new(level).unwrap())
     {
         for len in (0..70).chain([100, 255, 256, 257, 1000, 3000]) {
             for input in [&data[..len], &data[data.len() - len..], &[7; 3000][..len]] {
@@ -150,7 +151,7 @@ fn short_inputs() {
 #[test]
 fn splits_do_not_change_the_output() {
     let input = mixed(600_000);
-    for level in [-3, 1, 4, 6, 14].map(|level| Level::new(level).unwrap()) {
+    for level in [-3, 1, 4, 6, 14, 16, 20].map(|level| Level::new(level).unwrap()) {
         let whole = stream(Encoder::new(level), &input, &[input.len()]);
         assert!(decode(&whole) == input);
         if level.get() <= 9 {
@@ -186,8 +187,8 @@ fn segments_go_on_with_their_history() {
 #[test]
 fn a_flush_gives_all_input_so_far() {
     let input = mixed(300_000);
-    for level in [Level::DEFAULT, Level::BEST] {
-        flushes(&input, level);
+    for level in [3, 15, 17, 22] {
+        flushes(&input, Level::new(level).unwrap());
     }
 }
 
@@ -228,7 +229,7 @@ fn short_messages_with_a_flush_each() {
         frame.len()
     };
     // A message says little about the prices of the next one.
-    let sizes = [12, 13, 15].map(size);
+    let sizes = [12, 13, 16, 19].map(size);
     assert!(sizes.is_sorted_by(|a, b| a > b), "{sizes:?}");
 }
 

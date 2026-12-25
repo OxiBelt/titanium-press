@@ -207,7 +207,7 @@ const LINKS: usize = 3;
 const FIRST_NODE: u32 = 1 << 31;
 
 /// The trees of the classes of one part.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Tree {
     /// The root of each class.
     roots: Vec<u32>,
@@ -230,6 +230,9 @@ pub(crate) struct Input<'a> {
     pub(crate) layout: Layout,
     /// Lists are made from this position on.
     pub(crate) report: u32,
+    /// From this position on, the strings go on behind the data. These
+    /// positions get lists, but the trees do not keep them.
+    pub(crate) unfinished: u32,
     /// The position whose list the next segment needs first.
     pub(crate) tail: u32,
 }
@@ -288,12 +291,35 @@ impl Tree {
         self.nodes[before(self.place, age, self.nodes.len())]
     }
 
-    /// Makes room for `more` nodes besides those that are at most the size
-    /// of the window before `position`.
-    fn make_room(&mut self, position: u32, window: u32, more: usize) {
+    /// Finds the oldest node that is at most the size of the window before
+    /// `position`.
+    fn forget(&mut self, position: u32, window: u32) {
         while self.oldest < self.next && position - self.node(self.oldest)[2] > window {
             self.oldest += 1;
         }
+    }
+
+    /// Takes `by` from all positions, before the one at `position` comes as
+    /// the next. The window before that starts at `by` or later.
+    pub(crate) fn rebase(&mut self, position: u32, window: u32, by: u32) {
+        self.forget(position, window);
+        let (oldest, gone) = (self.oldest, self.oldest - FIRST_NODE);
+        let renumber = |link: &mut u32| *link = if *link < oldest { 0 } else { *link - gone };
+        self.roots.iter_mut().for_each(renumber);
+        for number in oldest..self.next {
+            let age = (self.next - number) as usize;
+            let node = before(self.place, age, self.nodes.len());
+            let [_, _, position, links @ ..] = &mut self.nodes[node];
+            *position -= by;
+            links.iter_mut().for_each(renumber);
+        }
+        (self.oldest, self.next) = (FIRST_NODE, self.next - gone);
+    }
+
+    /// Makes room for `more` nodes besides those that are at most the size
+    /// of the window before `position`.
+    fn make_room(&mut self, position: u32, window: u32, more: usize) {
+        self.forget(position, window);
         let live = (self.next - self.oldest) as usize;
         if live + more < self.nodes.len() {
             return;
@@ -334,10 +360,15 @@ impl Tree {
             }
             let at = (position - input.base) as usize;
             if let Some(own) = text(input.data, at) {
-                self.insert_one::<false, TEXT, WORDS>(input, position, own, &mut found);
+                self.insert_one::<true, false, TEXT, WORDS>(input, position, own, &mut found);
             } else {
                 let own = padded_text(input.data, at);
-                self.insert_one::<true, TEXT, WORDS>(input, position, &own, &mut found);
+                let found = &mut found;
+                if position < input.unfinished {
+                    self.insert_one::<true, true, TEXT, WORDS>(input, position, &own, found);
+                } else {
+                    self.insert_one::<false, true, TEXT, WORDS>(input, position, &own, found);
+                }
             }
             if position >= input.report {
                 lists.push((WORDS * found.count) as u32);
@@ -348,10 +379,10 @@ impl Tree {
     }
 
     /// Adds a position with the string `own` and finds the matches that
-    /// are longer than all nearer ones. `TAIL` says that the data may end
-    /// within the strings.
+    /// are longer than all nearer ones. Without `ADD` it only finds these.
+    /// `TAIL` says that the data may end within the strings.
     #[inline(always)]
-    fn insert_one<const TAIL: bool, const TEXT: usize, const WORDS: usize>(
+    fn insert_one<const ADD: bool, const TAIL: bool, const TEXT: usize, const WORDS: usize>(
         &mut self,
         input: Input<'_>,
         position: u32,
@@ -375,18 +406,21 @@ impl Tree {
         let class = class as usize & (self.roots.len() - 1);
 
         let number = self.next;
-        self.next += 1;
         let place = self.place;
         let size = self.nodes.len();
-        self.place = if place + 1 == size { 0 } else { place + 1 };
+        let mut node = self.roots[class];
+        if ADD {
+            self.next += 1;
+            self.place = if place + 1 == size { 0 } else { place + 1 };
+            self.roots[class] = number;
+        }
         let nodes = self.nodes.as_flattened_mut();
-        let mut node = core::mem::replace(&mut self.roots[class], number);
         // The link that waits for the next smaller node, and that for the
         // next larger one, and what their strings have in common with the
         // new one: so has every string between them.
         let mut open = [place * 5 + LINKS, place * 5 + LINKS + 1];
         let mut lens = [0; 2];
-        if let Some(new) = nodes.get_mut(place * 5..place * 5 + 3) {
+        if ADD && let Some(new) = nodes.get_mut(place * 5..place * 5 + 3) {
             new.copy_from_slice(&[(key >> 32) as u32, key as u32, position]);
         }
         found.count = 0;
@@ -446,24 +480,30 @@ impl Tree {
                 }
             }
             if b > a {
-                nodes[open[1]] = node;
-                open[1] = start + LINKS;
+                if ADD {
+                    nodes[open[1]] = node;
+                    open[1] = start + LINKS;
+                }
                 lens[1] = len;
                 node = smaller;
             } else {
-                nodes[open[0]] = node;
-                open[0] = start + LINKS + 1;
+                if ADD {
+                    nodes[open[0]] = node;
+                    open[0] = start + LINKS + 1;
+                }
                 lens[0] = len;
                 node = larger;
             }
         }
-        nodes[open[0]] = last[0];
-        nodes[open[1]] = last[1];
+        if ADD {
+            nodes[open[0]] = last[0];
+            nodes[open[1]] = last[1];
+        }
     }
 }
 
 /// The lists that the trees made for a segment.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Lists {
     /// Which part has each position.
     pub(crate) order: Order,
@@ -495,6 +535,7 @@ impl Lists {
 }
 
 /// Reads the lists position by position.
+#[derive(Clone)]
 pub(crate) struct Reader<'a> {
     lists: &'a Lists,
     /// Where the next list of each part starts.
@@ -671,6 +712,7 @@ pub(crate) mod tests {
                 limits,
                 layout,
                 report: start,
+                unfinished: u32::MAX,
                 tail: start + (end as u32 - start) / 2,
             };
             let mut lists = Lists::default();
@@ -727,6 +769,66 @@ pub(crate) mod tests {
             for (at, matches) in found.iter().enumerate() {
                 assert_eq!(*matches, naive(&data, at, 900, TREE_MATCH, 64), "{at}");
             }
+        }
+    }
+
+    /// The same as with one numbering for all positions, also with a limit
+    /// and if some positions wait for more data at the end of a segment.
+    #[test]
+    fn a_new_start_of_the_positions_changes_nothing() {
+        const SEGMENT: usize = 500;
+        let data = sample(8000, 11);
+        let limits = limits(900, 9, 64);
+        let layout = Layout {
+            class_log: 10,
+            parts_log: 1,
+        };
+        for waiting in [0, 70] {
+            let ends: Vec<_> = (1..=16).map(|k| k * SEGMENT - waiting).collect();
+            let expected = find_words::<100, 2>(&data[..8000 - waiting], &ends, limits, 10, 1);
+            let mut trees = [Tree::default(), Tree::default()];
+            trees.iter_mut().for_each(|tree| tree.reset(layout));
+            let mut first = 0;
+            let mut found = 0;
+            for (k, &end) in ends.iter().enumerate() {
+                let start = k * SEGMENT;
+                // As late as the window allows, but not for all segments.
+                let next = start.saturating_sub(900) / 1000 * 1000;
+                if next > first {
+                    for tree in &mut trees {
+                        let position = (start - first) as u32;
+                        tree.rebase(position, limits.window, (next - first) as u32);
+                    }
+                    first = next;
+                }
+                let input = Input {
+                    data: &data[first..8000 - waiting],
+                    base: 0,
+                    limits,
+                    layout,
+                    report: (found - first) as u32,
+                    unfinished: u32::MAX,
+                    tail: 0,
+                };
+                let to = (end - first) as u32;
+                let mut lists = Lists::default();
+                lists.start(layout, input, input.report, to);
+                for (part, tree) in trees.iter_mut().enumerate() {
+                    let positions = lists.order.positions(part);
+                    tree.insert::<100, 2>(input, positions, &mut lists.parts[part]);
+                }
+                let mut reader = Reader::new(&lists, false);
+                for (at, expected) in (found..end).zip(&expected[found..]) {
+                    let list = reader.matches((at - first) as u32).as_chunks().0;
+                    let list = list.iter().map(|&[len, distance]| (len as usize, distance));
+                    // Those behind the window of the segment are gone.
+                    let near = |&(_, distance): &(usize, u32)| distance as usize + start < at + 900;
+                    let expected = expected.iter().copied().take_while(near);
+                    assert!(list.take_while(near).eq(expected), "{at} {waiting}");
+                }
+                found = end;
+            }
+            assert_eq!(first, 6000);
         }
     }
 

@@ -170,6 +170,7 @@ impl Serial {
             limits: self.settings.limits(),
             layout: self.layout,
             report: start,
+            unfinished: u32::MAX,
             tail: end.saturating_sub(WARM_UP as u32).max(start),
         };
         let to = insert_end(data, end);

@@ -63,7 +63,8 @@ pub fn compress_with(input: &[u8], options: &EncodeOptions) -> Vec<u8> {
 /// shorter input uses one thread only, and one of many segments keeps any
 /// number of threads busy. Each thread needs the memory of an encoder, up to
 /// about 45 MiB at level 12, and that of the output it is working on, which
-/// is that of a few segments.
+/// is that of a few segments. From level 16 on, a frame is the work of one
+/// thread.
 ///
 /// ```
 /// use std::num::NonZeroUsize;
@@ -92,7 +93,8 @@ pub fn compress_parallel_with(
     threads: NonZeroUsize,
 ) -> Vec<u8> {
     let frames = Frames::new(options);
-    if threads.get() == 1 || input.len() <= frames.config.segment {
+    let serial = threads.get() == 1 || frames.are_whole();
+    if serial || input.len() <= frames.config.segment {
         return frames.compress(input);
     }
     let mut output = frames.compress_jobs(input, threads.get());
@@ -187,6 +189,13 @@ impl Frames {
         output
     }
 
+    /// Whether no other thread can start at a segment in a frame, as trees go
+    /// on through a whole one.
+    #[cfg(feature = "std")]
+    fn are_whole(&self) -> bool {
+        self.config.lookahead() > 0 && self.size > self.config.segment
+    }
+
     /// Where the jobs of `threads` threads end that compress `len` bytes.
     ///
     /// From level 5 on, a thread that starts a job has to go over the history
@@ -230,11 +239,17 @@ impl Frames {
 }
 
 #[cfg(all(test, feature = "std"))]
-mod tests {
+pub(super) mod tests {
     use core::num::NonZeroU64;
 
     use super::*;
     use crate::zstd::encode::segment::tests::{configs, sample};
+
+    /// One frame with these settings.
+    pub(in super::super) fn frame(config: Config, input: &[u8]) -> Vec<u8> {
+        let size = usize::MAX;
+        Frames { config, size }.compress(input)
+    }
 
     /// Frames of `size` bytes with segments of `segment` bytes.
     fn frames(size: usize, segment: usize) -> Frames {
@@ -291,6 +306,9 @@ mod tests {
         for (config, size) in configs().zip(sizes) {
             for size in [usize::MAX, size] {
                 let frames = Frames { config, size };
+                if frames.are_whole() {
+                    continue;
+                }
                 let one = frames.compress(&input);
                 for threads in [1, 3, 200] {
                     let output = frames.compress_jobs(&input, threads);

@@ -7,7 +7,6 @@ use super::frame_limit;
 use super::level::{Config, Level};
 use super::segment::Segments;
 use crate::checksum::Xxh64;
-use crate::zstd::frame::BLOCK_MAX;
 
 /// The largest frame size with which frames say how long their content is.
 /// Until its end, the encoder holds back the output of such a frame.
@@ -17,8 +16,9 @@ const MAX_HELD: u64 = 1 << 27;
 /// every [`frame_size`](EncoderBuilder::frame_size) bytes of input.
 ///
 /// Input is compressed in blocks of 128 KiB, or less before a
-/// [`flush`](Self::flush). If all input fits in one block, the output is that
-/// of [`compress`](super::compress). Otherwise the header of a single frame
+/// [`flush`](Self::flush), and from level 16 on in parts of 1 or 2 MiB at
+/// once. If all input fits in one of these, the output is that of
+/// [`compress`](super::compress). Otherwise the header of a single frame
 /// does not say how long its content is, because that is not known in time.
 ///
 /// ```
@@ -43,14 +43,14 @@ pub struct Encoder {
     checksum: Option<Xxh64>,
     /// Made with the first block.
     segments: Option<Segments>,
-    /// The history of the segment and its input so far.
+    /// The history of the segment and its input so far. More of the input
+    /// before may be there, too.
     buffer: Vec<u8>,
-    /// Where the segment starts in the buffer.
+    /// Where the segment starts in the buffer, and in the frame.
     start: usize,
+    offset: u64,
     /// Where the input starts that is not in a block yet.
     pending: usize,
-    /// The segment is the first one of the frame.
-    first: bool,
     /// The header of the frame is written.
     started: bool,
     /// The blocks of the frame, if its header waits for the length of the
@@ -136,8 +136,8 @@ impl EncoderBuilder {
             segments: None,
             buffer: Vec::new(),
             start: 0,
+            offset: 0,
             pending: 0,
-            first: true,
             started: false,
             held: Vec::new(),
             tail: None,
@@ -165,11 +165,11 @@ impl Encoder {
     pub fn write(&mut self, mut input: &[u8], output: &mut Vec<u8>) {
         self.total_in += input.len() as u64;
         while !input.is_empty() {
-            // A full block waits for more input, because the last one has to
+            // A full part waits for more input, because the last block has to
             // say that it is the last.
-            let end = (self.pending + BLOCK_MAX).min(self.start + self.config.segment);
-            if self.buffer.len() == end {
-                self.block(false, output);
+            let end = self.part_end() + self.config.lookahead();
+            if self.buffer.len() >= end {
+                self.part(false, output);
                 continue;
             }
             let room = (end - self.buffer.len()) as u64;
@@ -189,12 +189,14 @@ impl Encoder {
         }
     }
 
-    /// Emits all input so far, in a block that may be shorter than others.
+    /// Emits all input so far, in blocks that may be shorter than others.
     pub fn flush(&mut self, output: &mut Vec<u8>) {
         output.extend(self.tail.take());
         if self.pending < self.buffer.len() {
             self.header(None, output);
-            self.block(false, output);
+        }
+        while self.pending < self.buffer.len() {
+            self.part(false, output);
         }
     }
 
@@ -218,7 +220,8 @@ impl Encoder {
     fn reserve(&mut self, more: usize) {
         let len = self.buffer.len() + more;
         if len > self.buffer.capacity() {
-            let most = self.config.history + self.config.segment;
+            let most = self.config.history + self.slack();
+            let most = most + self.config.segment + self.config.lookahead();
             let capacity = len.max(2 * self.buffer.capacity()).min(most);
             self.buffer.reserve_exact(capacity - self.buffer.len());
         }
@@ -226,19 +229,24 @@ impl Encoder {
 
     /// Ends the frame. More input starts the next one.
     fn end_frame(&mut self, output: &mut Vec<u8>) {
-        if self.first && self.pending == 0 {
-            // It is a single block, so a short frame gets small tables.
+        if self.offset == 0 && self.pending == 0 {
+            // It is a single part, so a short frame gets small tables.
             self.config = self.config.for_len(self.buffer.len());
         }
         self.header(Some(self.frame_in), output);
-        self.block(true, output);
+        loop {
+            self.part(true, output);
+            if self.pending == self.buffer.len() {
+                break;
+            }
+        }
         if let Some(checksum) = &mut self.checksum {
             output.extend_from_slice(&(checksum.value() as u32).to_le_bytes());
             *checksum = Xxh64::new();
         }
         self.buffer.clear();
-        (self.start, self.pending) = (0, 0);
-        (self.first, self.started) = (true, false);
+        (self.start, self.offset, self.pending) = (0, 0, 0);
+        self.started = false;
         self.frame_in = 0;
     }
 
@@ -261,26 +269,82 @@ impl Encoder {
         }
     }
 
-    /// Compresses the pending input to a block.
-    fn block(&mut self, last: bool, output: &mut Vec<u8>) {
+    /// Up to where the encoder takes the pending input at once.
+    fn part_end(&self) -> usize {
+        (self.pending + self.config.part()).min(self.start + self.config.segment)
+    }
+
+    /// How much more than the history of a segment may stay in the buffer. If
+    /// that is long, it should not be moved for every segment.
+    fn slack(&self) -> usize {
+        if self.config.lookahead() > 0 {
+            self.config.history / 4
+        } else {
+            0
+        }
+    }
+
+    /// Compresses the first part of the pending input. `whole` says that the
+    /// frame ends with the input so far.
+    fn part(&mut self, whole: bool, output: &mut Vec<u8>) {
         if self.frame_size > MAX_HELD {
             // The end of the frame is too far away, or not known.
             self.header(None, output);
         }
+        let from = self.start.saturating_sub(self.config.history);
+        let (data, start) = (&self.buffer[from..], self.start - from);
+        let end = self.part_end().min(self.buffer.len());
         let segments = Segments::reuse(&mut self.segments, self.config);
         if self.pending == self.start {
-            segments.start(&self.buffer, self.start, self.first, !self.first);
+            segments.start(data, start, self.offset, self.offset > 0);
         }
         let output = if self.started { output } else { &mut self.held };
-        segments.block(&self.buffer, self.pending, last, output);
-        self.pending = self.buffer.len();
-        if self.pending == self.start + self.config.segment {
+        segments.part(data, [self.pending - from, end - from], whole, output);
+        self.pending = end;
+        if end == self.start + self.config.segment {
             // The next segment starts here, with the end of this one as its
             // history.
-            self.buffer.drain(..self.pending - self.config.history);
-            self.start = self.buffer.len();
-            self.pending = self.start;
-            self.first = false;
+            self.offset += self.config.segment as u64;
+            self.start = end;
+            let gone = end.saturating_sub(self.config.history);
+            if gone > self.slack() {
+                self.buffer.drain(..gone);
+                self.start -= gone;
+                self.pending = self.start;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::one_shot::tests::frame;
+    use super::super::segment::tests::{configs, sample};
+    use super::*;
+
+    /// The blocks of a frame, from the segments on several parts each.
+    #[test]
+    fn pieces_of_the_input_do_not_change_the_blocks() {
+        let input = sample(323_456);
+        for config in configs().skip(8).step_by(3) {
+            let one = frame(config, &input);
+            for lens in [&[323_456][..], &[50_000], &[49_999, 300, 1], &[7000]] {
+                let mut encoder = Encoder::new(Level::DEFAULT);
+                encoder.config = config;
+                let (mut out, mut at) = (Vec::new(), 0);
+                for len in lens.iter().cycle() {
+                    let end = input.len().min(at + len);
+                    encoder.write(&input[at..end], &mut out);
+                    at = end;
+                    if at == input.len() {
+                        break;
+                    }
+                }
+                encoder.finish(&mut out);
+                // The first header does not have the size.
+                assert!(one.ends_with(&out[6..]), "{config:?} {lens:?}");
+                assert!(one.len() - out.len() <= 4);
+            }
         }
     }
 }

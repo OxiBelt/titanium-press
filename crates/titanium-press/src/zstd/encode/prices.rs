@@ -126,6 +126,20 @@ impl Stats {
         }
         self
     }
+
+    /// About the bits that a block with these statistics takes, in units of
+    /// `1 / UNIT`.
+    pub(super) fn price(&self) -> u64 {
+        let mut sum = entropy(&self.literals);
+        for (counts, extra) in self.codes.iter().zip(&EXTRA_BITS) {
+            let extra = counts.iter().zip(extra);
+            let extra: u64 = extra
+                .map(|(&n, &bits)| u64::from(n) * u64::from(bits))
+                .sum();
+            sum += entropy(counts) + extra * u64::from(UNIT);
+        }
+        sum
+    }
 }
 
 /// The price of what is left over when a new code or table describes a

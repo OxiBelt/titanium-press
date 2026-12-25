@@ -4,7 +4,8 @@
 //! of the blocks before, and all input but the last part of it, the history
 //! of the segment. So the blocks of a segment depend only on the segment
 //! and its history, and an encoder that starts right there writes the same
-//! bytes.
+//! bytes. With trees, the matches depend on the data before as well, but on
+//! nothing else that the encoder does.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -13,10 +14,12 @@ use super::block::BlockWriter;
 use super::blocks::Part;
 use super::double::Double;
 use super::fast::Fast;
-use super::level::{Config, Strategy};
+use super::forest::Forest;
+use super::level::{Config, Strategy, Trees};
 use super::matches::{Offsets, Parse};
 use super::pairs::Pairs;
 use super::rows::Rows;
+use crate::trees::Layout;
 use crate::zstd::frame::BLOCK_MAX;
 
 /// The match finder of a level.
@@ -28,6 +31,7 @@ enum Finder {
     Rows32(Rows<32>),
     Rows64(Rows<64>),
     Pairs(Box<Pairs>),
+    Trees(Box<Forest>),
 }
 
 impl Finder {
@@ -40,13 +44,26 @@ impl Finder {
             Strategy::Rows { row: 5, .. } => Self::Rows32(Rows::new(table)),
             Strategy::Rows { .. } => Self::Rows64(Rows::new(table)),
             Strategy::Pairs { long, .. } => Self::Pairs(Box::new(Pairs::new(table, long))),
+            Strategy::Trees(Trees { depth, rounds }) => {
+                let limits = config.limits(depth, rounds.nice);
+                let layout = Layout::new(1 << table);
+                Self::Trees(Box::new(Forest::new(limits, layout)))
+            }
         }
     }
 
     /// Starts a segment with the history `data[..start]`. `by` says how much
     /// later than the data of the previous segment this data starts, if the
     /// segment follows that one.
-    fn start(&mut self, config: &Config, data: &[u8], start: usize, by: Option<usize>) {
+    /// `offset` is where it starts in the frame.
+    fn start(
+        &mut self,
+        config: &Config,
+        data: &[u8],
+        start: usize,
+        by: Option<usize>,
+        offset: u64,
+    ) {
         match self {
             Self::Fast(finder) => match config.bytes {
                 7 => finder.start::<7>(data, start),
@@ -58,6 +75,7 @@ impl Finder {
             Self::Rows32(finder) => finder.start(by),
             Self::Rows64(finder) => finder.start(by),
             Self::Pairs(finder) => finder.start(by),
+            Self::Trees(finder) => finder.start(offset),
         }
     }
 
@@ -77,8 +95,8 @@ impl Finder {
             Self::Rows16(finder) => finder.parse::<5>(data, start, low, depth, lazy, parse),
             Self::Rows32(finder) => finder.parse::<5>(data, start, low, depth, lazy, parse),
             Self::Rows64(finder) => finder.parse::<5>(data, start, low, depth, lazy, parse),
-            // It writes its blocks itself.
-            Self::Pairs(_) => (),
+            // These write their blocks themselves.
+            Self::Pairs(_) | Self::Trees(_) => (),
         }
     }
 }
@@ -90,8 +108,9 @@ pub(crate) struct Segments {
     finder: Finder,
     parse: Parse,
     writer: BlockWriter,
-    /// The end of the last block in the data.
+    /// The end of the last block in the data, and in the frame.
     end: usize,
+    offset: u64,
 }
 
 impl Segments {
@@ -102,6 +121,7 @@ impl Segments {
             parse: Parse::new(),
             writer: BlockWriter::new(),
             end: 0,
+            offset: 0,
         }
     }
 
@@ -115,54 +135,73 @@ impl Segments {
     }
 
     /// Starts a segment at `data[start..]`, after its history. The data goes
-    /// on to the end of the first block at least. `first` says that it is the
-    /// first segment of a frame, and `follows` that it comes right after the
-    /// last one that this encoder has seen.
-    pub(crate) fn start(&mut self, data: &[u8], start: usize, first: bool, follows: bool) {
-        self.writer.reset(first);
-        self.parse.offsets = if first {
+    /// on to the end of the first block at least. The segment starts at
+    /// `offset` in its frame, and `follows` says that it comes right after
+    /// the last one that this encoder has seen. With trees it has to, unless
+    /// it is the first one.
+    pub(crate) fn start(&mut self, data: &[u8], start: usize, offset: u64, follows: bool) {
+        self.writer.reset(offset == 0);
+        self.parse.offsets = if offset == 0 {
             Offsets::FIRST
         } else {
             Offsets::UNKNOWN
         };
         let by = follows.then(|| self.end - start);
-        self.finder.start(&self.config, data, start, by);
-        self.end = start;
+        self.finder.start(&self.config, data, start, by, offset);
+        (self.end, self.offset) = (start, offset);
     }
 
-    /// Appends the block `data[start..]` to `out`. All blocks of a segment
-    /// get data with the same start.
-    pub(crate) fn block(&mut self, data: &[u8], start: usize, last: bool, out: &mut Vec<u8>) {
-        debug_assert!(start == self.end && data.len() - start <= BLOCK_MAX);
-        let parse = &mut self.parse;
-        // The window at the end of the block serves for all of it, so an
-        // offset that fits at the start of the block fits everywhere.
-        let low = data.len().saturating_sub(1 << self.config.window);
+    /// Appends the blocks for `data[start..end]`, at most as much as
+    /// [`Config::part`] says, to `out`. If `whole`, the frame ends with the
+    /// data, or else [`Config::lookahead`] more bytes should follow. All
+    /// parts of a segment get data with the same start.
+    pub(crate) fn part(
+        &mut self,
+        data: &[u8],
+        [start, end]: [usize; 2],
+        whole: bool,
+        out: &mut Vec<u8>,
+    ) {
+        debug_assert!(start == self.end && end - start <= self.config.part());
+        let (parse, writer) = (&mut self.parse, &mut self.writer);
+        let window = 1 << self.config.window;
+        // The window at the end of a block serves for all of it, so an offset
+        // that fits at the start of the block fits everywhere.
+        let low = data.len().min(start + BLOCK_MAX).saturating_sub(window);
         parse.offsets.limit(start.saturating_sub(low));
-        let offsets = parse.offsets;
-        if let Finder::Pairs(finder) = &mut self.finder
-            && let Strategy::Pairs { depths, nice, .. } = &self.config.strategy
-        {
-            let part = Part {
-                data,
-                start,
-                end: data.len(),
-                window: 1 << self.config.window,
-                last,
-            };
-            finder.write(part, *depths, *nice, parse, &mut self.writer, out);
-            self.end = data.len();
-            return;
+        // Only the trees look at what comes behind the part.
+        let (data, whole) = match self.finder {
+            Finder::Trees(_) => (data, whole),
+            _ => (&data[..end], whole && end == data.len()),
+        };
+        let part = Part {
+            data,
+            start,
+            end,
+            window,
+            whole,
+        };
+        match (&mut self.finder, &self.config.strategy) {
+            (Finder::Pairs(finder), Strategy::Pairs { depths, rounds, .. }) => {
+                finder.write(part, *depths, rounds, parse, writer, out);
+            }
+            (Finder::Trees(finder), Strategy::Trees(Trees { rounds, .. })) => {
+                finder.write(part, self.offset, rounds, parse, writer, out);
+            }
+            (finder, _) => {
+                let offsets = parse.offsets;
+                parse.start(end - start);
+                finder.parse(&self.config, data, start, low, parse);
+                let (block, effort) = (&data[start..], self.config.effort);
+                let (literals, sequences) = (parse.literals(), parse.sequences());
+                if !writer.write(out, block, literals, sequences, whole, effort) {
+                    // A decoder does not see the sequences.
+                    parse.offsets = offsets;
+                }
+            }
         }
-        parse.start(data.len() - start);
-        (self.finder).parse(&self.config, data, start, low, parse);
-        let (block, effort) = (&data[start..], self.config.effort);
-        let (literals, sequences) = (parse.literals(), parse.sequences());
-        if !(self.writer).write(out, block, literals, sequences, last, effort) {
-            // A decoder does not see the sequences.
-            self.parse.offsets = offsets;
-        }
-        self.end = data.len();
+        self.offset += (end - start) as u64;
+        self.end = end;
     }
 
     /// Appends the segments of `input[range]`, which starts at the start of
@@ -173,18 +212,20 @@ impl Segments {
         range: core::ops::Range<usize>,
         out: &mut Vec<u8>,
     ) {
+        let config = self.config;
         let mut start = range.start;
         loop {
-            let end = range.end.min(start.saturating_add(self.config.segment));
-            let from = start.saturating_sub(self.config.history);
-            let data = &input[from..end];
+            let end = range.end.min(start.saturating_add(config.segment));
+            let from = start.saturating_sub(config.history);
+            let to = input.len().min(end.saturating_add(config.lookahead()));
+            let data = &input[from..to];
             let mut at = start - from;
-            self.start(data, at, start == 0, start > range.start);
+            self.start(data, at, start as u64, start > range.start);
             loop {
-                let next = data.len().min(at + BLOCK_MAX);
-                self.block(&data[..next], at, from + next == input.len(), out);
+                let next = (end - from).min(at + config.part());
+                self.part(data, [at, next], to == input.len(), out);
                 at = next;
-                if at == data.len() {
+                if at == end - from {
                     break;
                 }
             }
@@ -222,9 +263,11 @@ pub(super) mod tests {
         out
     }
 
-    /// The levels with segments of 50,000 bytes and a smaller window.
+    /// Levels with segments of 50,000 bytes and a smaller window. That makes
+    /// some of the highest ones the same.
     pub(crate) fn configs() -> impl Iterator<Item = Config> {
-        let levels = [-200, -7, -1].into_iter().chain(1..=15);
+        let levels = [-200, -7, -1].into_iter().chain(1..=16);
+        let levels = levels.chain([18, 19]);
         levels.filter_map(Level::new).map(|level| Config {
             segment: 50_000,
             history: 20_000,
@@ -240,7 +283,9 @@ pub(super) mod tests {
         for config in configs() {
             let mut whole = Vec::new();
             Segments::new(config).encode(&input, 0..input.len(), &mut whole);
-            for step in [1, 2, 3] {
+            // The trees go on from one segment to the next.
+            let steps = if config.lookahead() > 0 { 0 } else { 3 };
+            for step in 1..=steps {
                 let mut parts = Vec::new();
                 // An encoder that has seen other segments before gives the
                 // same bytes as a new one.

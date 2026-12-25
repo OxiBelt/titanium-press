@@ -519,6 +519,7 @@ impl<'a> State<'a> {
             limits: self.settings.limits(),
             layout: self.layout,
             report: spot.start,
+            unfinished: u32::MAX,
             tail: spot.end.saturating_sub(WARM_UP as u32).max(spot.start),
         }
     }

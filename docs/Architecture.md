@@ -356,7 +356,7 @@ upper limit of its own. The code is in `decode/frames` and `decode/crew`.
 `zstd::Encoder` takes the input in pieces and `zstd::compress` as a whole.
 Both write one frame, or several if asked ([below](#several-frames)), in
 blocks of 128 KiB, or shorter ones from level 13 on, at a `Level` from 1 to
-15 or below 0. The modules, in `encode`:
+22 or below 0. The modules, in `encode`:
 
 - `level`: the settings of each level. Those of the match finders up to
   level 12 are like the ones of the reference implementation.
@@ -374,6 +374,9 @@ blocks of 128 KiB, or shorter ones from level 13 on, at a `Level` from 1 to
 - `pairs`: finds the matches for levels 13 to 15, at every position of a
   block. One set of rows is for matches of 5 bytes and more, and one for
   those of 8, which it finds much farther back.
+- `forest`: finds the matches for levels 16 to 22, and for short inputs from
+  level 13 on, with the binary trees that the xz encoder uses as well
+  (`trees`), and those of 3 bytes with a small table.
 - `optimal` and `prices`: the parser of these levels
   ([below](#optimal-parsing)).
 - `blocks` and `split`: go from its drafts to blocks.
@@ -399,20 +402,30 @@ There the encoder makes a first draft with a rough guess, only for the numbers
 of the second one. After a `flush` a draft can be very short. Then the numbers
 of those before it still count, for as much as is missing to a full one.
 
+Prices that come from a parse can be a trap: what is dear is not used, and
+what is not used stays dear. So level 19 and those above make a second draft
+of every 128 KiB with the rough guess, and go on with the better one.
+
 Where the data changes, new codes can save more than their description takes.
 So `split` looks at the tokens of a draft about every 4 KiB, adds up the
 entropy of what is between any two of these places, and chooses the blocks
-with the smallest sum. All arithmetic is with integers, so every machine
-makes the same choices.
+with the smallest sum. From level 18 on, each of these is then parsed once
+more, with the numbers from its own part of the draft. All arithmetic is with
+integers, so every machine makes the same choices.
+
+For inputs of up to 256 KiB, trees do not take more time than rows. There
+levels 13 to 15 use them as well, level 14 and those above parse each block
+once more, and level 15 and those above make the second draft.
 
 ### Segments
 
 After every segment of the input the encoder starts over: it forgets the
 tables and the last offsets of the blocks before, and all input but the
 last part of it, the history of the segment. Segments are 2 MiB long at
-levels up to 8 and 4 MiB above, with a history of 64 KiB to 4 MiB. So the
-blocks of a segment depend only on the segment and its history, and several
-threads can write segments that join to exactly the output of one thread.
+levels up to 8 and 4 MiB up to level 15, with a history of 64 KiB to 4 MiB.
+So the blocks of a segment depend only on the segment and its history, and
+several threads can write segments that join to exactly the output of one
+thread.
 
 The match finders of levels up to 4 take note of only some positions, which
 ones depends on the matches before. So a segment starts with a table that
@@ -429,6 +442,15 @@ thread has to go over the history again, which the encoder of one thread
 saves from level 5 on. So a job has up to four segments while there is much
 input left. The last ones have one, so that the threads end at about the
 same time.
+
+From level 16 on, the history is the whole window, up to 128 MiB. To go over
+that again for a segment would take far too long, so the trees go on from one
+segment to the next. The rest starts over there as at the other levels, after
+every 1 MiB, or 2 MiB from level 20 on. What the trees find depends on the
+input alone, not on the matches that the parser takes. They compare up to
+264 bytes, so the encoder waits for so many behind a segment. The positions
+in the trees have 32 bits. In a frame of more than 1 GiB they are counted
+from a later start after a while.
 
 A decoder does not notice any of this: the frame has one window, and
 matches just do not reach behind the history at the start of a segment. An
