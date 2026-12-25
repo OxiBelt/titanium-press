@@ -14,6 +14,7 @@ use std::any::Any;
 use std::hint::black_box;
 use std::num::NonZeroUsize;
 use std::path::Path;
+use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use std::{env, fs, iter, process, thread};
@@ -30,10 +31,10 @@ trait Codec: Default {
     /// The end of the name of a file that is a stream.
     const EXTENSION: &'static str;
     /// The levels to measure if none are given.
-    const LEVELS: &'static [usize];
+    const LEVELS: &'static [i32];
     type Level: Copy + Sync;
 
-    fn level(level: u8) -> Option<Self::Level>;
+    fn level(level: i32) -> Option<Self::Level>;
 
     /// `level` with a new frame after `size` bytes of input, or with a single
     /// one if that is zero. `None` if the format has no such option.
@@ -84,7 +85,7 @@ struct Case<'a> {
 /// The arguments of a run.
 struct Plan {
     threads: Vec<NonZeroUsize>,
-    levels: Option<Vec<usize>>,
+    levels: Option<Vec<i32>>,
     /// To be compared at each level.
     frame_sizes: Vec<usize>,
     block_budgets: Vec<usize>,
@@ -111,7 +112,7 @@ pub(crate) fn run() {
             "--levels" => plan.levels = Some(numbers(args.next())),
             "--frame-sizes" => plan.frame_sizes = numbers(args.next()),
             "--block-budgets" => plan.block_budgets = numbers(args.next()),
-            "--rounds" => plan.rounds = numbers(args.next())[0].max(1),
+            "--rounds" => plan.rounds = numbers::<usize>(args.next())[0].max(1),
             _ if arg.starts_with("--") => usage(),
             _ => plan.paths.push(arg),
         }
@@ -135,7 +136,7 @@ fn usage() -> ! {
     process::exit(2)
 }
 
-fn numbers(list: Option<String>) -> Vec<usize> {
+fn numbers<T: FromStr>(list: Option<String>) -> Vec<T> {
     let numbers = list.map(|list| list.split(',').map(str::parse).collect());
     match numbers {
         Some(Ok(numbers)) => numbers,
@@ -169,7 +170,7 @@ impl Plan {
                 .flat_map(|input| input.data)
                 .collect();
             for &number in levels {
-                let Some(level) = number.try_into().ok().and_then(C::level) else {
+                let Some(level) = C::level(number) else {
                     usage()
                 };
                 for (level, option) in self.variants::<C>(level) {

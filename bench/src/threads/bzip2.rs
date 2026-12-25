@@ -20,11 +20,11 @@ pub(super) struct Bzip2 {
 
 impl Codec for Bzip2 {
     const EXTENSION: &'static str = "bz2";
-    const LEVELS: &'static [usize] = &[1, 9];
+    const LEVELS: &'static [i32] = &[1, 9];
     type Level = Level;
 
-    fn level(level: u8) -> Option<Level> {
-        Level::new(level)
+    fn level(level: i32) -> Option<Level> {
+        Level::new(level.try_into().ok()?)
     }
 
     fn compress(data: &[u8], level: Level, threads: Option<NonZeroUsize>) -> Vec<u8> {

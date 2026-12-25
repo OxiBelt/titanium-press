@@ -19,11 +19,11 @@ pub(super) struct Zstd {
 
 impl Codec for Zstd {
     const EXTENSION: &'static str = "zst";
-    const LEVELS: &'static [usize] = &[1, 3, 9];
+    const LEVELS: &'static [i32] = &[1, 3, 9];
     type Level = EncodeOptions;
 
-    fn level(level: u8) -> Option<EncodeOptions> {
-        Level::new(level.into()).map(EncodeOptions::from)
+    fn level(level: i32) -> Option<EncodeOptions> {
+        Level::new(level).map(EncodeOptions::from)
     }
 
     fn with_frame_size(options: EncodeOptions, size: u64) -> Option<EncodeOptions> {
