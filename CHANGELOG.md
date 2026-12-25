@@ -6,6 +6,11 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: `zstd::EncodeOptions` has a `frame_size`, after which the
+  Zstandard encoder starts a new frame, so that decoders can work on several
+  at the same time. `zstd::compress_with` and `zstd::compress_parallel_with`
+  take it, and `zstd::EncoderBuilder` has the same option for the streaming
+  encoder. The default stays one frame.
 - `titanium-press`: the `xz` module decodes xz files, whole ones with
   `xz::decompress` and in pieces with `xz::Decoder`, which works with the
   I/O adapters like the other decoders. It knows every integrity check

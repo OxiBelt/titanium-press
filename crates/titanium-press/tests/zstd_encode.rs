@@ -1,14 +1,18 @@
 //! Zstandard encoder tests: round trips at every level, split invariance,
-//! flushes, the frame header and the size of the output.
+//! flushes, several frames, the frame header and the size of the output.
 
 #![allow(clippy::unwrap_used)]
 
 mod common;
 
+use std::num::NonZeroU64;
+
 use common::text;
 use titanium_press::checksum::Xxh64;
-use titanium_press::deflate::Status;
-use titanium_press::zstd::{DecodeOptions, Decoder, Encoder, Level, compress, decompress};
+use titanium_press::deflate::{DecodeError, Status};
+use titanium_press::zstd::{
+    DecodeOptions, Decoder, EncodeOptions, Encoder, Level, compress, compress_with, decompress,
+};
 
 fn levels() -> impl Iterator<Item = Level> {
     (1..=12).filter_map(Level::new)
@@ -159,6 +163,159 @@ fn a_flush_gives_all_input_so_far() {
     assert!(decode(&frame) == input[..at]);
 }
 
+/// The options for frames of `size` bytes.
+fn frames_of(size: usize, level: Level) -> EncodeOptions {
+    EncodeOptions {
+        frame_size: NonZeroU64::new(size as u64),
+        ..level.into()
+    }
+}
+
+/// The content of each frame.
+fn contents(mut frames: &[u8]) -> Vec<Vec<u8>> {
+    let options = DecodeOptions {
+        multi_frame: false,
+        ..DecodeOptions::default()
+    };
+    let mut contents = Vec::new();
+    let mut output = vec![0; 1 << 20];
+    while !frames.is_empty() {
+        let mut decoder = Decoder::with_options(options);
+        let progress = decoder.decompress(frames, &mut output).unwrap();
+        assert_eq!(progress.status, Status::Done);
+        frames = &frames[progress.consumed..];
+        contents.push(output[..progress.produced].to_vec());
+    }
+    contents
+}
+
+#[test]
+fn every_frame_is_that_of_its_part() {
+    let input = mixed(700_000);
+    for (level, size) in [
+        (1, 5_000),
+        (2, 131_072),
+        (3, 131_073),
+        (4, 200_000),
+        // The last frame is as long as the others.
+        (1, 350_000),
+        (2, 700_000),
+        (3, 1 << 27),
+    ] {
+        let level = Level::new(level).unwrap();
+        let options = frames_of(size, level);
+        let frames = compress_with(&input, &options);
+        let parts = input.chunks(size).map(|part| compress(part, level));
+        assert!(frames == parts.collect::<Vec<_>>().concat(), "{options:?}");
+        assert!(decode(&frames) == input);
+        // The stream holds a frame back, and so knows its size as well.
+        let builder = Encoder::builder().frame_size(options.frame_size);
+        for lens in [&[1, 5_000][..], &[131_072], &[700_000], &[0, 199_999, 2]] {
+            let output = stream(builder.build(level), &input, lens);
+            assert!(output == frames, "{options:?} {lens:?}");
+        }
+    }
+    // The settings depend on the size of a frame. The stream does not know
+    // that of the last one in time, unless it is a single block.
+    for level in levels() {
+        let frames = compress_with(&input[..104_000], &frames_of(50_000, level));
+        let parts = input[..104_000].chunks(50_000);
+        let parts = parts.map(|part| compress(part, level)).collect::<Vec<_>>();
+        assert!(frames == parts.concat(), "{level:?}");
+    }
+    let options = frames_of(300_000, Level::BEST);
+    let builder = Encoder::builder().frame_size(options.frame_size);
+    let output = stream(builder.build(Level::BEST), &input, &[70_000]);
+    assert!(contents(&output).iter().eq(input.chunks(300_000)));
+    assert!(output.starts_with(&compress_with(&input[..600_000], &options)));
+}
+
+#[test]
+fn frames_of_several_segments() {
+    let input = mixed(5_000_000);
+    let options = frames_of(2_300_000, Level::FASTEST);
+    let frames = compress_with(&input, &options);
+    assert!(decode(&frames) == input);
+    let builder = Encoder::builder().frame_size(options.frame_size);
+    let output = stream(builder.build(Level::FASTEST), &input, &[1_000_000]);
+    assert!(output == frames);
+}
+
+#[test]
+fn unfinished_output_is_truncated() {
+    let input = mixed(500_000);
+    let builder = Encoder::builder().frame_size(NonZeroU64::new(100_000));
+    let mut encoder = builder.build(Level::FASTEST);
+    let mut frames = Vec::new();
+    for (i, part) in input.chunks(50_000).enumerate() {
+        encoder.write(part, &mut frames);
+        // Also after some flushes, but not at the end of a frame.
+        if i % 4 == 0 {
+            encoder.flush(&mut frames);
+        }
+        let result = decompress(&frames, &DecodeOptions::default());
+        assert_eq!(result, Err(DecodeError::Truncated), "{i}");
+    }
+    encoder.finish(&mut frames);
+    assert!(decode(&frames) == input);
+}
+
+#[test]
+fn output_that_does_not_wait() {
+    let input = vec![0; 131_073];
+    for (size, waits) in [(None, false), (Some(1 << 27), true), (Some(1 << 28), false)] {
+        let size = size.and_then(NonZeroU64::new);
+        let mut encoder = Encoder::builder().frame_size(size).build(Level::FASTEST);
+        let mut frame = Vec::new();
+        encoder.write(&input, &mut frame);
+        assert_eq!(frame.is_empty(), waits, "{size:?}");
+        encoder.finish(&mut frame);
+        assert!(decode(&frame) == input);
+        // The size of the content is the longer field.
+        assert_eq!(frame[4] >> 6, if waits { 2 } else { 0 });
+    }
+}
+
+#[test]
+fn small_frames() {
+    let level = Level::DEFAULT;
+    let builder = Encoder::builder().frame_size(NonZeroU64::new(3));
+    for len in 0..10 {
+        let input = &b"abcabcabcabc"[..len];
+        let frames = compress_with(input, &frames_of(3, level));
+        // An empty input has one frame, and any other none that is empty.
+        assert_eq!(contents(&frames).len(), len.div_ceil(3).max(1));
+        assert_eq!(decode(&frames), input);
+        assert_eq!(stream(builder.build(level), input, &[2, 1, 4]), frames);
+    }
+}
+
+#[test]
+fn a_flush_does_not_end_a_frame() {
+    let input = mixed(500_000);
+    let size = 150_000;
+    let builder = Encoder::builder().frame_size(NonZeroU64::new(size as u64));
+    let mut encoder = builder.checksum(true).build(Level::DEFAULT);
+    let (mut frames, mut at) = (Vec::new(), 0);
+    // One of the flushes comes right at the end of a frame.
+    for len in [1, 10_000, 139_999, 140_000, 5, 131_072] {
+        encoder.write(&input[at..at + len], &mut frames);
+        at += len;
+        encoder.flush(&mut frames);
+        let flushed = frames.len();
+        encoder.flush(&mut frames);
+        assert_eq!(frames.len(), flushed);
+        let mut output = vec![0; input.len()];
+        let progress = Decoder::new().decompress(&frames, &mut output).unwrap();
+        assert!(output[..progress.produced] == input[..at], "{at}");
+        // All of the frame is there if it is done.
+        assert_eq!(progress.status == Status::Done, at % size == 0);
+    }
+    encoder.write(&input[at..], &mut frames);
+    encoder.finish(&mut frames);
+    assert!(contents(&frames).iter().eq(input.chunks(size)));
+}
+
 #[test]
 fn checksums() {
     let builder = Encoder::builder().checksum(true);
@@ -171,6 +328,13 @@ fn checksums() {
         assert_eq!(frame[plain.len()..], sum.to_le_bytes());
         assert_eq!(frame[4], plain[4] | 4);
     }
+    // One for each frame.
+    let input = mixed(200_000);
+    let builder = builder.frame_size(NonZeroU64::new(60_000));
+    let frames = stream(builder.build(Level::DEFAULT), &input, &[1_000]);
+    assert!(decode(&frames) == input);
+    let options = frames_of(60_000, Level::DEFAULT);
+    assert_eq!(frames.len(), compress_with(&input, &options).len() + 4 * 4);
 }
 
 #[test]

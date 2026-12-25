@@ -7,8 +7,9 @@ use std::io::{self, ErrorKind, Write};
 use crate::stream::Encode;
 
 /// The most input one write passes to the encoder. It bounds the time of
-/// a call and, with the block that the encoder may complete, the output
-/// that a call adds to the buffer.
+/// a call and, with what the encoder may hold back and complete (a block, or
+/// a frame of Zstandard with a frame size), the output that a call adds to
+/// the buffer.
 const MAX_WRITE: usize = 32 * 1024;
 
 /// A write first sends the buffered output on if there is at least this

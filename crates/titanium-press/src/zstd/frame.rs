@@ -11,6 +11,10 @@ pub(crate) const BLOCK_MAX: usize = 128 << 10;
 /// The bytes of a block header.
 pub(crate) const BLOCK_HEADER: usize = 3;
 
+/// The most bytes of a frame header that [`Frame::write_header`] writes.
+#[cfg(feature = "std")]
+pub(crate) const FRAME_HEADER: usize = 14;
+
 /// The magic number of a frame.
 pub(crate) const MAGIC: u32 = 0xFD2F_B528;
 /// The magic number of a skippable frame, without its lowest four bits.
