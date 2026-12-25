@@ -51,10 +51,10 @@ impl Codec for Zstd {
     }
 
     fn unit(options: EncodeOptions) -> usize {
-        if options.level.get() > 8 {
-            4 << 20
-        } else {
-            2 << 20
+        match options.level.get() {
+            16..=19 => 1 << 20,
+            9..=15 => 4 << 20,
+            _ => 2 << 20,
         }
     }
 
