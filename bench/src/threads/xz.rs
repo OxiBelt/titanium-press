@@ -15,11 +15,11 @@ pub(super) struct Xz;
 
 impl Codec for Xz {
     const EXTENSION: &'static str = "xz";
-    const LEVELS: &'static [usize] = &[1, 6];
+    const LEVELS: &'static [i32] = &[1, 6];
     type Level = EncodeOptions;
 
-    fn level(level: u8) -> Option<EncodeOptions> {
-        let level = Level::new(level)?;
+    fn level(level: i32) -> Option<EncodeOptions> {
+        let level = Level::new(level.try_into().ok()?)?;
         Some(EncodeOptions {
             level,
             ..EncodeOptions::default()

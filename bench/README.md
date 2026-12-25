@@ -126,7 +126,8 @@ ends in `.gz`, or `.zst`, `.br`, `.xz` or `.bz2` for the other formats, is a
 stream to decode, for instance one of pigz, zstd, brotli, xz or bzip2. Every
 output is compared with that of the serial functions first. Without
 `--levels`, the levels are 1 and 6 for gzip, brotli and xz, 1, 3 and 9 for
-zstd, and 1 and 9 for bzip2.
+zstd, and 1 and 9 for bzip2. Those of zstd may be below 0, such as
+`--levels -5,-1,1`.
 
 `compressed` is the size of the stream. `call_ms` is the median time of one
 call, `call_best_ms` the least. The time ends when the output is there: that

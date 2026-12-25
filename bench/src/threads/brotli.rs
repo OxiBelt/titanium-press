@@ -14,11 +14,11 @@ pub(super) struct Brotli;
 
 impl Codec for Brotli {
     const EXTENSION: &'static str = "br";
-    const LEVELS: &'static [usize] = &[1, 6];
+    const LEVELS: &'static [i32] = &[1, 6];
     type Level = Level;
 
-    fn level(level: u8) -> Option<Level> {
-        Level::new(level)
+    fn level(level: i32) -> Option<Level> {
+        Level::new(level.try_into().ok()?)
     }
 
     fn compress(data: &[u8], level: Level, threads: Option<NonZeroUsize>) -> Vec<u8> {
