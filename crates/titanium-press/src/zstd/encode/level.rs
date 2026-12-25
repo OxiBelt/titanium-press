@@ -1,9 +1,10 @@
 //! Compression levels and the settings behind them.
 
 use super::Effort;
+use super::pairs::Depths;
 use crate::zstd::frame::Frame;
 
-/// A Zstandard compression level: from 1 to 12, or below 0.
+/// A Zstandard compression level: from 1 to 15, or below 0.
 ///
 /// Higher levels search harder for matches: they compress better and run
 /// slower. The numbers mean about the same as those of the reference
@@ -25,6 +26,7 @@ use crate::zstd::frame::Frame;
 /// | 8     | 16 candidates, and again at the next two positions | 2 MiB |
 /// | 9     | the same with a larger window | 4 MiB |
 /// | 10 to 12 | the same with 32 or 64 candidates | 4 MiB |
+/// | 13 to 15 | up to 20, 36 or 56 candidates at every position, and the choice of matches that takes the fewest bits | 4 MiB |
 ///
 /// ```
 /// use titanium_press::zstd::Level;
@@ -46,14 +48,14 @@ impl Level {
     /// Level 3: the default balance of speed and size, as in the reference
     /// implementation.
     pub const DEFAULT: Self = Self(3);
-    /// Level 12: the smallest output.
-    pub const BEST: Self = Self(12);
+    /// Level 15: the smallest output.
+    pub const BEST: Self = Self(15);
 
-    /// The level `level`, or `None` if it is 0, over 12 or below
+    /// The level `level`, or `None` if it is 0, over 15 or below
     /// [`Level::MIN`].
     #[must_use]
     pub const fn new(level: i32) -> Option<Self> {
-        if Self::MIN.0 <= level && level <= 12 && level != 0 {
+        if Self::MIN.0 <= level && level <= Self::BEST.0 && level != 0 {
             Some(Self(level))
         } else {
             None
@@ -110,6 +112,15 @@ pub(super) enum Strategy {
         /// At how many more positions to look for a better match.
         lazy: u32,
     },
+    /// Two sets of rows, for short and for long matches, and the parse that
+    /// takes the fewest bits.
+    Pairs {
+        /// The logarithm of the size of the rows for long matches.
+        long: u32,
+        depths: Depths,
+        /// A match of this length is taken without looking further.
+        nice: u32,
+    },
 }
 
 /// The settings of a level.
@@ -152,6 +163,9 @@ impl Config {
         if let Strategy::Double { short } = &mut self.strategy {
             *short = (*short).min(log.max(10));
         }
+        if let Strategy::Pairs { long, .. } = &mut self.strategy {
+            *long = (*long).min((log + 1).max(10));
+        }
         if self.effort == Effort::Least && len <= SHORT_LEN {
             self.bytes = 5;
         }
@@ -187,15 +201,31 @@ const fn negative(number: u32) -> Config {
     )
 }
 
+/// The strategy of the levels from 13 on. The first number is the logarithm
+/// of the size of the rows for long matches, and the last one the length of
+/// a match that is taken at once.
+const fn pairs(long: u32, depths: [u32; 2], nice: u32) -> Strategy {
+    Strategy::Pairs {
+        long,
+        depths: Depths {
+            short: depths[0],
+            long: depths[1],
+        },
+        nice,
+    }
+}
+
 const fn rows(row: u32, depth: u32, lazy: u32) -> Strategy {
     Strategy::Rows { row, depth, lazy }
 }
 
-/// The settings of levels 1 to 12. Those of the match finders are like the
-/// ones of the reference implementation for a large input. After the
+/// The settings of levels 1 to 15. Those of the match finders up to level 12
+/// are like the ones of the reference implementation for a large input. The
+/// others are what gives a smaller output than there in the same time, as
+/// measured with the Silesia corpus. After the
 /// strategy come the logarithms of the window and of the table, the bytes
 /// of the hash, and the logarithms of the segment and of its history.
-const CONFIGS: [Config; 12] = [
+const CONFIGS: [Config; 15] = [
     config(
         Strategy::Fast { step: 2 },
         [19, 14, 7],
@@ -228,4 +258,7 @@ const CONFIGS: [Config; 12] = [
     config(rows(5, 32, 2), [22, 22, 5], [22, 21], Effort::Best),
     config(rows(6, 64, 2), [22, 22, 5], [22, 21], Effort::Best),
     config(rows(6, 64, 2), [22, 23, 5], [22, 21], Effort::Best),
+    config(pairs(21, [4, 16], 72), [22, 20, 5], [22, 21], Effort::Best),
+    config(pairs(22, [4, 32], 96), [22, 20, 5], [22, 21], Effort::Best),
+    config(pairs(22, [8, 48], 128), [22, 21, 5], [22, 22], Effort::Best),
 ];

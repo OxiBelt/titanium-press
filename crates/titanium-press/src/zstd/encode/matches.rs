@@ -110,6 +110,18 @@ impl Offsets {
         }
     }
 
+    /// The offsets that the values 1 to 3 stand for in a sequence with this
+    /// number of literals. One that is 0, or far too large, is none.
+    #[inline(always)]
+    pub(super) const fn choices(&self, literals: u32) -> [u32; 3] {
+        let [first, second, third] = self.0;
+        if literals > 0 {
+            [first, second, third]
+        } else {
+            [second, third, first.wrapping_sub(1)]
+        }
+    }
+
     /// The value that stands for `offset` in a sequence with this number of
     /// literals (RFC 8878 section 3.1.1.5): the number of a repeat offset, or
     /// the offset plus 3. Updates the offsets like a decoder.
@@ -143,6 +155,41 @@ impl Offsets {
             return 3;
         }
         offset + 3
+    }
+}
+
+/// Some literals and a match after them, or without one at the end of a
+/// block: then all but the number of literals is 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Token {
+    pub(super) literals: u32,
+    pub(super) offset: u32,
+    /// As in a [`Sequence`], for the last offsets of the parser.
+    pub(super) offset_value: u32,
+    pub(super) len: u32,
+}
+
+impl Token {
+    pub(super) const NONE: Self = Self {
+        literals: 0,
+        offset: 0,
+        offset_value: 0,
+        len: 0,
+    };
+
+    /// The bytes that it stands for.
+    #[inline(always)]
+    pub(super) const fn size(&self) -> usize {
+        self.literals as usize + self.len as usize
+    }
+
+    #[inline(always)]
+    pub(super) const fn sequence(&self) -> Sequence {
+        Sequence {
+            literals: self.literals,
+            offset_value: self.offset_value,
+            match_len: self.len,
+        }
     }
 }
 
