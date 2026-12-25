@@ -14,6 +14,8 @@ mod parallel;
 mod parse;
 mod price;
 mod range;
+#[cfg(feature = "std")]
+pub mod research;
 mod segment;
 mod trees;
 

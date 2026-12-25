@@ -55,6 +55,9 @@ pub(super) struct Output<'a> {
     late: Vec<(usize, Vec<u8>)>,
     blocks: Vec<Block>,
     records: Records,
+    /// Research: the number, the length and the compressed size of every
+    /// segment.
+    pub(super) log: Vec<(usize, u32, u32)>,
 }
 
 impl<'a> Output<'a> {
@@ -76,6 +79,7 @@ impl<'a> Output<'a> {
             late: Vec::new(),
             blocks: Vec::new(),
             records: Records::default(),
+            log: Vec::new(),
         }
     }
 
@@ -136,6 +140,7 @@ impl<'a> Output<'a> {
                 });
             }
             let len = piece.chunks.len();
+            self.log.push((piece.spot.number, end - start, len as u32));
             self.place(piece.chunks, copies);
             let mut packed = 0;
             if let Some(block) = self.blocks.last_mut() {

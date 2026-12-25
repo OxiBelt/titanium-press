@@ -41,6 +41,8 @@ use alloc::{vec, vec::Vec};
 #[cfg(feature = "std")]
 pub use decode::decompress_parallel;
 pub use decode::{DecodeOptions, Decoder, decompress};
+#[cfg(feature = "std")]
+pub use encode::research;
 pub use encode::{EncodeOptions, Encoder, Level, compress, compress_with};
 #[cfg(feature = "std")]
 pub use encode::{compress_parallel, compress_parallel_with};

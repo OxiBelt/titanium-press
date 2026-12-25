@@ -75,6 +75,30 @@ pub(super) fn compress(input: &[u8], options: &EncodeOptions, threads: usize) ->
     })
 }
 
+/// Research: the same with blocks that end at the given places, and the
+/// compressed size of each segment.
+pub(super) fn compress_cuts(
+    input: &[u8],
+    options: &EncodeOptions,
+    cuts: &[usize],
+    threads: usize,
+) -> (Vec<u8>, Vec<(usize, u32, u32)>) {
+    let plan = Plan::with_cuts(input, cuts, SEGMENT);
+    let mut log = Vec::new();
+    let out = compress_with(plan, options, threads, |state| {
+        let shared = Shared {
+            state: Mutex::new(state),
+            wake: Condvar::new(),
+        };
+        on_threads(threads, || shared.work());
+        let state = shared.state.into_inner();
+        let mut state = state.unwrap_or_else(PoisonError::into_inner);
+        log = mem::take(&mut state.output.log);
+        state
+    });
+    (out, log)
+}
+
 /// Compresses the input of `plan`. `run` has to do all tasks, up to
 /// `threads` at the same time.
 fn compress_with<'a>(
@@ -120,6 +144,9 @@ struct Plan<'a> {
     count: usize,
     /// Whether a segment has several blocks.
     small: bool,
+    /// Research: the start and the end of each block and the number of its
+    /// first segment, for blocks of any length.
+    given: Vec<(usize, usize, usize)>,
 }
 
 /// A segment and the block that it is in.
@@ -149,11 +176,45 @@ impl<'a> Plan<'a> {
             per_block,
             count: input.len() / block * per_block + rest,
             small,
+            given: Vec::new(),
+        }
+    }
+
+    /// Research: with blocks that end at the given places.
+    fn with_cuts(input: &'a [u8], cuts: &[usize], segment: usize) -> Self {
+        let (mut given, mut start, mut count) = (Vec::new(), 0, 0);
+        for &end in cuts.iter().chain([&input.len()]) {
+            if end > start {
+                given.push((start, end, count));
+                count += (end - start).div_ceil(segment);
+                start = end;
+            }
+        }
+        Self {
+            input,
+            segment,
+            block: input.len(),
+            per_block: count,
+            count,
+            small: false,
+            given,
         }
     }
 
     /// The segment with this number, if there is one.
     fn spot(&self, number: usize) -> Option<Spot<'a>> {
+        if !self.given.is_empty() {
+            let block = self.given.partition_point(|given| given.2 <= number) - 1;
+            let (from, to, first) = self.given[block];
+            let data = &self.input[from..to];
+            let start = (number - first) * self.segment;
+            return (start < data.len()).then(|| Spot {
+                number,
+                data,
+                start: start as u32,
+                end: data.len().min(start + self.segment) as u32,
+            });
+        }
         let data = self.input.chunks(self.block).nth(number / self.per_block)?;
         let start = number % self.per_block * self.segment;
         (start < data.len()).then(|| Spot {
