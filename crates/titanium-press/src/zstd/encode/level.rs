@@ -3,14 +3,21 @@
 use super::Effort;
 use crate::zstd::frame::Frame;
 
-/// A Zstandard compression level, from 1 to 12.
+/// A Zstandard compression level: from 1 to 12, or below 0.
 ///
 /// Higher levels search harder for matches: they compress better and run
 /// slower. The numbers mean about the same as those of the reference
-/// implementation.
+/// implementation. There is no level 0, which stands for the default there.
+///
+/// Levels below 0 are faster than level 1, but their output is a good deal
+/// larger. Level -5 is what the `zstd` program calls `--fast=5`. Each level
+/// further down skips one more byte between the places where it looks for a
+/// match. Bytes without a match are not compressed at all, which makes
+/// decompression faster, too.
 ///
 /// | Level | Search | Window |
 /// |-------|--------|--------|
+/// | -1 and below | as level 1, at fewer and fewer positions | 512 KiB |
 /// | 1, 2  | the last position of each hash | 512 KiB, 1 MiB |
 /// | 3, 4  | the same with a second hash for long matches | 2 MiB |
 /// | 5     | the best of 8 candidates | 2 MiB |
@@ -24,13 +31,17 @@ use crate::zstd::frame::Frame;
 ///
 /// assert_eq!(Level::new(3), Some(Level::DEFAULT));
 /// assert_eq!(Level::new(0), None);
+/// assert!(Level::new(-5) < Some(Level::FASTEST));
 /// assert_eq!(Level::default().get(), 3);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Level(i32);
 
 impl Level {
-    /// Level 1: the fastest compression.
+    /// Level -131072, the lowest one. It skips whole blocks and finds no
+    /// match, and levels below about -1000 find too few to be of much use.
+    pub const MIN: Self = Self(-(1 << 17));
+    /// Level 1: the fastest compression, apart from the levels below 0.
     pub const FASTEST: Self = Self(1);
     /// Level 3: the default balance of speed and size, as in the reference
     /// implementation.
@@ -38,17 +49,18 @@ impl Level {
     /// Level 12: the smallest output.
     pub const BEST: Self = Self(12);
 
-    /// The level `level`, or `None` if it is not from 1 to 12.
+    /// The level `level`, or `None` if it is 0, over 12 or below
+    /// [`Level::MIN`].
     #[must_use]
     pub const fn new(level: i32) -> Option<Self> {
-        if 1 <= level && level <= 12 {
+        if Self::MIN.0 <= level && level <= 12 && level != 0 {
             Some(Self(level))
         } else {
             None
         }
     }
 
-    /// The level as a number from 1 to 12.
+    /// The level as a number, which is not 0.
     #[must_use]
     pub const fn get(self) -> i32 {
         self.0
@@ -56,8 +68,10 @@ impl Level {
 
     /// The settings of the level.
     pub(crate) fn config(self) -> Config {
-        let index = usize::try_from(self.0 - 1).unwrap_or(0);
-        let mut config = CONFIGS.get(index).copied().unwrap_or(CONFIGS[2]);
+        let mut config = match usize::try_from(self.0 - 1) {
+            Ok(index) => CONFIGS.get(index).copied().unwrap_or(CONFIGS[2]),
+            Err(_) => negative(self.0.unsigned_abs()),
+        };
         if cfg!(fuzzing) {
             // So that the inputs of a fuzzer have several segments.
             config.segment = 1 << 14;
@@ -77,7 +91,11 @@ impl Default for Level {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Strategy {
     /// One table with the last position of each hash.
-    Fast,
+    Fast {
+        /// How far it is at first from one pair of positions where it looks
+        /// for a match to the next one, at least 2.
+        step: u32,
+    },
     /// Two of them, for long and for short matches.
     Double {
         /// The logarithm of the size of the second one.
@@ -111,6 +129,10 @@ pub(crate) struct Config {
     pub(super) effort: Effort,
 }
 
+/// Up to so much input, the levels below 0 use hashes of 5 bytes, like the
+/// reference implementation. They find more matches, which takes more time.
+const SHORT_LEN: usize = 1 << 18;
+
 impl Config {
     /// What the header of a frame says.
     pub(crate) const fn frame(&self, content_size: Option<u64>, checksum: bool) -> Frame {
@@ -123,12 +145,15 @@ impl Config {
     }
 
     /// The settings for an input of `len` bytes in all: smaller tables, if
-    /// it would not fill them.
+    /// it would not fill them, and other hashes at the levels below 0.
     pub(crate) fn for_len(mut self, len: usize) -> Self {
         let log = (len.max(1) - 1).checked_ilog2().unwrap_or(0) + 1;
         self.table = self.table.min((log + 1).max(10));
         if let Strategy::Double { short } = &mut self.strategy {
             *short = (*short).min(log.max(10));
+        }
+        if self.effort == Effort::Least && len <= SHORT_LEN {
+            self.bytes = 5;
         }
         self
     }
@@ -151,6 +176,17 @@ const fn config(
     }
 }
 
+/// The settings of level `-number`. Only the step depends on it, and it is
+/// the one of the reference implementation.
+const fn negative(number: u32) -> Config {
+    config(
+        Strategy::Fast { step: number + 1 },
+        [19, 13, 6],
+        [21, 16],
+        Effort::Least,
+    )
+}
+
 const fn rows(row: u32, depth: u32, lazy: u32) -> Strategy {
     Strategy::Rows { row, depth, lazy }
 }
@@ -160,8 +196,18 @@ const fn rows(row: u32, depth: u32, lazy: u32) -> Strategy {
 /// strategy come the logarithms of the window and of the table, the bytes
 /// of the hash, and the logarithms of the segment and of its history.
 const CONFIGS: [Config; 12] = [
-    config(Strategy::Fast, [19, 14, 7], [21, 17], Effort::Fast),
-    config(Strategy::Fast, [20, 16, 6], [21, 19], Effort::Fast),
+    config(
+        Strategy::Fast { step: 2 },
+        [19, 14, 7],
+        [21, 17],
+        Effort::Fast,
+    ),
+    config(
+        Strategy::Fast { step: 2 },
+        [20, 16, 6],
+        [21, 19],
+        Effort::Fast,
+    ),
     config(
         Strategy::Double { short: 16 },
         [21, 17, 5],

@@ -77,7 +77,10 @@ impl Literals {
             out.push(literals[0]);
             return true;
         }
-        if n < CODED_MIN || (effort < Effort::Best && looks_random(literals)) {
+        if n < CODED_MIN
+            || effort == Effort::Least
+            || (effort < Effort::Best && looks_random(literals))
+        {
             return false;
         }
         let one = n < FOUR_STREAMS || (effort == Effort::Best && n <= ONE_STREAM_MAX);
@@ -224,7 +227,7 @@ fn limits(n: usize, least: u32, effort: Effort) -> (u32, u32) {
     let usual = (n - 1).ilog2().saturating_sub(1).max(least + 1);
     let usual = usual.min(BITS_MAX);
     match effort {
-        Effort::Fast => (usual, usual),
+        Effort::Least | Effort::Fast => (usual, usual),
         Effort::Normal => (usual - 1, usual),
         Effort::Best => (least, BITS_MAX),
     }
@@ -355,8 +358,21 @@ mod tests {
     }
 
     #[test]
+    fn the_least_effort_has_no_code() {
+        let mut random = Random(4);
+        for n in SIZES {
+            let literals = skewed(&mut random, n, 3);
+            let equal = n > 1 && literals[1..] == literals[..n - 1];
+            let mut out = Vec::new();
+            let mut writer = Literals::new();
+            assert_eq!(writer.compress(&mut out, &literals, Effort::Least), equal);
+            assert_eq!(out.is_empty(), !equal);
+        }
+    }
+
+    #[test]
     fn equal_literals() {
-        for effort in EFFORTS {
+        for effort in EFFORTS.into_iter().chain([Effort::Least]) {
             for n in SIZES {
                 let literals = vec![b'a'; n];
                 let mut writer = Literals::new();

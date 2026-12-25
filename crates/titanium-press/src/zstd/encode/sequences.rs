@@ -224,7 +224,7 @@ fn logs(n: u32, used: u32, log_max: u32, effort: Effort) -> core::ops::RangeIncl
     let least = LOG_MIN.max(32 - (used - 1).leading_zeros());
     let usual = log2(n - 1).saturating_sub(2).clamp(least, log_max);
     match effort {
-        Effort::Fast => usual..=usual,
+        Effort::Least | Effort::Fast => usual..=usual,
         Effort::Normal => usual..=(usual + 1).min(log_max),
         Effort::Best => least..=log_max,
     }

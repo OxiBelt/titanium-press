@@ -8,6 +8,7 @@ use titanium_press::zstd::{self, DecodeOptions, Level};
 
 use crate::input::Input;
 use crate::split;
+use crate::zstd_roundtrip::LEVELS;
 
 /// The most bytes of the frames, or of the data for one, in the input.
 const MAX_FRAMES: usize = 1 << 16;
@@ -39,7 +40,7 @@ const MAX_COUNT: usize = 256;
 /// 128 on the size of the output, 64 bytes fewer and up to 63 more), a mode
 /// byte (bit 0: compress the data; bit 1: corrupt it; bit 2: truncate it;
 /// bit 3: append a copy; bit 4: with a checksum; bit 5: with a frame size;
-/// bit 6: with flushes even so), the level (byte modulo 12, plus one), a
+/// bit 6: with flushes even so), the level (byte modulo 16), a
 /// repeat count (byte, plus one), the piece sizes between flushes (8-bit
 /// length-prefixed field), three corruptions, each a 16-bit position and a
 /// byte to XOR, a 16-bit truncation length, the frame size if there is one
@@ -50,7 +51,7 @@ pub fn zstd_parallel(data: &[u8]) {
     let threads = NonZeroUsize::MIN.saturating_add(input.choose(4) + 1);
     let limit = input.byte();
     let mode = input.byte();
-    let level = Level::new(input.choose(12) as i32 + 1).unwrap();
+    let level = Level::new(*input.pick(&LEVELS)).unwrap();
     let repeat = usize::from(input.byte()) + 1;
     let sizes = input.short_field();
     let corruptions: [(u16, u8); 3] = std::array::from_fn(|_| (input.u16(), input.byte()));
