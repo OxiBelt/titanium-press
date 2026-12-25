@@ -11,7 +11,7 @@ decodes raw DEFLATE (`deflate::inflate` and the streaming
 levels 0 to 9 (`deflate::deflate`, `zlib::compress`, `gzip::compress` and
 the streaming `Deflater` and `Encoder`s). It decodes Zstandard
 (`zstd::decompress` and the streaming `zstd::Decoder`) and encodes it at
-levels 1 to 12 and below 0 (`zstd::compress` and the streaming
+levels 1 to 15 and below 0 (`zstd::compress` and the streaming
 `zstd::Encoder`). It decodes and encodes Brotli, at levels 0 to 11
 (`brotli::decompress`, `brotli::compress` and the streaming
 `brotli::Decoder` and `brotli::Encoder`). It decodes xz files

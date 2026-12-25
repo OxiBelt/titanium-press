@@ -7,6 +7,7 @@
 
 mod bits;
 mod block;
+mod blocks;
 mod double;
 mod fast;
 mod fse;
@@ -15,11 +16,15 @@ mod level;
 mod literals;
 mod matches;
 mod one_shot;
+mod optimal;
+mod pairs;
+mod prices;
 mod rows;
 mod segment;
 mod sequences;
 #[cfg(test)]
 mod spec;
+mod split;
 mod stream;
 
 use core::num::NonZeroU64;

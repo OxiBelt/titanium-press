@@ -120,7 +120,7 @@ impl<const N: usize> Rows<N> {
 
     /// Inserts every position before `at`.
     #[inline(always)]
-    fn catch_up<const BYTES: u32>(&mut self, data: &[u8], at: usize) {
+    pub(super) fn catch_up<const BYTES: u32>(&mut self, data: &[u8], at: usize) {
         while self.next < at {
             self.expect::<BYTES>(data, self.next + AHEAD);
             let place = self.place::<BYTES>(data, self.next);
@@ -137,16 +137,18 @@ impl<const N: usize> Rows<N> {
         prefetch(&self.positions[row]);
     }
 
-    /// The longest match for the bytes at `at`, among at most `depth`
-    /// candidates.
+    /// Inserts `at` and puts earlier positions that may have the same bytes
+    /// into `candidates`, the latest first: at most `depth`, and none before
+    /// `low`. Returns their number.
     #[inline(always)]
-    fn search<const BYTES: u32>(
+    pub(super) fn visit<const BYTES: u32>(
         &mut self,
         data: &[u8],
         at: usize,
         low: usize,
         depth: u32,
-    ) -> Match {
+        candidates: &mut [u32; N],
+    ) -> usize {
         self.catch_up::<BYTES>(data, at);
         self.expect::<BYTES>(data, at + AHEAD);
         let place = self.place::<BYTES>(data, at);
@@ -163,7 +165,6 @@ impl<const N: usize> Rows<N> {
             (mask >> head | mask << (N as u32 - head)) & ((1 << (N % 64)) - 1)
         };
         let positions = &self.positions[row];
-        let mut candidates = [0; N];
         let mut count = 0;
         while mask != 0 && count < depth as usize {
             let slot = (mask.trailing_zeros() + head) as usize & (N - 1);
@@ -179,8 +180,23 @@ impl<const N: usize> Rows<N> {
         }
         self.insert(place, at);
         self.next = at + 1;
+        count.min(N)
+    }
+
+    /// The longest match for the bytes at `at`, among at most `depth`
+    /// candidates.
+    #[inline(always)]
+    fn search<const BYTES: u32>(
+        &mut self,
+        data: &[u8],
+        at: usize,
+        low: usize,
+        depth: u32,
+    ) -> Match {
+        let mut candidates = [0; N];
+        let count = self.visit::<BYTES>(data, at, low, depth, &mut candidates);
         let mut best = Match { len: 3, offset: 0 };
-        for &earlier in &candidates[..count.min(N)] {
+        for &earlier in &candidates[..count] {
             let earlier = earlier as usize;
             // It has to be longer than the best one so far.
             let tail = best.len - 3;

@@ -16,7 +16,7 @@ use titanium_press::zstd::{
 
 fn levels() -> impl Iterator<Item = Level> {
     let fast = [-131_072, -1000, -50, -7, -2, -1];
-    fast.into_iter().chain(1..=12).filter_map(Level::new)
+    fast.into_iter().chain(1..=15).filter_map(Level::new)
 }
 
 fn decode(frame: &[u8]) -> Vec<u8> {
@@ -100,14 +100,15 @@ fn every_level_round_trips() {
 
 #[test]
 fn numbers_of_levels() {
-    for number in [-131_072, -131_071, -1, 1, 12] {
+    for number in [-131_072, -131_071, -1, 1, 15] {
         assert_eq!(Level::new(number).map(Level::get), Some(number));
     }
-    for number in [i32::MIN, -131_073, 0, 13, i32::MAX] {
+    for number in [i32::MIN, -131_073, 0, 16, i32::MAX] {
         assert_eq!(Level::new(number), None);
     }
     assert_eq!(Level::MIN.get(), -131_072);
     assert!(Level::MIN < Level::FASTEST && Level::FASTEST < Level::DEFAULT);
+    assert_eq!(Level::BEST.get(), 15);
 }
 
 #[test]
@@ -119,9 +120,21 @@ fn lower_levels_make_larger_frames() {
 }
 
 #[test]
+fn higher_levels_make_smaller_frames() {
+    let mut input = text(300_000, 5);
+    input.extend(noise(100_000));
+    input.extend(text(700_000, 6));
+    let sizes = [3, 9, 12, 13, 15].map(|level| compress(&input, Level::new(level).unwrap()).len());
+    assert!(sizes.is_sorted_by(|a, b| a > b), "{sizes:?}");
+    // The parse for the fewest bits makes the difference.
+    assert!(sizes[3] < sizes[2] - sizes[2] / 100, "{sizes:?}");
+}
+
+#[test]
 fn short_inputs() {
     let data = mixed(3_000);
-    for level in [-300, -4, -1, 1, 3, 5, 8, 11, 12].map(|level| Level::new(level).unwrap()) {
+    for level in [-300, -4, -1, 1, 3, 5, 8, 11, 12, 13, 15].map(|level| Level::new(level).unwrap())
+    {
         for len in (0..70).chain([100, 255, 256, 257, 1000, 3000]) {
             for input in [&data[..len], &data[data.len() - len..], &[7; 3000][..len]] {
                 let frame = compress(input, level);
@@ -137,11 +150,14 @@ fn short_inputs() {
 #[test]
 fn splits_do_not_change_the_output() {
     let input = mixed(600_000);
-    for level in [-3, 1, 4, 6].map(|level| Level::new(level).unwrap()) {
+    for level in [-3, 1, 4, 6, 14].map(|level| Level::new(level).unwrap()) {
         let whole = stream(Encoder::new(level), &input, &[input.len()]);
         assert!(decode(&whole) == input);
-        // The same blocks as in one call, after another header.
-        assert!(blocks(&compress(&input, level)) == blocks(&whole));
+        if level.get() <= 9 {
+            // The same blocks as in one call, after another header. At the
+            // levels above, a call makes smaller tables for this input.
+            assert!(blocks(&compress(&input, level)) == blocks(&whole));
+        }
         for lens in [
             &[1, 5_000][..],
             &[131_072],
@@ -170,7 +186,13 @@ fn segments_go_on_with_their_history() {
 #[test]
 fn a_flush_gives_all_input_so_far() {
     let input = mixed(300_000);
-    let mut encoder = Encoder::new(Level::DEFAULT);
+    for level in [Level::DEFAULT, Level::BEST] {
+        flushes(&input, level);
+    }
+}
+
+fn flushes(input: &[u8], level: Level) {
+    let mut encoder = Encoder::new(level);
     let (mut frame, mut at) = (Vec::new(), 0);
     encoder.flush(&mut frame);
     assert!(frame.is_empty());
@@ -189,6 +211,25 @@ fn a_flush_gives_all_input_so_far() {
     }
     encoder.finish(&mut frame);
     assert!(decode(&frame) == input[..at]);
+}
+
+#[test]
+fn short_messages_with_a_flush_each() {
+    let input = text(200_000, 9);
+    let size = |level: i32| {
+        let mut encoder = Encoder::new(Level::new(level).unwrap());
+        let mut frame = Vec::new();
+        for message in input.chunks(300) {
+            encoder.write(message, &mut frame);
+            encoder.flush(&mut frame);
+        }
+        encoder.finish(&mut frame);
+        assert!(decode(&frame) == input);
+        frame.len()
+    };
+    // A message says little about the prices of the next one.
+    let sizes = [12, 13, 15].map(size);
+    assert!(sizes.is_sorted_by(|a, b| a > b), "{sizes:?}");
 }
 
 /// The options for frames of `size` bytes.

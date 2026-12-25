@@ -355,11 +355,11 @@ upper limit of its own. The code is in `decode/frames` and `decode/crew`.
 
 `zstd::Encoder` takes the input in pieces and `zstd::compress` as a whole.
 Both write one frame, or several if asked ([below](#several-frames)), in
-blocks of 128 KiB, at a `Level` from 1 to 12 or below 0. The modules, in
-`encode`:
+blocks of 128 KiB, or shorter ones from level 13 on, at a `Level` from 1 to
+15 or below 0. The modules, in `encode`:
 
-- `level`: the settings of each level. Those of the match finders are like
-  the ones of the reference implementation.
+- `level`: the settings of each level. Those of the match finders up to
+  level 12 are like the ones of the reference implementation.
 - `fast` and `double`: the parsers of levels 1 to 4. They look up the last
   position of a hash, or of two, and take the first match. The levels below
   0 use `fast` with longer steps: level -5 skips 4 more positions than level
@@ -371,6 +371,12 @@ blocks of 128 KiB, at a `Level` from 1 to 12 or below 0. The modules, in
   positions in a row is taken. On x86-64 the encoder asks the processor in
   advance for the rows and candidates that it will need; that hint is all
   that `zstd/prefetch/x86_64.rs` does.
+- `pairs`: finds the matches for levels 13 to 15, at every position of a
+  block. One set of rows is for matches of 5 bytes and more, and one for
+  those of 8, which it finds much farther back.
+- `optimal` and `prices`: the parser of these levels
+  ([below](#optimal-parsing)).
+- `blocks` and `split`: go from its drafts to blocks.
 - `matches`: what the parsers share, and the literals, sequences and last
   offsets that they produce.
 - `block`, `literals`, `sequences`, `huffman`, `fse` and `bits`: write a
@@ -378,12 +384,33 @@ blocks of 128 KiB, at a `Level` from 1 to 12 or below 0. The modules, in
   saves more than its description takes, compared to the last one and the
   predefined one. A block that does not get smaller is stored.
 
+### Optimal parsing
+
+From level 13 on, the encoder knows all matches of a block that could be of
+use: for each position the nearest one of every length that was found. It
+chooses among them, and among the last three offsets, what takes the fewest
+bits. `optimal` goes over the positions in order, and to each one it keeps
+the cheapest way, whose last step is a literal or a match.
+
+What a literal, a length or an offset costs depends on how often it occurs in
+the block, which is known only after the parse. So `prices` takes the numbers
+from the draft of the 128 KiB before. At the start of a segment there is none.
+There the encoder makes a first draft with a rough guess, only for the numbers
+of the second one. After a `flush` a draft can be very short. Then the numbers
+of those before it still count, for as much as is missing to a full one.
+
+Where the data changes, new codes can save more than their description takes.
+So `split` looks at the tokens of a draft about every 4 KiB, adds up the
+entropy of what is between any two of these places, and chooses the blocks
+with the smallest sum. All arithmetic is with integers, so every machine
+makes the same choices.
+
 ### Segments
 
 After every segment of the input the encoder starts over: it forgets the
 tables and the last offsets of the blocks before, and all input but the
 last part of it, the history of the segment. Segments are 2 MiB long at
-levels up to 8 and 4 MiB above, with a history of 64 KiB to 2 MiB. So the
+levels up to 8 and 4 MiB above, with a history of 64 KiB to 4 MiB. So the
 blocks of a segment depend only on the segment and its history, and several
 threads can write segments that join to exactly the output of one thread.
 
