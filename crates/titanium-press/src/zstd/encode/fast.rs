@@ -6,6 +6,9 @@
 //! is in the table, and which ones are depends on the matches before. So that
 //! a segment does not depend on the ones before, the table is made anew from
 //! the history at its start.
+//!
+//! Kernels for some processors ([`crate::accel`], family `ZstdEncode`) do
+//! the same as the portable code, with the same table.
 
 use alloc::vec::Vec;
 
@@ -13,11 +16,47 @@ use super::matches::{
     FOUND_MIN, Found, LOAD, Parse, common, common_before, hash, load_u32, load_u64, repeat,
 };
 
+use crate::accel::{self, Backend, Candidate};
+
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    not(titanium_press_force_soft)
+))]
+mod x86_64;
+
+#[cfg(test)]
+mod tests;
+
 /// Every how many positions of the history go into the table.
 const STEP: usize = 3;
 
 /// After so many bytes without a match, the steps get longer.
 const STEPS: usize = 128;
+
+/// The kernels of [`Fast::parse`], the best first.
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    not(titanium_press_force_soft)
+))]
+const CANDIDATES: &[Candidate<Kernel>] = &x86_64::CANDIDATES;
+/// The kernels of [`Fast::parse`], the best first.
+#[cfg(not(all(
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    not(titanium_press_force_soft)
+)))]
+const CANDIDATES: &[Candidate<Kernel>] = &[];
+
+/// A kernel: [`Fast::parse`], given the number of bytes for a hash. If it
+/// returns `false`, it has done nothing.
+type Kernel = fn(&mut Fast, u32, &[u8], usize, usize, &mut Parse) -> bool;
+
+/// The backend of [`Fast::parse`] now ([`crate::accel`]).
+pub(crate) fn backend() -> Backend {
+    accel::select(CANDIDATES).map_or(Backend::PORTABLE, |(backend, _)| backend)
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct Fast {
@@ -29,8 +68,9 @@ pub(super) struct Fast {
 
 impl Fast {
     /// A table with `1 << log` entries, for a parser that starts with steps
-    /// of `step` positions.
+    /// of `step` positions, at least 2.
     pub(super) fn new(log: u32, step: u32) -> Self {
+        debug_assert!(step >= 2);
         Self {
             table: alloc::vec![0; 1 << log],
             log,
@@ -55,6 +95,21 @@ impl Fast {
 
     /// Parses the block `data[start..]`. Matches start at `low` or later.
     pub(super) fn parse<const BYTES: u32>(
+        &mut self,
+        data: &[u8],
+        start: usize,
+        low: usize,
+        parse: &mut Parse,
+    ) {
+        let done = accel::select(CANDIDATES)
+            .is_some_and(|(_, kernel)| kernel(self, BYTES, data, start, low, parse));
+        if !done {
+            self.portable::<BYTES>(data, start, low, parse);
+        }
+    }
+
+    /// [`parse`](Self::parse) in portable code.
+    fn portable<const BYTES: u32>(
         &mut self,
         data: &[u8],
         start: usize,

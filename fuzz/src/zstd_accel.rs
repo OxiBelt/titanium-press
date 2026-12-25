@@ -1,5 +1,5 @@
-//! `zstd_accel`: the accelerated backends of the Zstandard decoder against
-//! the portable code.
+//! `zstd_accel`: the accelerated backends of the Zstandard encoder and
+//! decoder against the portable code.
 
 use titanium_press::accel::{self, Policy};
 use titanium_press::deflate::{DecodeError, Progress};
@@ -33,16 +33,16 @@ impl Decode for Mixed {
     }
 }
 
-/// Decodes a Zstandard stream under the portable policy, with every kind of
-/// acceleration allowed, without SIMD and without the dedicated
-/// instructions (`policies::POLICIES`), and checks that every policy gives
-/// the output or the error of the portable code, as does a
+/// Compresses data from the input under every policy, and checks that this
+/// gives the same bytes. Decodes a Zstandard stream under the portable
+/// policy, with every kind of acceleration allowed, without SIMD and without
+/// the dedicated instructions (`policies::POLICIES`), and checks that every
+/// policy gives the output or the error of the portable code, as does a
 /// [`zstd::Decoder`] fed fuzzed input pieces and output slices under a
 /// policy that changes on every call.
 ///
-/// The stream is the input itself, or data from the input (with copies,
-/// see `inflate_accel::source`) compressed by titanium-press, then
-/// optionally corrupted and truncated.
+/// The stream is the input itself, or that compressed data (with copies, see
+/// `inflate_accel::source`), optionally corrupted and truncated.
 ///
 /// Input: a mode byte (bit 0: compress the data; bit 1: corrupt it; bit 2:
 /// truncate it), the level (byte modulo 16, one of `zstd_roundtrip::LEVELS`),
@@ -78,7 +78,15 @@ pub fn zstd_accel(data: &[u8]) {
         rest.to_vec()
     } else {
         accel::set_policy(Policy::PORTABLE);
-        let mut stream = zstd::compress(&source(rest), level);
+        let source = source(rest);
+        let mut stream = zstd::compress(&source, level);
+        for policy in &POLICIES[1..] {
+            accel::set_policy(*policy);
+            assert!(
+                zstd::compress(&source, level) == stream,
+                "compressed under {policy:?} differs"
+            );
+        }
         if mode & 2 != 0 {
             for &(at, x) in &corruptions {
                 let len = stream.len();

@@ -24,6 +24,7 @@ mod stream;
 
 use core::num::NonZeroU64;
 
+pub(crate) use fast::backend;
 pub use level::Level;
 pub use one_shot::{compress, compress_with};
 #[cfg(feature = "std")]

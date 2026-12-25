@@ -144,11 +144,20 @@ pub enum Family {
     /// The loop of the Zstandard decoder that decodes and copies matches, for
     /// blocks that are decoded one after the other.
     ZstdDecode,
+    /// The match search of the Zstandard encoder at the levels 1 and 2 and at
+    /// those below 0.
+    ZstdEncode,
 }
 
 impl Family {
     /// Every family.
-    pub const ALL: [Self; 4] = [Self::Crc32, Self::Adler32, Self::Inflate, Self::ZstdDecode];
+    pub const ALL: [Self; 5] = [
+        Self::Crc32,
+        Self::Adler32,
+        Self::Inflate,
+        Self::ZstdDecode,
+        Self::ZstdEncode,
+    ];
 }
 
 /// A backend: the portable code or a kernel for some processor features.
@@ -212,6 +221,7 @@ pub fn backend(family: Family) -> Backend {
         Family::Adler32 => crate::checksum::adler32_backend(),
         Family::Inflate => crate::deflate::inflate_backend(),
         Family::ZstdDecode => crate::zstd::decode_backend(),
+        Family::ZstdEncode => crate::zstd::encode_backend(),
     }
 }
 
