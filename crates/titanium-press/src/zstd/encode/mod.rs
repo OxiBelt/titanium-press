@@ -10,6 +10,7 @@ mod block;
 mod blocks;
 mod double;
 mod fast;
+mod forest;
 mod fse;
 mod huffman;
 mod level;
