@@ -161,6 +161,13 @@ impl Short {
         }
     }
 
+    /// Finds the same matches as another one from now on.
+    pub(super) fn copy_from(&mut self, other: &Self) {
+        self.two.copy_from_slice(&other.two[..]);
+        self.three.copy_from_slice(&other.three[..]);
+        (self.offset, self.next) = (other.offset, other.next);
+    }
+
     #[inline(always)]
     fn slots(bytes: [u8; 4]) -> (usize, usize) {
         let bytes = u32::from_le_bytes(bytes);

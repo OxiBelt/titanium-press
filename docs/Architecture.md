@@ -673,6 +673,17 @@ only the last step has to:
    optimal parser come from a dry run over the last 32 KiB before the
    segment. And the parser does not know the latest distances, so no token
    repeats one of them until the segment itself has set it.
+
+   A dry run can mislead: the parser takes what is cheap in its model, and
+   the model learns only from what the parser takes. A new model takes every
+   literal for 8 bits. In the digits of hashes there is a match of a few
+   bytes nearly everywhere. It costs less than its bytes would as such
+   literals, but more than they really would, 4 bits each, and the parser
+   never finds that out. So there is a second dry run if the segment has at
+   least 128 KiB and the one before it 32 KiB. The model of that run has
+   learned the 32 KiB as literals, and in the first half its parser passes
+   over the matches of 4 to 7 bytes that go back to data before the 32 KiB.
+   The parser that makes the second half smaller goes on with the segment.
 3. *Code.* The tokens are coded one segment after the other, with the
    probabilities and distances that the encoder really has by then
    (`encode/range.rs`). No state starts over at the end of a segment. This

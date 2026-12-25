@@ -369,9 +369,10 @@ impl Encoder {
 
     /// Appends what a decoder needs to decode all input so far. That makes
     /// the stream longer than without the call: by about 10 bytes at the
-    /// levels 0 to 3, and by 15 to 200 at the others, more the longer the
-    /// last call is ago. With a [`block_size`](EncodeOptions::block_size),
-    /// this ends the block.
+    /// levels 0 to 3, and by 15 to 200 for most data at the others, more the
+    /// longer the last call is ago. Lists of hashes and the like can take
+    /// some thousand bytes more there. With a
+    /// [`block_size`](EncodeOptions::block_size), this ends the block.
     pub fn flush(&mut self, output: &mut Vec<u8>) {
         self.start_stream(output);
         while self.waiting() > 0 {
