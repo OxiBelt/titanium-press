@@ -22,7 +22,7 @@ use crate::load;
 
 const USAGE: &str = "usage: titanium-press-bench --threads N[,N]... \
     [--format gzip|zstd|brotli|xz|bzip2] [--levels L[,L]...] \
-    [--frame-sizes N[,N]...] [--rounds N] PATH...";
+    [--frame-sizes N[,N]...] [--block-budgets N[,N]...] [--rounds N] PATH...";
 
 /// The functions of a format that are measured, and what a thread keeps
 /// from unit to unit.
@@ -39,6 +39,14 @@ trait Codec: Default {
     /// one if that is zero. `None` if the format has no such option.
     fn with_frame_size(level: Self::Level, size: u64) -> Option<Self::Level> {
         let _ = (level, size);
+        None
+    }
+
+    /// `level` with a budget for more blocks, in ten-thousandths of the
+    /// output, or without one if that is zero. `None` if the format has no
+    /// such option.
+    fn with_block_budget(level: Self::Level, budget: u16) -> Option<Self::Level> {
+        let _ = (level, budget);
         None
     }
 
@@ -79,6 +87,7 @@ struct Plan {
     levels: Option<Vec<usize>>,
     /// To be compared at each level.
     frame_sizes: Vec<usize>,
+    block_budgets: Vec<usize>,
     rounds: usize,
     paths: Vec<String>,
 }
@@ -90,6 +99,7 @@ pub(crate) fn run() {
         threads: Vec::new(),
         levels: None,
         frame_sizes: Vec::new(),
+        block_budgets: Vec::new(),
         rounds: 5,
         paths: Vec::new(),
     };
@@ -100,6 +110,7 @@ pub(crate) fn run() {
             "--format" => format = args.next().or_else(|| usage()),
             "--levels" => plan.levels = Some(numbers(args.next())),
             "--frame-sizes" => plan.frame_sizes = numbers(args.next()),
+            "--block-budgets" => plan.block_budgets = numbers(args.next()),
             "--rounds" => plan.rounds = numbers(args.next())[0].max(1),
             _ if arg.starts_with("--") => usage(),
             _ => plan.paths.push(arg),
@@ -161,19 +172,34 @@ impl Plan {
                 let Some(level) = number.try_into().ok().and_then(C::level) else {
                     usage()
                 };
-                let suffix = format!(" level {number}");
-                if self.frame_sizes.is_empty() {
-                    self.level::<C>(&name, &data, level, &suffix);
-                }
-                for &size in &self.frame_sizes {
-                    let Some(level) = C::with_frame_size(level, size as u64) else {
-                        usage()
-                    };
-                    let suffix = format!("{suffix} frames {size}");
+                for (level, option) in self.variants::<C>(level) {
+                    let suffix = format!(" level {number}{option}");
                     self.level::<C>(&name, &data, level, &suffix);
                 }
             }
         }
+    }
+
+    /// `level` with each of the options that are to be compared, and the
+    /// names of these.
+    fn variants<C: Codec>(&self, level: C::Level) -> Vec<(C::Level, String)> {
+        let frames = self.frame_sizes.iter().map(|&size| {
+            let level = C::with_frame_size(level, size as u64);
+            (level, format!(" frames {size}"))
+        });
+        let budgets = self.block_budgets.iter().map(|&budget| {
+            let budget = budget.try_into().ok();
+            let level = budget.and_then(|budget| C::with_block_budget(level, budget));
+            (level, format!(" budget {}", budget.unwrap_or(0)))
+        });
+        let mut variants = Vec::new();
+        for (level, name) in frames.chain(budgets) {
+            variants.push((level.unwrap_or_else(|| usage()), name));
+        }
+        if variants.is_empty() {
+            variants.push((level, String::new()));
+        }
+        variants
     }
 
     /// Both directions for `data` at `level`. The names of the operations

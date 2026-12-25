@@ -156,7 +156,9 @@ many bytes of input. Zero makes a single frame, as without the option.
 An xz stream can be decoded on several threads only from one block to the
 next. By default the encoder starts one after 48 times the dictionary size,
 which is 384 MiB at level 6, so shorter inputs are decoded on one thread.
-To measure the decoder, pass a file with more blocks, such as one of
+`--block-budgets 0,10,50` compares streams with more blocks, which may cost so
+many ten-thousandths of the output. Zero stands for the default. To measure
+the decoder on other blocks, pass a file of another encoder, such as one of
 `xz -T0` or `xz --block-size=4MiB`.
 
 ## LZ4

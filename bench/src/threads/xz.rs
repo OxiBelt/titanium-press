@@ -1,10 +1,11 @@
 //! xz: the units have the length of the encoder's segments, and each of
 //! them is a stream of its own.
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU16, NonZeroUsize};
 
 use titanium_press::xz::{
-    DecodeOptions, Level, compress, compress_parallel, decompress, decompress_parallel,
+    DecodeOptions, EncodeOptions, Level, compress_parallel_with, compress_with, decompress,
+    decompress_parallel,
 };
 
 use super::Codec;
@@ -15,16 +16,28 @@ pub(super) struct Xz;
 impl Codec for Xz {
     const EXTENSION: &'static str = "xz";
     const LEVELS: &'static [usize] = &[1, 6];
-    type Level = Level;
+    type Level = EncodeOptions;
 
-    fn level(level: u8) -> Option<Level> {
-        Level::new(level)
+    fn level(level: u8) -> Option<EncodeOptions> {
+        let level = Level::new(level)?;
+        Some(EncodeOptions {
+            level,
+            ..EncodeOptions::default()
+        })
     }
 
-    fn compress(data: &[u8], level: Level, threads: Option<NonZeroUsize>) -> Vec<u8> {
+    fn with_block_budget(options: EncodeOptions, budget: u16) -> Option<EncodeOptions> {
+        let block_budget = NonZeroU16::new(budget);
+        Some(EncodeOptions {
+            block_budget,
+            ..options
+        })
+    }
+
+    fn compress(data: &[u8], options: EncodeOptions, threads: Option<NonZeroUsize>) -> Vec<u8> {
         match threads {
-            Some(threads) => compress_parallel(data, level, threads),
-            None => compress(data, level),
+            Some(threads) => compress_parallel_with(data, &options, threads),
+            None => compress_with(data, &options),
         }
     }
 
@@ -37,12 +50,12 @@ impl Codec for Xz {
         .expect("decode the stream")
     }
 
-    fn unit(_: Level) -> usize {
+    fn unit(_: EncodeOptions) -> usize {
         1 << 20
     }
 
-    fn compress_unit(&mut self, _: &[u8], unit: &[u8], level: Level) -> Vec<u8> {
-        compress(unit, level)
+    fn compress_unit(&mut self, _: &[u8], unit: &[u8], options: EncodeOptions) -> Vec<u8> {
+        compress_with(unit, &options)
     }
 
     fn decompress_unit(&mut self, stream: &[u8], _: usize) -> Vec<u8> {
