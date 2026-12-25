@@ -23,7 +23,7 @@ impl Codec for Zstd {
     type Level = EncodeOptions;
 
     fn level(level: u8) -> Option<EncodeOptions> {
-        Level::new(level).map(EncodeOptions::from)
+        Level::new(level.into()).map(EncodeOptions::from)
     }
 
     fn with_frame_size(options: EncodeOptions, size: u64) -> Option<EncodeOptions> {

@@ -50,7 +50,7 @@ pub fn zstd_parallel(data: &[u8]) {
     let threads = NonZeroUsize::MIN.saturating_add(input.choose(4) + 1);
     let limit = input.byte();
     let mode = input.byte();
-    let level = Level::new(input.choose(12) as u8 + 1).unwrap();
+    let level = Level::new(input.choose(12) as i32 + 1).unwrap();
     let repeat = usize::from(input.byte()) + 1;
     let sizes = input.short_field();
     let corruptions: [(u16, u8); 3] = std::array::from_fn(|_| (input.u16(), input.byte()));

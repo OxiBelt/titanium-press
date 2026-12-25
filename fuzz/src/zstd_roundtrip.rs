@@ -36,7 +36,7 @@ const MAX_FRAMES: usize = 64;
 /// that there are at most 64 frames), then the data.
 pub fn zstd_roundtrip(data: &[u8]) {
     let mut input = Input::new(data);
-    let level = Level::new(input.choose(12) as u8 + 1).unwrap();
+    let level = Level::new(input.choose(12) as i32 + 1).unwrap();
     let flags = input.byte();
     let (checksum, flushes) = (flags & 1 != 0, flags & 2 != 0);
     let repeat = input.choose(8) + 1;
