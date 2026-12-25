@@ -132,17 +132,18 @@ zstd, and 1 and 9 for bzip2. Those of zstd may be below 0, such as
 `compressed` is the size of the stream. `call_ms` is the median time of one
 call, `call_best_ms` the least. The time ends when the output is there: that
 to free it is not included.
-`apart_ms` is the same work on as many threads without a joint: they
-compress units of the input, or decode a stream for each, and keep what
-they get. A unit is a segment for gzip, brotli and xz, 1 MiB, and for zstd,
-2 MiB or from level 9 on 4 MiB, and as much input as fits into one block for
-bzip2. For brotli and xz each is a stream of its own, whose encoder does not
-know the data before it and so has less to search. This time shows how far
-the machine itself scales, for instance with two threads per core. The
-difference of the two is what one stream costs: for `compress` to divide the
-input and to join the output, for `decompress` to find the places to start at
-and, for gzip and zstd, to decode without the data before them and to fill
-that in later. Both include the start of the threads.
+`apart_ms` is the same work on as many threads without a joint: they compress
+units of the input, or decode a stream for each, and keep what they get. A
+unit is a segment for gzip, brotli and xz, 1 MiB, and for zstd, 2 MiB, or 4
+MiB at levels 9 to 15 and 1 MiB at 16 to 19, and as much input as fits into
+one block for bzip2. For zstd levels from 16 on, a thread has seen only its
+own units, so it has less to search. For brotli and xz each is a stream of its
+own, whose encoder does not know the data before it and so has less to search.
+This time shows how far the machine itself scales, for instance with two
+threads per core. The difference of the two is what one stream costs: for
+`compress` to divide the input and to join the output, for `decompress` to
+find the places to start at and, for gzip and zstd, to decode without the data
+before them and to fill that in later. Both include the start of the threads.
 
 Brotli streams can be decoded on several threads only from one stripe to the
 next. The encoder starts one after every 16 MiB of input at levels 0 to 4, 32
