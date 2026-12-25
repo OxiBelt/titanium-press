@@ -3,7 +3,7 @@
 mod data;
 mod seeds;
 
-use std::num::{NonZeroU64, NonZeroUsize};
+use std::num::{NonZeroU16, NonZeroU64, NonZeroUsize};
 
 use titanium_press::deflate::Status;
 use titanium_press::xz::{self, Check, DecodeOptions, EncodeOptions, Level};
@@ -40,7 +40,8 @@ fn most(level: Level) -> u64 {
 ///   streaming;
 /// - the output does not depend on the number of threads;
 /// - after each flush, the output so far decodes to all the data so far;
-/// - without flushes, the output does not depend on the pieces.
+/// - without flushes, the output does not depend on the pieces, but it is
+///   that without a block budget, for which the encoder would need all data.
 ///
 /// The data can be much longer than the input (see `data::Step`), and with
 /// `--cfg fuzzing`, as `cargo fuzz` builds it, the library works with far
@@ -48,22 +49,24 @@ fn most(level: Level) -> u64 {
 /// where these end.
 ///
 /// Input: the level (a byte that chooses one of `LEVELS`), the integrity
-/// check (byte modulo 4), the block size (byte modulo 4: 0 and 1 for none, 2
-/// for two bytes that give it, less one, 3 for the largest), the number of
-/// threads (byte modulo 4, plus one), the pieces (8-bit length-prefixed
-/// field of 16 bits each: `FLUSH`, `TAKE` and the length), then the steps
-/// that make the data.
+/// check (byte modulo 4), the blocks (byte modulo 4: 0 for the default, 1
+/// for two bytes that give a budget, 2 for two bytes that give a size, less
+/// one, 3 for the largest size), the number of threads (byte modulo 4, plus
+/// one), the pieces (8-bit length-prefixed field of 16 bits each: `FLUSH`,
+/// `TAKE` and the length), then the steps that make the data.
 pub fn xz_encode(data: &[u8]) {
     let mut input = Input::new(data);
-    let options = EncodeOptions {
+    let mut options = EncodeOptions {
         level: Level::new(*input.pick(&LEVELS)).unwrap(),
         check: *input.pick(&[Check::Crc64, Check::Crc32, Check::Sha256, Check::None]),
-        block_size: match input.choose(4) {
-            0 | 1 => None,
-            2 => NonZeroU64::new(1 + u64::from(input.u16())),
-            _ => Some(NonZeroU64::MAX),
-        },
+        ..EncodeOptions::default()
     };
+    match input.choose(4) {
+        0 => {}
+        1 => options.block_budget = NonZeroU16::new(input.u16()),
+        2 => options.block_size = NonZeroU64::new(1 + u64::from(input.u16())),
+        _ => options.block_size = Some(NonZeroU64::MAX),
+    }
     let threads = NonZeroUsize::MIN.saturating_add(input.choose(4));
     let pieces = input.short_field();
     let block = options.block_size.map_or(u64::MAX, NonZeroU64::get);
@@ -117,8 +120,13 @@ pub fn xz_encode(data: &[u8]) {
     let status = feed(&mut decoder, &stream[fed..], &mut decoded);
     assert_eq!(status, Status::Done);
     assert!(decoded == data, "{options:?}: other data in pieces");
+    // The encoder cannot use a budget, as it never has all the data.
+    let expected = match options.block_budget.take() {
+        Some(_) => xz::compress_with(&data, &options),
+        None => whole,
+    };
     assert!(
-        flushed || stream == whole,
+        flushed || stream == expected,
         "{options:?}: the output depends on the pieces"
     );
 }

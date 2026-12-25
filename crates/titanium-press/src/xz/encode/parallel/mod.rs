@@ -62,7 +62,10 @@ const AHEAD: usize = 4;
 /// Compresses `input` on up to `threads` threads into the stream that
 /// [`super::compress_with`] makes of it.
 pub(super) fn compress(input: &[u8], options: &EncodeOptions, threads: usize) -> Vec<u8> {
-    let plan = Plan::new(input, options, SEGMENT);
+    let plan = match options.chosen_blocks(input, threads) {
+        Some(blocks) => Plan::with_blocks(input, blocks, SEGMENT),
+        None => Plan::new(input, options, SEGMENT),
+    };
     let threads = threads.min(plan.count.saturating_mul(THREADS_PER_SEGMENT));
     compress_with(plan, options, threads, |state| {
         let shared = Shared {

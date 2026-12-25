@@ -6,7 +6,7 @@
 
 mod common;
 
-use std::num::NonZeroU64;
+use std::num::{NonZeroU16, NonZeroU64};
 
 use common::xz::random::Rng;
 use common::{drive, text};
@@ -28,6 +28,13 @@ fn options(level: u8) -> EncodeOptions {
 fn blocks(level: u8, size: u64) -> EncodeOptions {
     EncodeOptions {
         block_size: NonZeroU64::new(size),
+        ..options(level)
+    }
+}
+
+fn budget(level: u8, budget: u16) -> EncodeOptions {
+    EncodeOptions {
+        block_budget: NonZeroU16::new(budget),
         ..options(level)
     }
 }
@@ -270,6 +277,78 @@ fn a_long_input_gets_several_blocks() {
         let output = titanium_press::xz::compress_parallel(&data, Level::FASTEST, threads);
         assert!(output == stream);
     }
+}
+
+/// Data that repeats an eighth of a MiB, so that a cut inside it costs that.
+fn repeating(units: usize, seed: u64) -> Vec<u8> {
+    random(SEGMENT / 8, seed).repeat(8 * units)
+}
+
+#[test]
+fn a_budget_puts_new_blocks_where_the_data_changes() {
+    let parts = [repeating(3, 30), repeating(1, 31), repeating(2, 32)];
+    let mut data = parts.concat();
+    data.extend(&parts[2][..5000]);
+    for level in [0, 4] {
+        let plain = round_trip(&data, &options(level));
+        let options = EncodeOptions {
+            check: Check::Sha256,
+            ..budget(level, 200)
+        };
+        let stream = round_trip(&data, &options);
+        let lens = [3 * SEGMENT, SEGMENT, 2 * SEGMENT + 5000];
+        assert_eq!(block_sizes(&stream, 32), lens);
+        assert!(stream.len() < plain.len() + plain.len() / 100);
+        #[cfg(feature = "std")]
+        for threads in [2, 5, 16] {
+            use titanium_press::xz::{compress_parallel_with, decompress_parallel};
+            let threads = std::num::NonZeroUsize::new(threads).unwrap();
+            let output = compress_parallel_with(&data, &options, threads);
+            assert!(output == stream, "level {level} on {threads}");
+            let output = decompress_parallel(&stream, &DecodeOptions::default(), threads);
+            assert!(output.as_deref() == Ok(&data), "level {level} on {threads}");
+        }
+    }
+}
+
+/// Where nothing can be cut for it, a budget changes nothing. Nor does it if
+/// the options give a size, or if the encoder does not have all the data.
+#[test]
+fn a_budget_may_change_nothing() {
+    let data = [repeating(2, 33), random(1000, 34)].concat();
+    let plain = compress(&data, Level::FASTEST);
+    for len in [0, 1, SEGMENT, data.len()] {
+        let stream = round_trip(&data[..len], &budget(0, 50));
+        assert!(stream == compress(&data[..len], Level::FASTEST), "{len}");
+    }
+    let blocks = blocks(0, 1_500_000);
+    let both = EncodeOptions {
+        block_budget: NonZeroU16::new(50),
+        ..blocks
+    };
+    assert!(compress_with(&data, &both) == compress_with(&data, &blocks));
+    let budget = budget(0, u16::MAX);
+    assert!(compress_with(&data, &budget) != plain);
+    assert!(in_pieces(&data, &[700_000], &budget) == plain);
+}
+
+/// A long input gets several blocks even if the budget is too small for
+/// them, but where they cost the least.
+#[test]
+fn a_budget_makes_no_block_longer() {
+    let part = |len: usize, seed| {
+        let mut data = vec![0; len];
+        let part = random(20_000, seed);
+        for place in data.chunks_mut(200_000) {
+            let len = place.len().min(part.len());
+            place[..len].copy_from_slice(&part[..len]);
+        }
+        data
+    };
+    let lens = [9 << 20, 19 << 20];
+    let data = [part(lens[0], 35), part(lens[1], 36)].concat();
+    let stream = round_trip(&data, &budget(0, 1));
+    assert_eq!(block_sizes(&stream, 8), lens);
 }
 
 #[test]

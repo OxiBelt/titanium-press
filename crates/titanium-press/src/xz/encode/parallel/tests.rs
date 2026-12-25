@@ -14,6 +14,7 @@ fn options(level: u8, block_size: u64, check: Check) -> EncodeOptions {
     EncodeOptions {
         level: Level::new(level).unwrap(),
         block_size: NonZeroU64::new(block_size),
+        block_budget: None,
         check,
     }
 }

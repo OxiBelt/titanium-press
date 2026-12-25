@@ -1,5 +1,6 @@
 //! The xz encoder.
 
+mod blocks;
 mod chains;
 mod container;
 mod fast;
@@ -18,9 +19,9 @@ mod segment;
 mod trees;
 
 use alloc::vec::Vec;
-use core::num::NonZeroU64;
 #[cfg(feature = "std")]
 use core::num::NonZeroUsize;
+use core::num::{NonZeroU16, NonZeroU64};
 
 pub use level::Level;
 
@@ -69,6 +70,33 @@ pub struct EncodeOptions {
     /// says how long it is, so that `xz -d -T0` can use several threads as
     /// well.
     pub block_size: Option<NonZeroU64>,
+    /// How much longer more blocks may make the output, in ten-thousandths:
+    /// 10 for 0.1%.
+    ///
+    /// Several threads can decode a stream only if it has several blocks.
+    /// With a budget, the encoder looks for the places where a new block
+    /// costs the least, such as those between the files of an archive, and
+    /// makes the longest block as short as the budget allows. No block gets
+    /// longer than without one. The encoder only estimates what a block
+    /// costs. Most outputs get longer by about half of the budget, but some
+    /// by more than all of it: random words by up to four times as much, and
+    /// data that comes again and again with a changed byte in every nine by
+    /// up to twelve times.
+    ///
+    /// Inputs of several hundred MB often have enough such places. At the
+    /// default level and with a budget of 10, 16 threads decode archives of
+    /// that size three to seven times as fast as one, and with 50 six to
+    /// twelve times. Shorter inputs gain less. Most of up to 50 MB stay in
+    /// one block at this level, as a second one costs more than the budget.
+    /// If there are several, the header of each says how long it is, as with
+    /// a [`block_size`](Self::block_size).
+    ///
+    /// The encoder needs the whole input for this. So only [`compress_with`]
+    /// and [`compress_parallel_with`] do it, unless the options have a size
+    /// for the blocks as well. They first read the input once. On one thread
+    /// that adds one or two percent to the time at the default level, about
+    /// ten at the fastest ones, and more if there is little to encode.
+    pub block_budget: Option<NonZeroU16>,
 }
 
 impl EncodeOptions {
@@ -83,8 +111,22 @@ impl EncodeOptions {
         }
     }
 
-    /// The settings of a stream, where `whole` is the size of the input if
-    /// it is small and known: nothing is prepared for more data than that.
+    /// The blocks of `input` if the options have a budget for them, and if
+    /// there are several.
+    fn chosen_blocks<'a>(&self, input: &'a [u8], threads: usize) -> Option<Vec<&'a [u8]>> {
+        let budget = self.block_budget?.get();
+        if self.block_size.is_some() || input.len() <= SEGMENT {
+            return None;
+        }
+        let window = self.level.settings().dictionary as usize;
+        let longest = self.block_bytes() as usize;
+        let blocks = blocks::choose(input, window, budget, longest, threads);
+        (blocks.len() > 1).then_some(blocks)
+    }
+
+    /// The settings of a stream, where `whole` is the size of the longest
+    /// block, or of an input that is small, if it is known: nothing is
+    /// prepared for more data than that.
     fn settings(&self, whole: Option<usize>) -> (Settings, u8) {
         let mut settings = self.level.settings();
         let most = settings.dictionary.min(self.block_bytes());
@@ -219,15 +261,29 @@ pub fn compress_with(input: &[u8], options: &EncodeOptions) -> Vec<u8> {
     let mut out = Vec::new();
     let mut writer = Writer::new(options);
     stream_header(options.check, &mut out);
-    if !input.is_empty() {
-        let whole = (input.len() <= SEGMENT).then_some(input.len());
-        let (settings, dictionary) = options.settings(whole);
-        writer.dictionary = dictionary;
-        let blocks = input.chunks(options.block_bytes() as usize);
-        writer.blocks(&mut Serial::new(), settings, blocks, &mut out);
+    let chosen = options.chosen_blocks(input, 1);
+    let whole = match &chosen {
+        Some(blocks) => longest(blocks),
+        None => (input.len() <= SEGMENT).then_some(input.len()),
+    };
+    let (settings, dictionary) = options.settings(whole);
+    writer.dictionary = dictionary;
+    writer.sizes |= chosen.is_some();
+    let mut serial = Serial::new();
+    match chosen {
+        Some(blocks) => writer.blocks(&mut serial, settings, blocks, &mut out),
+        None => {
+            let blocks = input.chunks(options.block_bytes() as usize);
+            writer.blocks(&mut serial, settings, blocks, &mut out);
+        }
     }
     writer.records.finish(options.check, &mut out);
     out
+}
+
+/// The length of the longest of `blocks`.
+fn longest(blocks: &[&[u8]]) -> Option<usize> {
+    blocks.iter().map(|block| block.len()).max()
 }
 
 /// Compresses `input` into an xz stream in one call on up to `threads`
@@ -281,7 +337,8 @@ pub fn compress_parallel_with(
 ///
 /// It takes the input in pieces of any size; the output does not depend on
 /// how the input is split. Without [`flush`](Self::flush), it is that of
-/// [`compress_with`] for the whole input.
+/// [`compress_with`] for the whole input, but a
+/// [`block_budget`](EncodeOptions::block_budget) changes nothing here.
 ///
 /// The encoder holds back a little more than 1 MiB of input, and with a
 /// [`block_size`](EncodeOptions::block_size) the output of a block until
