@@ -71,7 +71,7 @@ fn frames_of_all_sizes() {
         let frame = compress(&data[..len], Level::DEFAULT);
         assert!(decode(&frame, &options).unwrap() == data[..len], "{len}");
     }
-    for level in [1, 6, 9] {
+    for level in [-20, -1, 1, 6, 9] {
         let frame = compress(&data, Level::new(level).unwrap());
         assert!(decode(&frame, &options).unwrap() == data, "{level}");
     }

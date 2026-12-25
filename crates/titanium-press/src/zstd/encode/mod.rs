@@ -92,6 +92,9 @@ pub(crate) struct Sequence {
 /// How much time to spend on making a block smaller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Effort {
+    /// As [`Fast`](Self::Fast), but literals stay as they are, unless all of
+    /// them are equal.
+    Least,
     /// One size of each new table, the usual one for the number of codes.
     Fast,
     /// Two sizes of each new table.

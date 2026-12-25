@@ -120,7 +120,7 @@ mod tests {
     use super::super::spec::{self, Random, next_offset};
     use super::*;
 
-    const EFFORTS: [Effort; 3] = [Effort::Fast, Effort::Normal, Effort::Best];
+    const EFFORTS: [Effort; 4] = [Effort::Least, Effort::Fast, Effort::Normal, Effort::Best];
 
     /// A simple parse of `data[start..end]`: its literals and sequences.
     fn parse(

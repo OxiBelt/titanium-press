@@ -947,7 +947,7 @@ fn zstd_parallel() -> Vec<Vec<u8>> {
         // The same with a frame size (32), and some with flushes (64).
         let mode = 32 + [1, 17, 9, 65, 19, 5][usize::from(i % 6)];
         let limit = [0, 0, 191, 0, 60, 0][usize::from(i % 6)];
-        let mut seed = vec![i, limit, mode, i, i];
+        let mut seed = vec![i, limit, mode, i + 4, i];
         put_short_field(&mut seed, &[200; 100][..50 * usize::from(i % 3)]);
         seed.extend_from_slice(&[0x50, 0, 0x10, 90, 0x00, 0x81, 2, 3, 4, 0x20, 0x00]);
         // From 1 to 60 KiB, where a job has at least 8.

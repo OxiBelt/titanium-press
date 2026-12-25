@@ -2,9 +2,10 @@
 //! each hash.
 //!
 //! It takes the first match it finds, and moves on faster the longer it has
-//! found none. Not every position is in the table, and which ones are
-//! depends on the matches before. So that a segment does not depend on the
-//! ones before, the table is made anew from the history at its start.
+//! found none. The levels below 0 start with longer steps. Not every position
+//! is in the table, and which ones are depends on the matches before. So that
+//! a segment does not depend on the ones before, the table is made anew from
+//! the history at its start.
 
 use alloc::vec::Vec;
 
@@ -22,14 +23,18 @@ const STEPS: usize = 128;
 pub(super) struct Fast {
     table: Vec<u32>,
     log: u32,
+    /// How far it is from one pair of positions to the next one, at first.
+    step: usize,
 }
 
 impl Fast {
-    /// A table with `1 << log` entries.
-    pub(super) fn new(log: u32) -> Self {
+    /// A table with `1 << log` entries, for a parser that starts with steps
+    /// of `step` positions.
+    pub(super) fn new(log: u32, step: u32) -> Self {
         Self {
             table: alloc::vec![0; 1 << log],
             log,
+            step: step as usize,
         }
     }
 
@@ -99,9 +104,9 @@ impl Fast {
         // The steps are over two positions at a time, `at` and the next one.
         // What is needed for the ones after them is loaded before it is
         // known that they are.
-        let mut step = 2;
+        let mut step = self.step;
         let mut longer = at + (STEPS << 1);
-        if at + 3 >= limit {
+        if at + step + 1 >= limit {
             return None;
         }
         let mut words = [load_u64(data, at), load_u64(data, at + 1)];

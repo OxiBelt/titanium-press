@@ -355,12 +355,16 @@ upper limit of its own. The code is in `decode/frames` and `decode/crew`.
 
 `zstd::Encoder` takes the input in pieces and `zstd::compress` as a whole.
 Both write one frame, or several if asked ([below](#several-frames)), in
-blocks of 128 KiB, at a `Level` from 1 to 12. The modules, in `encode`:
+blocks of 128 KiB, at a `Level` from 1 to 12 or below 0. The modules, in
+`encode`:
 
 - `level`: the settings of each level. Those of the match finders are like
   the ones of the reference implementation.
 - `fast` and `double`: the parsers of levels 1 to 4. They look up the last
-  position of a hash, or of two, and take the first match.
+  position of a hash, or of two, and take the first match. The levels below
+  0 use `fast` with longer steps: level -5 skips 4 more positions than level
+  1 from one pair to the next. They also write literals without a Huffman
+  code, which saves time in both directions.
 - `rows`: the parser of levels 5 to 12. Each hash has a row of its last 15,
   31 or 63 positions, with a byte of the hash for each, so one comparison
   of vectors tells which ones are worth a look. The best match of a few
@@ -379,11 +383,11 @@ blocks of 128 KiB, at a `Level` from 1 to 12. The modules, in `encode`:
 After every segment of the input the encoder starts over: it forgets the
 tables and the last offsets of the blocks before, and all input but the
 last part of it, the history of the segment. Segments are 2 MiB long at
-levels 1 to 8 and 4 MiB above, with a history of 128 KiB to 2 MiB. So the
+levels up to 8 and 4 MiB above, with a history of 64 KiB to 2 MiB. So the
 blocks of a segment depend only on the segment and its history, and several
 threads can write segments that join to exactly the output of one thread.
 
-The match finders of levels 1 to 4 take note of only some positions, which
+The match finders of levels up to 4 take note of only some positions, which
 ones depends on the matches before. So a segment starts with a table that
 is made from its history alone, which takes a few percent of the time. The
 rows of the higher levels have every position. There the positions of the

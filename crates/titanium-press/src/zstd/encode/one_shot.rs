@@ -7,10 +7,9 @@ use core::ops::Range;
 
 use super::level::{Config, Level};
 use super::segment::Segments;
-use super::{EncodeOptions, frame_limit};
+use super::{Effort, EncodeOptions, frame_limit};
 #[cfg(feature = "std")]
 use crate::deflate::parallel::{Piece, join_jobs};
-#[cfg(feature = "std")]
 use crate::zstd::frame::{BLOCK_HEADER, BLOCK_MAX, FRAME_HEADER};
 
 /// Compresses `input` into one frame.
@@ -60,7 +59,7 @@ pub fn compress_with(input: &[u8], options: &EncodeOptions) -> Vec<u8> {
 /// which is the calling one.
 ///
 /// The result is the same as that of [`compress`]. A thread compresses whole
-/// segments of the input, of 2 MiB at levels 1 to 8 and of 4 MiB above. So a
+/// segments of the input, of 2 MiB at levels up to 8 and of 4 MiB above. So a
 /// shorter input uses one thread only, and one of many segments keeps any
 /// number of threads busy. Each thread needs the memory of an encoder, up to
 /// about 45 MiB at level 12, and that of the output it is working on, which
@@ -125,7 +124,13 @@ impl Frames {
     }
 
     fn compress(&self, input: &[u8]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(input.len() / 2 + 64);
+        let capacity = match self.config.effort {
+            // Without a code for the literals, the output is often longer
+            // than half of the input.
+            Effort::Least => self.most(input.len()),
+            _ => input.len() / 2,
+        };
+        let mut out = Vec::with_capacity(capacity.saturating_add(64));
         self.encode(&mut None, input, 0..input.len(), &mut out);
         out
     }
@@ -216,7 +221,6 @@ impl Frames {
 
     /// The most bytes that `len` bytes of input become: raw blocks, which are
     /// full ones but for the last of each frame.
-    #[cfg(feature = "std")]
     fn most(&self, len: usize) -> usize {
         let frames = len.div_ceil(self.size).max(1);
         let blocks = len / BLOCK_MAX.min(self.config.segment) + frames;
@@ -317,6 +321,10 @@ mod tests {
                 let input = &noise[..len];
                 let output = frames.compress(input);
                 assert!(output.len() <= frames.most(len), "{size} {len}");
+                // The levels below 0 make that room at once.
+                let config = Level::new(-1).unwrap().config();
+                let output = Frames { config, size }.compress(input);
+                assert!(output.capacity() <= frames.most(len) + 64);
             }
         }
     }

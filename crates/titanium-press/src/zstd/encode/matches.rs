@@ -75,6 +75,15 @@ pub(super) fn common_before(
 ) -> usize {
     let most = most.min(earlier - low);
     let mut len = 0;
+    // How many bytes are the same is hard to foresee, so there is no branch
+    // for each of them.
+    if earlier >= 8 {
+        let difference = load_u64(data, earlier - 8) ^ load_u64(data, at - 8);
+        len = (difference.leading_zeros() / 8) as usize;
+        if len < 8 || most <= 8 {
+            return len.min(most);
+        }
+    }
     while len < most && data[earlier - len - 1] == data[at - len - 1] {
         len += 1;
     }
@@ -239,6 +248,21 @@ mod tests {
         assert_eq!(common_before(&data, 20, 50, 0, 50), 9);
         assert_eq!(common_before(&data, 20, 50, 0, 5), 5);
         assert_eq!(common_before(&data, 20, 50, 17, 50), 3);
+        for differs in 0..30 {
+            let mut data = vec![7; 100];
+            data[differs] = 8;
+            for (earlier, low) in [(30, 0), (30, 25), (9, 0), (8, 0), (7, 0), (4, 4)] {
+                for most in [0, 1, 7, 8, 9, 40] {
+                    let same = if differs < earlier {
+                        earlier - differs - 1
+                    } else {
+                        earlier
+                    };
+                    let len = same.min(earlier - low).min(most);
+                    assert_eq!(common_before(&data, earlier, 50, low, most), len);
+                }
+            }
+        }
     }
 
     #[test]

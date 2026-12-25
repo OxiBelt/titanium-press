@@ -6,7 +6,7 @@
 //! with a [`Dictionary`] need it again.
 //!
 //! [`compress`] encodes a whole input into one frame, and [`Encoder`] input
-//! that comes in pieces, at a [`Level`] from 1 to 12. With a
+//! that comes in pieces, at a [`Level`] from 1 to 12 or below 0. With a
 //! [`frame_size`](EncodeOptions::frame_size), [`compress_with`] and the
 //! encoder start a new frame after so much input, for decoders that can use
 //! several threads then.

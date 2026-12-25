@@ -30,7 +30,7 @@ impl Finder {
     fn new(config: &Config) -> Self {
         let table = config.table;
         match config.strategy {
-            Strategy::Fast => Self::Fast(Fast::new(table)),
+            Strategy::Fast { step } => Self::Fast(Fast::new(table, step)),
             Strategy::Double { short } => Self::Double(Double::new(table, short)),
             Strategy::Rows { row: 4, .. } => Self::Rows16(Rows::new(table)),
             Strategy::Rows { row: 5, .. } => Self::Rows32(Rows::new(table)),
@@ -45,6 +45,7 @@ impl Finder {
         match self {
             Self::Fast(finder) => match config.bytes {
                 7 => finder.start::<7>(data, start),
+                5 => finder.start::<5>(data, start),
                 _ => finder.start::<6>(data, start),
             },
             Self::Double(finder) => finder.start::<5>(data, start),
@@ -63,6 +64,7 @@ impl Finder {
         match self {
             Self::Fast(finder) => match config.bytes {
                 7 => finder.parse::<7>(data, start, low, parse),
+                5 => finder.parse::<5>(data, start, low, parse),
                 _ => finder.parse::<6>(data, start, low, parse),
             },
             Self::Double(finder) => finder.parse::<5>(data, start, low, parse),
@@ -200,7 +202,8 @@ pub(super) mod tests {
 
     /// The levels with segments of 50,000 bytes and a smaller window.
     pub(crate) fn configs() -> impl Iterator<Item = Config> {
-        (1..=12).filter_map(Level::new).map(|level| Config {
+        let levels = [-200, -7, -1].into_iter().chain(1..=12);
+        levels.filter_map(Level::new).map(|level| Config {
             segment: 50_000,
             history: 20_000,
             window: 15,

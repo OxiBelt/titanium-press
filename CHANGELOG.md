@@ -6,6 +6,10 @@ published crate of the workspace (docs/Maintenance.md#releases).
 
 ## Unreleased
 
+- `titanium-press`: `zstd::Level` has the levels below 0 of the reference
+  implementation, down to -131072. They are faster than level 1 and make
+  larger output: level -5 is like `zstd --fast=5`. So the number of a level
+  is an `i32` now.
 - `titanium-press`: `xz::EncodeOptions` has a `block_budget`, a share of the
   output for more blocks, so that decoders can work on several at the same
   time. The encoder looks for the places where a new block costs the least

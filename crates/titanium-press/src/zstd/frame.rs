@@ -12,7 +12,6 @@ pub(crate) const BLOCK_MAX: usize = 128 << 10;
 pub(crate) const BLOCK_HEADER: usize = 3;
 
 /// The most bytes of a frame header that [`Frame::write_header`] writes.
-#[cfg(feature = "std")]
 pub(crate) const FRAME_HEADER: usize = 14;
 
 /// The magic number of a frame.

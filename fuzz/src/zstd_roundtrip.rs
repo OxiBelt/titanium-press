@@ -12,6 +12,9 @@ use crate::split;
 /// starts over after every 16 KiB.
 const MAX_DATA: usize = 1 << 16;
 
+/// The levels, of which a byte of the input chooses one.
+pub(crate) const LEVELS: [i32; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, -1, -2, -9, -200];
+
 /// The most frames that a run makes with a frame size.
 const MAX_FRAMES: usize = 64;
 
@@ -28,15 +31,15 @@ const MAX_FRAMES: usize = 64;
 ///   its part of the data;
 /// - several threads give the output of [`zstd::compress_with`].
 ///
-/// Input: the level (byte modulo 12, plus one), a byte with the flags for a
-/// checksum and for a flush after every third piece and, in two bits, the
-/// number of threads less one, then a flag for a frame size; a repeat count
+/// Input: the level (byte modulo 16, one of `LEVELS`), a byte with the flags
+/// for a checksum and for a flush after every third piece and, in two bits,
+/// the number of threads less one, then a flag for a frame size; a repeat count
 /// (byte modulo 8, plus one), the piece sizes (8-bit length-prefixed field),
 /// the frame size if there is one (16-bit, plus one, but at least so large
 /// that there are at most 64 frames), then the data.
 pub fn zstd_roundtrip(data: &[u8]) {
     let mut input = Input::new(data);
-    let level = Level::new(input.choose(12) as i32 + 1).unwrap();
+    let level = Level::new(*input.pick(&LEVELS)).unwrap();
     let flags = input.byte();
     let (checksum, flushes) = (flags & 1 != 0, flags & 2 != 0);
     let repeat = input.choose(8) + 1;
