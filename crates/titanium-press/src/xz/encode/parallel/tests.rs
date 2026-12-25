@@ -65,32 +65,47 @@ fn serial(data: &[u8], options: &EncodeOptions) -> Vec<u8> {
     chunks
 }
 
+/// Blocks of these lengths, and one with the rest.
+fn blocks<'a>(mut data: &'a [u8], lens: &[usize]) -> Vec<&'a [u8]> {
+    let mut blocks = Vec::new();
+    for &len in lens {
+        let (block, rest) = data.split_at(len);
+        blocks.push(block);
+        data = rest;
+    }
+    blocks.push(data);
+    blocks
+}
+
 #[test]
 fn any_order_of_the_tasks_gives_the_same_output() {
     let data = noisy(130_000);
-    for options in [
-        options(1, 0, Check::Crc64),
-        options(4, 0, Check::Crc32),
-        options(5, 70_000, Check::Sha256),
-        options(0, 40_000, Check::Sha256),
-        options(4, 7000, Check::Sha256),
-        options(4, SMALL as u64, Check::None),
+    for (options, lens) in [
+        (options(1, 0, Check::Crc64), &[][..]),
+        (options(4, 0, Check::Crc32), &[]),
+        (options(5, 70_000, Check::Sha256), &[]),
+        (options(0, 40_000, Check::Sha256), &[]),
+        (options(4, 7000, Check::Sha256), &[]),
+        (options(4, SMALL as u64, Check::None), &[]),
+        (options(1, 0, Check::Sha256), &[60_000, 20_000]),
+        (options(4, 0, Check::Crc64), &[20_000, 1, 91_000]),
     ] {
-        let one = compress_with(Plan::new(&data, &options, SMALL), &options, 1, |state| {
-            in_order(state, 1, 1)
-        });
+        let plan = || match lens {
+            [] => Plan::new(&data, &options, SMALL),
+            _ => Plan::with_blocks(&data, blocks(&data, lens), SMALL),
+        };
+        let one = compress_with(plan(), &options, 1, |state| in_order(state, 1, 1));
         let output = decompress(&one, &DecodeOptions::default()).unwrap();
         assert!(output == data);
-        if options.block_size.is_none() {
+        if options.block_size.is_none() && lens.is_empty() {
             let start = 12 + header_len(None);
             assert!(one[start..].starts_with(&serial(&data, &options)));
         }
         for (seed, threads) in (1..).zip([2, 3, 5, 9]) {
-            let plan = Plan::new(&data, &options, SMALL);
-            let some = compress_with(plan, &options, threads, |state| {
+            let some = compress_with(plan(), &options, threads, |state| {
                 in_order(state, threads, seed)
             });
-            assert!(some == one, "{options:?} {seed}");
+            assert!(some == one, "{options:?} {lens:?} {seed}");
         }
     }
 }
@@ -164,6 +179,21 @@ fn a_plan_divides_the_input() {
         }
         assert!(plan.spot(spots.len()).is_none());
     }
+    let plan = Plan::with_blocks(&data, blocks(&data, &[100, 400]), 300);
+    assert_eq!((plan.count, plan.longest), (5, Some(500)));
+    let spots = (0..5).filter_map(|number| plan.spot(number));
+    let spots = spots.map(|spot| (spot.data.len(), spot.start, spot.end));
+    assert_eq!(
+        spots.collect::<Vec<_>>(),
+        [
+            (100, 0, 100),
+            (400, 0, 300),
+            (400, 300, 400),
+            (500, 0, 300),
+            (500, 300, 500),
+        ]
+    );
+    assert!(plan.spot(5).is_none());
 }
 
 #[test]
@@ -183,8 +213,8 @@ fn output_without_room_is_added_at_the_end() {
             let mut out = Vec::new();
             stream_header(check, &mut out);
             out.resize(12 + room, 0);
-            let output = Output::new(&options, dictionary, 12, &mut out[12..]);
             let plan = Plan::new(&data, &options, SMALL);
+            let output = Output::new(check, plan.sizes, dictionary, 12, &mut out[12..]);
             let state = in_order(State::new(plan, &options, settings, output, 3), 3, 5);
             let (closed, hashes) = (state.output.close(), state.hashes);
             closed.finish(&hashes, &mut out);

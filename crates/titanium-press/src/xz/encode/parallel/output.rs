@@ -4,7 +4,6 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::mem;
 
-use super::super::EncodeOptions;
 use super::super::container::{Digest, Records, block_header, header_len};
 use super::Spot;
 use crate::xz::Check;
@@ -60,14 +59,15 @@ pub(super) struct Output<'a> {
 impl<'a> Output<'a> {
     /// The output behind the first `len` bytes, with room for some of it.
     pub(super) fn new(
-        options: &EncodeOptions,
+        check: Check,
+        sizes: bool,
         dictionary: u8,
         len: usize,
         room: &'a mut [u8],
     ) -> Self {
         Self {
-            check: options.check,
-            sizes: options.block_size.is_some(),
+            check,
+            sizes,
             dictionary,
             rest: room,
             len,
