@@ -165,9 +165,15 @@ impl Writer {
         self.records.add(self.header, self.written, check, size);
     }
 
-    /// Appends the blocks of `input`.
-    fn blocks(&mut self, serial: &mut Serial, settings: Settings, input: &[u8], out: &mut Vec<u8>) {
-        for block in input.chunks(self.options.block_bytes() as usize) {
+    /// Appends these blocks.
+    fn blocks<'a>(
+        &mut self,
+        serial: &mut Serial,
+        settings: Settings,
+        blocks: impl IntoIterator<Item = &'a [u8]>,
+        out: &mut Vec<u8>,
+    ) {
+        for block in blocks {
             serial.start_block(settings);
             self.start_block(out);
             let mut start = 0;
@@ -217,7 +223,8 @@ pub fn compress_with(input: &[u8], options: &EncodeOptions) -> Vec<u8> {
         let whole = (input.len() <= SEGMENT).then_some(input.len());
         let (settings, dictionary) = options.settings(whole);
         writer.dictionary = dictionary;
-        writer.blocks(&mut Serial::new(), settings, input, &mut out);
+        let blocks = input.chunks(options.block_bytes() as usize);
+        writer.blocks(&mut Serial::new(), settings, blocks, &mut out);
     }
     writer.records.finish(options.check, &mut out);
     out

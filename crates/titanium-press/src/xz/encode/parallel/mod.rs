@@ -90,20 +90,27 @@ fn compress_with<'a>(
     // and no time where the system hands out zeroed pages on demand. A
     // system that has less than that can still have enough for the output:
     // then the pieces wait for the end, where their sizes are known.
-    let room = zeroed(start + bound(plan.input.len(), options), threads);
+    let room = zeroed(start + bound(&plan, options), threads);
     let mut out = room.unwrap_or_else(|| vec![0; start]);
     out[..start].copy_from_slice(&header);
-    let (settings, dictionary) = options.settings(None);
-    let output = Output::new(options, dictionary, start, &mut out[start..]);
+    let (settings, dictionary) = options.settings(plan.longest);
+    let output = Output::new(
+        options.check,
+        plan.sizes,
+        dictionary,
+        start,
+        &mut out[start..],
+    );
     let state = run(State::new(plan, options, settings, output, threads));
     let (closed, hashes) = (state.output.close(), state.hashes);
     closed.finish(&hashes, &mut out);
     out
 }
 
-/// About the most bytes that an input of `len` bytes becomes.
-fn bound(len: usize, options: &EncodeOptions) -> usize {
-    let blocks = len / options.block_bytes() as usize + 1;
+/// About the most bytes that the input becomes.
+fn bound(plan: &Plan<'_>, options: &EncodeOptions) -> usize {
+    let len = plan.input.len();
+    let blocks = len / options.block_bytes() as usize + plan.blocks.len();
     len.saturating_add(len / 4096)
         .saturating_add(blocks.saturating_mul(64))
 }
@@ -113,13 +120,17 @@ struct Plan<'a> {
     input: &'a [u8],
     /// The length of the segments: [`SEGMENT`], but for tests.
     segment: usize,
-    /// The length of the blocks. Several small ones together count as one.
-    block: usize,
-    /// The segments of a block, and of the input.
-    per_block: usize,
+    /// The blocks and the number of the first segment of each. Several small
+    /// ones together count as one.
+    blocks: Vec<(&'a [u8], usize)>,
+    /// The number of segments.
     count: usize,
     /// Whether a segment has several blocks.
     small: bool,
+    /// Whether the headers of the blocks have their sizes.
+    sizes: bool,
+    /// The length of the longest block if the settings depend on it.
+    longest: Option<usize>,
 }
 
 /// A segment and the block that it is in.
@@ -132,30 +143,52 @@ struct Spot<'a> {
 }
 
 impl<'a> Plan<'a> {
+    /// With blocks of the size of the options.
     fn new(input: &'a [u8], options: &EncodeOptions, segment: usize) -> Self {
         let block = options.block_bytes() as usize;
         let small = block < segment;
-        let block = if small {
+        let len = if small {
             segment / block * block
         } else {
             block
         };
-        let per_block = block.div_ceil(segment);
-        let rest = (input.len() % block).div_ceil(segment);
+        Self {
+            small,
+            sizes: options.block_size.is_some(),
+            longest: None,
+            ..Self::with_blocks(input, input.chunks(len), segment)
+        }
+    }
+
+    /// With these blocks of `input`.
+    fn with_blocks(
+        input: &'a [u8],
+        blocks: impl IntoIterator<Item = &'a [u8]>,
+        segment: usize,
+    ) -> Self {
+        let mut count = 0;
+        let number = |block: &'a [u8]| {
+            let first = count;
+            count += block.len().div_ceil(segment);
+            (block, first)
+        };
+        let blocks: Vec<_> = blocks.into_iter().map(number).collect();
         Self {
             input,
             segment,
-            block,
-            per_block,
-            count: input.len() / block * per_block + rest,
-            small,
+            count,
+            small: false,
+            sizes: true,
+            longest: blocks.iter().map(|(block, _)| block.len()).max(),
+            blocks,
         }
     }
 
     /// The segment with this number, if there is one.
     fn spot(&self, number: usize) -> Option<Spot<'a>> {
-        let data = self.input.chunks(self.block).nth(number / self.per_block)?;
-        let start = number % self.per_block * self.segment;
+        let behind = self.blocks.partition_point(|&(_, first)| first <= number);
+        let &(data, first) = self.blocks.get(behind.checked_sub(1)?)?;
+        let start = (number - first) * self.segment;
         (start < data.len()).then(|| Spot {
             number,
             data,
@@ -692,7 +725,8 @@ impl<'a> State<'a> {
             let serial = local.serial.get_or_insert_with(Serial::new);
             let mut writer = Writer::new(&options);
             writer.dictionary = dictionary;
-            writer.blocks(serial, settings, spot.data, &mut chunks);
+            let blocks = spot.data.chunks(options.block_bytes() as usize);
+            writer.blocks(serial, settings, blocks, &mut chunks);
             Box::new(move |state| {
                 state.unparsed -= 1;
                 state.coded(Piece {
