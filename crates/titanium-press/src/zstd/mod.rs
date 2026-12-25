@@ -28,6 +28,7 @@ pub(crate) use decode::backend as decode_backend;
 pub use decode::decompress_parallel;
 pub use decode::{DecodeOptions, Decoder, decompress, decompress_with_dictionary};
 pub use dictionary::Dictionary;
+pub(crate) use encode::backend as encode_backend;
 pub use encode::{EncodeOptions, Encoder, EncoderBuilder, Level, compress, compress_with};
 #[cfg(feature = "std")]
 pub use encode::{compress_parallel, compress_parallel_with};

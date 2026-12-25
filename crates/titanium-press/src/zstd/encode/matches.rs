@@ -150,10 +150,10 @@ impl Offsets {
 #[derive(Clone, Debug)]
 pub(crate) struct Parse {
     /// The literals, and room for more.
-    bytes: Vec<u8>,
+    pub(super) bytes: Vec<u8>,
     /// The number of literals.
-    len: usize,
-    sequences: Vec<Sequence>,
+    pub(super) len: usize,
+    pub(super) sequences: Vec<Sequence>,
     pub(crate) offsets: Offsets,
 }
 

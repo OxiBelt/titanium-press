@@ -10,6 +10,9 @@ published crate of the workspace (docs/Maintenance.md#releases).
   implementation, down to -131072. They are faster than level 1 and make
   larger output: level -5 is like `zstd --fast=5`. So the number of a level
   is an `i32` now.
+- `titanium-press`: the Zstandard encoder is 3 to 10% faster at the levels
+  1, 2 and below 0 on x86-64 processors with BMI2, with the same output.
+  `accel::Family` has the new variant `ZstdEncode` for this kernel.
 - `titanium-press`: the Zstandard decoder is 15 to 30% faster on x86-64
   processors with BMI2 and SSSE3, for frames that one thread decodes, and
   more if the memory for the output was in use before.
