@@ -1,5 +1,7 @@
 //! Compression levels and the settings behind them.
 
+use crate::trees::Limits;
+
 /// An xz compression level, from 0 to 9.
 ///
 /// Higher levels remember more of the data and search harder for matches:
@@ -109,6 +111,17 @@ pub(super) struct Settings {
     pub(super) depth: u32,
     /// The length of a match that is taken without looking further.
     pub(super) nice: usize,
+}
+
+impl Settings {
+    /// The limits of the trees.
+    pub(super) const fn limits(self) -> Limits {
+        Limits {
+            window: self.dictionary,
+            depth: self.depth,
+            nice: self.nice,
+        }
+    }
 }
 
 /// The largest nice length of the levels that use trees.

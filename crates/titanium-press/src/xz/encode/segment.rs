@@ -4,11 +4,11 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
 use super::chains::{Chains, Index};
-use super::level::{Search, Settings};
+use super::level::{MAX_TREE_NICE, Search, Settings};
 use super::matches::Source;
 use super::parse::{Finder, Parsed, Parser, Run, WARM_UP};
 use super::range::{Carry, code_tokens, store};
-use super::trees::{Input, Layout, Lists, Order, Tree};
+use crate::trees::{Input, Layout, Lists, Tree};
 
 /// A block is divided into segments of this size, which are parsed on their
 /// own.
@@ -21,7 +21,7 @@ pub(super) const SEGMENT: usize = if cfg!(fuzzing) { 1 << 11 } else { 1 << 20 };
 
 /// How many bytes behind a segment must be there before it is compressed,
 /// unless the input ends: those that the trees read.
-pub(super) const LOOKAHEAD: usize = super::trees::TEXT;
+pub(super) const LOOKAHEAD: usize = MAX_TREE_NICE + 8;
 
 /// The data around a segment.
 #[derive(Clone, Copy)]
@@ -167,7 +167,7 @@ impl Serial {
         let input = Input {
             data: data.bytes,
             base: data.base,
-            settings: self.settings,
+            limits: self.settings.limits(),
             layout: self.layout,
             report: start,
             tail: end.saturating_sub(WARM_UP as u32).max(start),
@@ -178,7 +178,7 @@ impl Serial {
         for (part, tree) in self.trees.iter_mut().enumerate() {
             let positions = self.lists.order.positions(part);
             let list = &mut self.lists.parts[part];
-            self.lists.tails[part] = tree.insert(input, positions, list);
+            self.lists.tails[part] = tree.insert::<LOOKAHEAD, 1>(input, positions, list);
         }
     }
 }
@@ -195,32 +195,15 @@ pub(super) fn insert_end(data: Data<'_>, end: u32) -> u32 {
     }
 }
 
-impl Lists {
-    /// Sorts the positions from `found` to `to`, and makes room for the
-    /// lists of those from [`Input::report`] on.
-    pub(super) fn start(&mut self, layout: Layout, input: Input<'_>, found: u32, to: u32) {
-        let mut order = core::mem::take(&mut self.order);
-        Order::sort(&mut order, layout, input.data, input.base, found, to);
-        self.first = input.report;
-        self.end = order.end().max(input.report);
-        self.tail = input.tail;
-        self.order = order;
-        self.parts.resize_with(layout.parts(), Vec::new);
-        self.parts.iter_mut().for_each(Vec::clear);
-        self.tails.clear();
-        self.tails.resize(layout.parts(), 0);
-    }
-}
-
 #[cfg(test)]
 pub(super) mod tests {
     use super::super::Level;
     use super::super::maps::{HIGHEST, LOWEST, Map};
     use super::super::matches::REACH;
-    use super::super::matches::tests::sample;
     use super::super::model::{Model, Place, Token};
     use super::super::range::Reset;
     use super::*;
+    use crate::trees::tests::sample;
 
     /// Data with stretches that cannot be compressed.
     pub(in super::super) fn noisy(len: usize) -> Vec<u8> {

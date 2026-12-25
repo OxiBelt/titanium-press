@@ -16,7 +16,6 @@ mod parse;
 mod price;
 mod range;
 mod segment;
-mod trees;
 
 use alloc::vec::Vec;
 #[cfg(feature = "std")]

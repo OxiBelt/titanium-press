@@ -25,7 +25,7 @@ use super::matches::Source;
 use super::model::{Model, Place, Sink, Token};
 use super::optimal::{self, Optimal};
 use super::range::{Carry, MAX_STORED, code_tokens};
-use super::trees::{Lists, Reader};
+use crate::trees::{Lists, Reader};
 
 /// How far before a segment the dry run starts.
 pub(super) const WARM_UP: usize = if cfg!(fuzzing) { 1 << 9 } else { 1 << 15 };
