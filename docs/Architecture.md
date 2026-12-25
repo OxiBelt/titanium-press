@@ -661,7 +661,7 @@ through a block strictly in order. This one divides the work such that
 only the last step has to:
 
 1. *Search.* Levels 4 to 9 look for the matches at every position before
-   anything is chosen (`encode/trees.rs`). The positions are divided into
+   anything is chosen (`trees`). The positions are divided into
    classes by a hash of their first 4 bytes, each with a binary tree that is
    ordered by the strings and by age. A search sees no other class, and
    nothing that is farther back than the dictionary. The classes are dealt

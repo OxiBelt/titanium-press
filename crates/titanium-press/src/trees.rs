@@ -1,4 +1,5 @@
-//! Finds the matches at every position with binary trees.
+//! Finds the matches at every position with binary trees, for the encoders
+//! of xz and Zstandard.
 //!
 //! The positions are divided into classes by a hash of their first 4
 //! bytes, and each class has a tree. Its root is the latest position of the
@@ -14,14 +15,11 @@
 //! one of them fit into the cache of the processor.
 //!
 //! The search never depends on how the encoder uses the matches. And a
-//! tree holds nothing but the positions within the dictionary: one that
-//! began only a dictionary's size before a position finds the same there.
+//! tree holds nothing but the positions within the window: one that began
+//! only a window's size before a position finds the same there.
 
 use alloc::vec;
 use alloc::vec::Vec;
-
-use super::level::{MAX_TREE_NICE, Settings};
-use super::model::MIN_MATCH;
 
 /// Matches are found by trees from this length on.
 const TREE_MATCH: usize = 4;
@@ -32,8 +30,25 @@ const PART_NODES: usize = 1 << 15;
 /// The most parts: their numbers are bytes.
 const MAX_PARTS_LOG: u32 = 8;
 
-/// The bits of an entry in a list that hold the distance less one.
+/// The bits that hold the distance less one of a match in a single word.
 const DISTANCE_BITS: u32 = 26;
+
+/// The length that a match in a single word has if its other bits are 0.
+const WORD_MATCH: usize = 2;
+
+/// How far a search goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Limits {
+    /// The largest distance of a match, at most `1 << DISTANCE_BITS` if a
+    /// match takes a single word.
+    pub(crate) window: u32,
+    /// The most earlier positions that a search looks at.
+    pub(crate) depth: u32,
+    /// A search ends with a match of this length, and no match is longer. It
+    /// is at least 8 less than what a tree may read of a string, and at most
+    /// 65 if a match takes a single word.
+    pub(crate) nice: usize,
+}
 
 /// The hash of the first 4 bytes of a string, for a table with `1 << bits`
 /// entries.
@@ -44,14 +59,14 @@ fn hash(bytes: [u8; 4], bits: u32) -> u32 {
 
 /// Reads `N` bytes from `at` on.
 #[inline(always)]
-pub(super) fn read<const N: usize>(data: &[u8], at: usize) -> Option<[u8; N]> {
+pub(crate) fn read<const N: usize>(data: &[u8], at: usize) -> Option<[u8; N]> {
     data.get(at..)?.first_chunk().copied()
 }
 
 /// How many bytes the strings at `older` and `newer` have in common: at
 /// most `limit`, and at least `len`, which is known.
 #[inline(always)]
-pub(super) fn common(
+pub(crate) fn common(
     data: &[u8],
     older: usize,
     newer: usize,
@@ -79,7 +94,7 @@ pub(super) fn common(
 
 /// The size of the hash table and how it is divided.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Layout {
+pub(crate) struct Layout {
     /// The number of classes is 2 to this power.
     class_log: u32,
     /// The number of parts is 2 to this power.
@@ -89,7 +104,7 @@ pub(super) struct Layout {
 impl Layout {
     /// For blocks whose matches reach back at most `reach` bytes. The
     /// matches depend on this through the number of classes.
-    pub(super) fn new(reach: usize) -> Self {
+    pub(crate) fn new(reach: usize) -> Self {
         let log = reach.next_power_of_two().trailing_zeros();
         Self {
             class_log: log.saturating_sub(1).clamp(10, 23),
@@ -99,7 +114,7 @@ impl Layout {
 
     /// With enough parts for so many threads to work at the same time.
     #[cfg(feature = "std")]
-    pub(super) fn for_threads(self, threads: usize) -> Self {
+    pub(crate) fn for_threads(self, threads: usize) -> Self {
         let log = threads.saturating_mul(4).ilog2().min(MAX_PARTS_LOG);
         Self {
             parts_log: self.parts_log.max(log).min(self.class_log),
@@ -107,14 +122,14 @@ impl Layout {
         }
     }
 
-    pub(super) fn parts(self) -> usize {
+    pub(crate) fn parts(self) -> usize {
         1 << self.parts_log
     }
 }
 
 /// The positions of a segment, sorted by the part that has them.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Order {
+pub(crate) struct Order {
     /// The first position.
     first: u32,
     /// The part of each position from the first on.
@@ -129,7 +144,7 @@ impl Order {
     /// Sorts the positions from `first` to `end`. The first byte of `data`
     /// has the position `base`. Positions whose string is shorter than a
     /// match are left out.
-    pub(super) fn sort(&mut self, layout: Layout, data: &[u8], base: u32, first: u32, end: u32) {
+    pub(crate) fn sort(&mut self, layout: Layout, data: &[u8], base: u32, first: u32, end: u32) {
         let last = (base as usize + data.len()).saturating_sub(TREE_MATCH - 1);
         let end = (end as usize).min(last).max(first as usize) as u32;
         self.first = first;
@@ -167,12 +182,12 @@ impl Order {
     }
 
     /// The position after the last one.
-    pub(super) fn end(&self) -> u32 {
+    pub(crate) fn end(&self) -> u32 {
         self.first + self.part.len() as u32
     }
 
     /// The positions of a part.
-    pub(super) fn positions(&self, part: usize) -> &[u32] {
+    pub(crate) fn positions(&self, part: usize) -> &[u32] {
         let start = if part == 0 { 0 } else { self.ends[part - 1] };
         &self.positions[start as usize..self.ends[part] as usize]
     }
@@ -193,7 +208,7 @@ const FIRST_NODE: u32 = 1 << 31;
 
 /// The trees of the classes of one part.
 #[derive(Debug, Default)]
-pub(super) struct Tree {
+pub(crate) struct Tree {
     /// The root of each class.
     roots: Vec<u32>,
     /// A ring of the nodes, in the order of their positions.
@@ -201,22 +216,22 @@ pub(super) struct Tree {
     /// The number of the next node, and its place in the ring.
     next: u32,
     place: usize,
-    /// The number of a node such that all within the dictionary are later.
+    /// The number of a node such that all within the window are later.
     oldest: u32,
 }
 
 /// What [`Tree::insert`] needs to know of the data.
 #[derive(Clone, Copy)]
-pub(super) struct Input<'a> {
-    pub(super) data: &'a [u8],
+pub(crate) struct Input<'a> {
+    pub(crate) data: &'a [u8],
     /// The position of the first byte of the data.
-    pub(super) base: u32,
-    pub(super) settings: Settings,
-    pub(super) layout: Layout,
+    pub(crate) base: u32,
+    pub(crate) limits: Limits,
+    pub(crate) layout: Layout,
     /// Lists are made from this position on.
-    pub(super) report: u32,
+    pub(crate) report: u32,
     /// The position whose list the next segment needs first.
-    pub(super) tail: u32,
+    pub(crate) tail: u32,
 }
 
 /// The place in a ring of `len` nodes that is `age` before `place`.
@@ -229,22 +244,16 @@ fn before(place: usize, age: usize, len: usize) -> usize {
     }
 }
 
-/// How many bytes of a string a tree may read: a word from every byte on
-/// that it compares.
-pub(super) const TEXT: usize = MAX_TREE_NICE + 8;
-
-/// The bytes that a tree may read at a position.
-type Text = [u8; TEXT];
-
+/// The `N` bytes at `at`.
 #[inline(always)]
-fn text(data: &[u8], at: usize) -> Option<&Text> {
+fn text<const N: usize>(data: &[u8], at: usize) -> Option<&[u8; N]> {
     data.get(at..)?.first_chunk()
 }
 
 /// The bytes at `at`, with zeros after the end of the data.
 #[cold]
-fn padded_text(data: &[u8], at: usize) -> Text {
-    let mut text = [0; TEXT];
+fn padded_text<const N: usize>(data: &[u8], at: usize) -> [u8; N] {
+    let mut text = [0; N];
     for (to, from) in text.iter_mut().zip(&data[at..]) {
         *to = *from;
     }
@@ -254,19 +263,19 @@ fn padded_text(data: &[u8], at: usize) -> Text {
 /// The 8 bytes of a string from `at` on, the first one the highest. There
 /// must be so many.
 #[inline(always)]
-fn word(text: &Text, at: usize) -> u64 {
+fn word(text: &[u8], at: usize) -> u64 {
     read(text, at).map_or(0, u64::from_be_bytes)
 }
 
-/// The matches at a position: their number, and a word for each.
-struct Found {
+/// The matches at a position.
+struct Found<const TEXT: usize, const WORDS: usize> {
     count: usize,
-    words: [u32; MAX_TREE_NICE],
+    matches: [[u32; WORDS]; TEXT],
 }
 
 impl Tree {
     /// Forgets everything, for a table with this layout.
-    pub(super) fn reset(&mut self, layout: Layout) {
+    pub(crate) fn reset(&mut self, layout: Layout) {
         self.roots.clear();
         self.roots
             .resize(1 << (layout.class_log - layout.parts_log), 0);
@@ -279,10 +288,10 @@ impl Tree {
         self.nodes[before(self.place, age, self.nodes.len())]
     }
 
-    /// Makes room for `more` nodes besides those that are at most the
-    /// size of the dictionary before `position`.
-    fn make_room(&mut self, position: u32, dictionary: u32, more: usize) {
-        while self.oldest < self.next && position - self.node(self.oldest)[2] > dictionary {
+    /// Makes room for `more` nodes besides those that are at most the size
+    /// of the window before `position`.
+    fn make_room(&mut self, position: u32, window: u32, more: usize) {
+        while self.oldest < self.next && position - self.node(self.oldest)[2] > window {
             self.oldest += 1;
         }
         let live = (self.next - self.oldest) as usize;
@@ -297,10 +306,14 @@ impl Tree {
     }
 
     /// Adds the positions of this part, in order, and appends a list of
-    /// the matches at each of them to `lists`: their number, and then a
-    /// word for each, which [`unpack`] reads. Returns where the list of
-    /// the tail starts.
-    pub(super) fn insert(
+    /// the matches at each of them to `lists`: the number of words in it,
+    /// and then `WORDS` for each match, one that [`unpack`] reads or two,
+    /// the length and the distance less one. Returns where the list of the
+    /// tail starts.
+    ///
+    /// Reads up to `TEXT` bytes of a string: a word from every byte on that
+    /// it compares.
+    pub(crate) fn insert<const TEXT: usize, const WORDS: usize>(
         &mut self,
         input: Input<'_>,
         positions: &[u32],
@@ -309,11 +322,11 @@ impl Tree {
         let Some(&first) = positions.first() else {
             return lists.len();
         };
-        self.make_room(first, input.settings.dictionary, positions.len());
+        self.make_room(first, input.limits.window, positions.len());
         let mut tail = None;
-        let mut found = Found {
+        let mut found = Found::<TEXT, WORDS> {
             count: 0,
-            words: [0; MAX_TREE_NICE],
+            matches: [[0; WORDS]; TEXT],
         };
         for &position in positions {
             if position >= input.tail && tail.is_none() {
@@ -321,14 +334,14 @@ impl Tree {
             }
             let at = (position - input.base) as usize;
             if let Some(own) = text(input.data, at) {
-                self.insert_one::<false>(input, position, own, &mut found);
+                self.insert_one::<false, TEXT, WORDS>(input, position, own, &mut found);
             } else {
                 let own = padded_text(input.data, at);
-                self.insert_one::<true>(input, position, &own, &mut found);
+                self.insert_one::<true, TEXT, WORDS>(input, position, &own, &mut found);
             }
             if position >= input.report {
-                lists.push(found.count as u32);
-                lists.extend_from_slice(&found.words[..found.count]);
+                lists.push((WORDS * found.count) as u32);
+                lists.extend_from_slice(found.matches[..found.count].as_flattened());
             }
         }
         tail.unwrap_or(lists.len())
@@ -338,24 +351,24 @@ impl Tree {
     /// are longer than all nearer ones. `TAIL` says that the data may end
     /// within the strings.
     #[inline(always)]
-    fn insert_one<const TAIL: bool>(
+    fn insert_one<const TAIL: bool, const TEXT: usize, const WORDS: usize>(
         &mut self,
         input: Input<'_>,
         position: u32,
-        own: &Text,
-        found: &mut Found,
+        own: &[u8; TEXT],
+        found: &mut Found<TEXT, WORDS>,
     ) {
         let Input {
             data,
             base,
-            settings,
+            limits,
             layout,
             ..
         } = input;
         let limit = if TAIL {
-            settings.nice.min(data.len() - (position - base) as usize)
+            limits.nice.min(data.len() - (position - base) as usize)
         } else {
-            settings.nice
+            limits.nice
         };
         let key = word(own, 0);
         let class = hash(((key >> 32) as u32).to_be_bytes(), layout.class_log);
@@ -378,7 +391,7 @@ impl Tree {
         }
         found.count = 0;
         let mut best = TREE_MATCH - 1;
-        let mut depth = settings.depth;
+        let mut depth = limits.depth;
         let mut last = [0; 2];
         loop {
             let age = number.wrapping_sub(node) as usize;
@@ -393,7 +406,7 @@ impl Tree {
                 break;
             };
             let distance = position - older;
-            if distance > settings.dictionary {
+            if distance > limits.window {
                 break;
             }
             let (mut a, mut b) = (key, u64::from(high) << 32 | u64::from(low));
@@ -401,7 +414,7 @@ impl Tree {
             if at < 8 && a != b {
                 at = 0;
             } else {
-                let padded;
+                let padded: [u8; TEXT];
                 let other = match text(data, (older - base) as usize) {
                     Some(other) => other,
                     None if TAIL => {
@@ -422,8 +435,8 @@ impl Tree {
             let len = (at + ((a ^ b).leading_zeros() / 8) as usize).min(limit);
             if len > best {
                 best = len;
-                if let Some(word) = found.words.get_mut(found.count) {
-                    *word = (len - MIN_MATCH) as u32 * (1 << DISTANCE_BITS) + (distance - 1);
+                if let Some(words) = found.matches.get_mut(found.count) {
+                    *words = pack(len, distance - 1);
                     found.count += 1;
                 }
                 if len == limit {
@@ -451,21 +464,38 @@ impl Tree {
 
 /// The lists that the trees made for a segment.
 #[derive(Debug, Default)]
-pub(super) struct Lists {
+pub(crate) struct Lists {
     /// Which part has each position.
-    pub(super) order: Order,
+    pub(crate) order: Order,
     /// The first position with a list, and the first without one.
-    pub(super) first: u32,
-    pub(super) end: u32,
+    pub(crate) first: u32,
+    pub(crate) end: u32,
     /// The position whose lists start at `tails`.
-    pub(super) tail: u32,
+    pub(crate) tail: u32,
     /// For each part: its lists, and where they are from the tail on.
-    pub(super) parts: Vec<Vec<u32>>,
-    pub(super) tails: Vec<usize>,
+    pub(crate) parts: Vec<Vec<u32>>,
+    pub(crate) tails: Vec<usize>,
+}
+
+impl Lists {
+    /// Sorts the positions from `found` to `to`, and makes room for the
+    /// lists of those from [`Input::report`] on.
+    pub(crate) fn start(&mut self, layout: Layout, input: Input<'_>, found: u32, to: u32) {
+        let mut order = core::mem::take(&mut self.order);
+        Order::sort(&mut order, layout, input.data, input.base, found, to);
+        self.first = input.report;
+        self.end = order.end().max(input.report);
+        self.tail = input.tail;
+        self.order = order;
+        self.parts.resize_with(layout.parts(), Vec::new);
+        self.parts.iter_mut().for_each(Vec::clear);
+        self.tails.clear();
+        self.tails.resize(layout.parts(), 0);
+    }
 }
 
 /// Reads the lists position by position.
-pub(super) struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     lists: &'a Lists,
     /// Where the next list of each part starts.
     next: Vec<usize>,
@@ -474,7 +504,7 @@ pub(super) struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     /// From the first position with a list on, or from the tail on.
-    pub(super) fn new(lists: &'a Lists, tail: bool) -> Self {
+    pub(crate) fn new(lists: &'a Lists, tail: bool) -> Self {
         let (next, position) = if tail {
             (lists.tails.clone(), lists.tail)
         } else {
@@ -490,7 +520,7 @@ impl<'a> Reader<'a> {
     /// The matches at the next position, which must be `position`: the
     /// shortest and nearest first.
     #[inline(always)]
-    pub(super) fn matches(&mut self, position: u32) -> &'a [u32] {
+    pub(crate) fn matches(&mut self, position: u32) -> &'a [u32] {
         debug_assert_eq!(position, self.position);
         self.position = position + 1;
         if position >= self.lists.end {
@@ -508,30 +538,123 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// The words for a length and a distance less one.
+#[inline(always)]
+fn pack<const WORDS: usize>(len: usize, distance: u32) -> [u32; WORDS] {
+    let mut words = [distance; WORDS];
+    words[0] = match WORDS {
+        1 => (len - WORD_MATCH) as u32 * (1 << DISTANCE_BITS) + distance,
+        _ => len as u32,
+    };
+    words
+}
+
 /// The length and the distance less one that a word of a list stands for.
 #[inline(always)]
-pub(super) fn unpack(word: u32) -> (usize, u32) {
+pub(crate) fn unpack(word: u32) -> (usize, u32) {
     (
-        (word >> DISTANCE_BITS) as usize + MIN_MATCH,
+        (word >> DISTANCE_BITS) as usize + WORD_MATCH,
         word & ((1 << DISTANCE_BITS) - 1),
     )
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::level::Search;
-    use super::super::matches::tests::{naive, sample};
+pub(crate) mod tests {
     use super::*;
 
+    /// Deterministic data of a few letters with many repeats.
+    pub(crate) fn sample(len: usize, mut seed: u64) -> Vec<u8> {
+        let mut next = |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 20) as usize % bound
+        };
+        let mut data = Vec::with_capacity(len + 200);
+        while data.len() < len {
+            if next(6) == 0 && !data.is_empty() {
+                let from = next(data.len());
+                for at in from..from + 2 + next(90) {
+                    data.push(data[at]);
+                }
+            } else {
+                data.push(b'a' + next(5) as u8);
+            }
+        }
+        data.truncate(len);
+        data
+    }
+
+    /// The matches at `at` that are longer than all nearer ones, from
+    /// `shortest` to `limit` bytes and at most `reach` back.
+    pub(crate) fn naive(
+        data: &[u8],
+        at: usize,
+        reach: usize,
+        shortest: usize,
+        limit: usize,
+    ) -> Vec<(usize, u32)> {
+        let limit = limit.min(data.len() - at);
+        let mut matches = Vec::new();
+        let mut best = shortest - 1;
+        for distance in 0..reach.min(at) {
+            let older = &data[at - distance - 1..];
+            let pairs = older.iter().zip(&data[at..]).take(limit);
+            let len = pairs.take_while(|(a, b)| a == b).count();
+            if len > best {
+                best = len;
+                matches.push((len, distance as u32));
+                if len == limit {
+                    break;
+                }
+            }
+        }
+        matches
+    }
+
+    #[test]
+    fn common_counts_equal_bytes() {
+        let mut data = vec![7; 200];
+        for limit in 1..80 {
+            for known in 0..=limit {
+                assert_eq!(common(&data, 0, 100, known, limit), limit);
+            }
+            for different in 0..limit {
+                data[100 + different] = 8;
+                assert_eq!(common(&data, 0, 100, 0, limit), different);
+                assert_eq!(common(&data, 0, 100, different, limit), different);
+                data[100 + different] = 7;
+            }
+        }
+    }
+
     /// The lists of all positions when `data` is added in the given pieces
-    /// with `1 << parts_log` parts.
+    /// with `1 << parts_log` parts. Matches of one word and of two are the
+    /// same.
     fn find(
         data: &[u8],
         ends: &[usize],
-        settings: Settings,
+        limits: Limits,
         class_log: u32,
         parts_log: u32,
     ) -> Vec<Vec<(usize, u32)>> {
+        let found = find_words::<72, 1>(data, ends, limits, class_log, parts_log);
+        let words = find_words::<100, 2>(data, ends, limits, class_log, parts_log);
+        assert!(found == words);
+        found
+    }
+
+    fn find_words<const TEXT: usize, const WORDS: usize>(
+        data: &[u8],
+        ends: &[usize],
+        limits: Limits,
+        class_log: u32,
+        parts_log: u32,
+    ) -> Vec<Vec<(usize, u32)>> {
+        let unpack = |words: &[u32; WORDS]| match words[..] {
+            [len, distance] => (len as usize, distance),
+            _ => unpack(words[0]),
+        };
         let layout = Layout {
             class_log,
             parts_log,
@@ -545,7 +668,7 @@ mod tests {
             let input = Input {
                 data,
                 base: 0,
-                settings,
+                limits,
                 layout,
                 report: start,
                 tail: start + (end as u32 - start) / 2,
@@ -554,11 +677,12 @@ mod tests {
             lists.start(layout, input, start, end as u32);
             for (part, tree) in trees.iter_mut().enumerate() {
                 let positions = lists.order.positions(part);
-                lists.tails[part] = tree.insert(input, positions, &mut lists.parts[part]);
+                let list = &mut lists.parts[part];
+                lists.tails[part] = tree.insert::<TEXT, WORDS>(input, positions, list);
             }
             let read = |reader: &mut Reader<'_>, from| {
                 let lists = (from..end as u32).map(|at| reader.matches(at));
-                let lists = lists.map(|list| list.iter().map(|&word| unpack(word)).collect());
+                let lists = lists.map(|list| list.as_chunks().0.iter().map(unpack).collect());
                 lists.collect::<Vec<Vec<_>>>()
             };
             let whole = read(&mut Reader::new(&lists, false), start);
@@ -570,10 +694,9 @@ mod tests {
         all
     }
 
-    fn settings(dictionary: u32, depth: u32, nice: usize) -> Settings {
-        Settings {
-            dictionary,
-            search: Search::Tree,
+    fn limits(window: u32, depth: u32, nice: usize) -> Limits {
+        Limits {
+            window,
             depth,
             nice,
         }
@@ -581,14 +704,14 @@ mod tests {
 
     #[test]
     fn a_search_without_a_limit_finds_the_nearest_matches() {
-        for (seed, dictionary, nice) in [(1, 4000, 64), (2, 700, 64), (3, 900, 16), (4, 50, 32)] {
+        for (seed, window, nice) in [(1, 4000, 64), (2, 700, 64), (3, 900, 16), (4, 50, 32)] {
             let data = sample(2000, seed);
             let ends = [1, 2, 900, 901, 1990, 2000];
-            let settings = settings(dictionary, u32::MAX, nice);
-            let found = find(&data, &ends, settings, 10, 2);
+            let limits = limits(window, u32::MAX, nice);
+            let found = find(&data, &ends, limits, 10, 2);
             for (at, matches) in found.iter().enumerate() {
-                let exact = naive(&data, at, dictionary as usize, TREE_MATCH, nice);
-                assert_eq!(*matches, exact, "{at} of {dictionary} {nice}");
+                let exact = naive(&data, at, window as usize, TREE_MATCH, nice);
+                assert_eq!(*matches, exact, "{at} of {window} {nice}");
             }
         }
     }
@@ -600,7 +723,7 @@ mod tests {
         let ends: Vec<_> = (1..=60).map(|k| k * 100).collect();
         for seed in 1..=8 {
             let data = sample(6000, seed);
-            let found = find(&data, &ends, settings(900, u32::MAX, 64), 10, 0);
+            let found = find(&data, &ends, limits(900, u32::MAX, 64), 10, 0);
             for (at, matches) in found.iter().enumerate() {
                 assert_eq!(*matches, naive(&data, at, 900, TREE_MATCH, 64), "{at}");
             }
@@ -612,10 +735,10 @@ mod tests {
         let mut data = sample(4000, 7);
         data[2000..2600].fill(b'x');
         let ends = [1500, 4000];
-        let settings = settings(3000, 5, 64);
-        let found = find(&data, &ends, settings, 10, 0);
+        let limits = limits(3000, 5, 64);
+        let found = find(&data, &ends, limits, 10, 0);
         for parts_log in [1, 3, 8] {
-            assert_eq!(find(&data, &ends, settings, 10, parts_log), found);
+            assert_eq!(find(&data, &ends, limits, 10, parts_log), found);
         }
         let mut count = 0;
         for (at, matches) in found.iter().enumerate() {
@@ -637,14 +760,14 @@ mod tests {
         assert!(count > 3000, "{count}");
     }
 
-    /// The trees forget what the dictionary has lost: one that starts later
+    /// The trees forget what the window has lost: one that starts later
     /// finds the same from then on.
     #[test]
-    fn a_dictionary_of_data_is_enough_to_start() {
+    fn a_window_of_data_is_enough_to_start() {
         let data = sample(6000, 9);
-        let settings = settings(1000, 8, 64);
-        let all = find(&data, &[2000, 4000, 6000], settings, 10, 1);
-        let late = find(&data[3000..], &[1000, 3000], settings, 10, 1);
+        let limits = limits(1000, 8, 64);
+        let all = find(&data, &[2000, 4000, 6000], limits, 10, 1);
+        let late = find(&data[3000..], &[1000, 3000], limits, 10, 1);
         assert_eq!(all[4000..], late[1000..]);
     }
 

@@ -43,11 +43,11 @@ use super::maps::Map;
 use super::matches::Source;
 use super::parse::{Finder, Parsed, Parser, WARM_UP};
 use super::range::Carry;
-use super::segment::{SEGMENT, Serial, code};
-use super::trees::{Input, Layout, Lists, Order, Tree};
+use super::segment::{LOOKAHEAD, SEGMENT, Serial, code};
 use super::{EncodeOptions, Writer};
 use crate::checksum::Sha256;
 use crate::deflate::parallel::{lock, on_threads};
+use crate::trees::{Input, Layout, Lists, Order, Tree};
 use crate::xz::{Check, zeroed};
 use output::{Copy, Output, Piece};
 
@@ -516,7 +516,7 @@ impl<'a> State<'a> {
         Input {
             data: spot.data,
             base: 0,
-            settings: self.settings,
+            limits: self.settings.limits(),
             layout: self.layout,
             report: spot.start,
             tail: spot.end.saturating_sub(WARM_UP as u32).max(spot.start),
@@ -547,7 +547,7 @@ impl<'a> State<'a> {
             if spot.start == 0 {
                 tree.reset(input.layout);
             }
-            let tail = tree.insert(input, order.positions(part), &mut list);
+            let tail = tree.insert::<LOOKAHEAD, 1>(input, order.positions(part), &mut list);
             // The last thread that is done takes the order back.
             drop(order);
             Box::new(move |state| state.inserted(spot.number, part, tree, (list, tail)))

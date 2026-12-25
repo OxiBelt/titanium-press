@@ -43,6 +43,7 @@ pub mod lz4;
 #[cfg(feature = "tokio")]
 pub mod pool;
 pub mod stream;
+mod trees;
 pub mod xz;
 pub mod zlib;
 pub mod zstd;
