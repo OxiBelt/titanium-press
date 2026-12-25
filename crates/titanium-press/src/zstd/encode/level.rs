@@ -27,7 +27,7 @@ use crate::zstd::frame::Frame;
 /// assert_eq!(Level::default().get(), 3);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Level(u8);
+pub struct Level(i32);
 
 impl Level {
     /// Level 1: the fastest compression.
@@ -40,7 +40,7 @@ impl Level {
 
     /// The level `level`, or `None` if it is not from 1 to 12.
     #[must_use]
-    pub const fn new(level: u8) -> Option<Self> {
+    pub const fn new(level: i32) -> Option<Self> {
         if 1 <= level && level <= 12 {
             Some(Self(level))
         } else {
@@ -50,13 +50,13 @@ impl Level {
 
     /// The level as a number from 1 to 12.
     #[must_use]
-    pub const fn get(self) -> u8 {
+    pub const fn get(self) -> i32 {
         self.0
     }
 
     /// The settings of the level.
     pub(crate) fn config(self) -> Config {
-        let index = usize::from(self.0).saturating_sub(1);
+        let index = usize::try_from(self.0 - 1).unwrap_or(0);
         let mut config = CONFIGS.get(index).copied().unwrap_or(CONFIGS[2]);
         if cfg!(fuzzing) {
             // So that the inputs of a fuzzer have several segments.
