@@ -1,6 +1,6 @@
 [package]
 name = "titanium-press"
-description = "Compression and decompression formats in Rust"
+description = "Compression and decompression in pure Rust: DEFLATE, zlib, gzip, Zstandard, Brotli, xz, bzip2 and LZ4"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,8 +10,8 @@ repository.workspace = true
 publish.workspace = true
 documentation = "https://docs.rs/titanium-press"
 readme = "README.md"
-keywords = ["compression", "decompression"]
-categories = ["compression"]
+keywords = ["compression", "gzip", "zstd", "brotli", "lz4"]
+categories = ["compression", "no-std"]
 include = ["/src/**/*.rs", "/src/brotli/dictionary.bin", "/README.md", "/LICENSE"]
 
 [package.metadata.docs.rs]
