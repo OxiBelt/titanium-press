@@ -4,16 +4,24 @@
 
 titanium-press is a Rust compression library project (DEFLATE, zlib, gzip,
 Zstandard, Brotli, xz, bzip2, LZ4). It is in initial development: the crates
-are unreleased and unaudited, and carry no production-readiness claim. Public
-APIs may change.
+are unaudited and carry no production-readiness claim. Public APIs may change
+between minor versions before 1.0.0.
 
-`main` is the supported development branch for triage and fixes; it is not a
-stable release. No released versions or backport commitments currently
-exist. Establish release support and end-of-support rules before the first
-publication (docs/Maintenance.md#releases).
+| Version | Security fixes |
+|---|---|
+| The latest release on crates.io | Yes, in a new release |
+| Older releases | No |
+| `main` | Yes, for triage and fixes; it is not a stable release |
+
+Fixes land on `main` and go out in a new release, which is a patch release
+where the fix allows it. They are not backported: support for a release ends
+when the next one is published, also across minor versions before 1.0.0, so an
+update may need changes in the application. A vulnerable release may be yanked
+from crates.io once a fixed one is available. These rules are reviewed before
+1.0.0.
 
 Reports affecting repository code, documentation, dependency choices, build
-and CI configuration, release automation, or official future artifacts are in
+and CI configuration, release automation, or official release artifacts are in
 scope when they establish a realistic unsafe outcome. A dependency issue
 matters when titanium-press's use is affected. There are no blanket
 finding-class exclusions or accepted-risk waivers.
@@ -35,8 +43,9 @@ are implemented or verified:
   safe errors rather than silent acceptance, fallback to weaker policy, or
   externally reachable panics.
 - Review ownership, memory, lifetime, concurrency, cancellation, and cleanup
-  across any `unsafe` or FFI boundary introduced later; first-party code
-  denies `unsafe` by default.
+  across the `unsafe` architecture kernels (docs/Architecture.md#unsafe-code)
+  and any other `unsafe` or FFI boundary; first-party code denies `unsafe` by
+  default.
 - Preserve build and release integrity across dependencies, build scripts,
   Actions, tool downloads, staging, and publication credentials (crates.io
   Trusted Publishing).
@@ -88,8 +97,8 @@ details or private evidence links in public contribution messages.
 ## Current limitations
 
 Repository documentation and workflow checks do not establish codec
-correctness or a completed security assessment. The Docker end-to-end
-baselines check the test matrix against other implementations, not
-titanium-press, until titanium-press implements a format. Review and test each
-implemented trust boundary as it is introduced. Report unreviewed surfaces
-and unrun checks explicitly rather than claiming coverage.
+correctness or a completed security assessment. The Docker end-to-end tests
+check interoperability with other implementations over generated inputs, and
+fuzzing runs for a limited time. Review and test each implemented trust
+boundary as it is introduced. Report unreviewed surfaces and unrun checks
+explicitly rather than claiming coverage.

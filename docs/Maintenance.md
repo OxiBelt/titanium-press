@@ -151,8 +151,8 @@ bootstrap below), and a yanked version or another checksum fails the job.
 
 1. Prepare a pull request that turns `## Unreleased` into `## X.Y.Z` (or
    `## X.Y.Z-beta.N`) in `CHANGELOG.md`; the section is the release notes of
-   every published crate. Keep `0.0.0-dev` everywhere. Before the first
-   release, establish the support policy in [SECURITY.md](../SECURITY.md).
+   every published crate. Keep `0.0.0-dev` everywhere. Check that the support
+   policy in [SECURITY.md](../SECURITY.md) still holds.
 2. Merge it and wait for successful `push` runs of the repository checks,
    Rust and Docker E2E workflows on its exact `main` commit. Push the
    unprefixed version tag on that commit.
