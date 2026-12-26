@@ -374,9 +374,9 @@ blocks of 128 KiB, or shorter ones from level 13 on, at a `Level` from 1 to
 - `pairs`: finds the matches for levels 13 to 15, at every position of a
   block. One set of rows is for matches of 5 bytes and more, and one for
   those of 8, which it finds much farther back.
-- `forest`: finds the matches for levels 16 to 22, and for short inputs from
-  level 13 on, with the binary trees that the xz encoder uses as well
-  (`trees`), and those of 3 bytes with a small table.
+- `forest` and `grove`: find the matches for levels 16 to 22, and for short
+  inputs from level 13 on, with the binary trees that the xz encoder uses as
+  well (`trees`), and those of 3 bytes with a small table.
 - `optimal` and `prices`: the parser of these levels
   ([below](#optimal-parsing)).
 - `blocks` and `split`: go from its drafts to blocks.
@@ -451,6 +451,12 @@ input alone, not on the matches that the parser takes. They compare up to
 264 bytes, so the encoder waits for so many behind a segment. The positions
 in the trees have 32 bits. In a frame of more than 1 GiB they are counted
 from a later start after a while.
+
+At these levels several threads grow the same trees (`grove`). As for xz, the
+strings are divided into parts by a hash of their first bytes, and each part
+goes from segment to segment on its own. A thread that takes the next segment
+first helps to find the matches there and in all segments before it, and then
+parses it, for which it needs nothing else from them.
 
 A decoder does not notice any of this: the frame has one window, and
 matches just do not reach behind the history at the start of a segment. An

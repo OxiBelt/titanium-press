@@ -16,7 +16,8 @@ published crate of the workspace (docs/Maintenance.md#releases).
   0.3% to 3.6% smaller than at the same levels of the reference
   implementation, and 10.4% smaller at level 22 than at level 12. From level
   16 on, an encoder needs about 30 times the memory of the window, which is
-  up to 4 GiB at level 22.
+  up to 4 GiB at level 22. The threads of `zstd::compress_parallel` share
+  most of it.
 - `titanium-press`: the Zstandard encoder is 3 to 10% faster at the levels
   1, 2 and below 0 on x86-64 processors with BMI2, with the same output.
   `accel::Family` has the new variant `ZstdEncode` for this kernel.

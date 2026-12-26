@@ -122,6 +122,15 @@ impl Layout {
         }
     }
 
+    /// With as many parts as `other`.
+    #[cfg(feature = "std")]
+    pub(crate) fn with_parts_of(self, other: Self) -> Self {
+        Self {
+            parts_log: other.parts_log,
+            ..self
+        }
+    }
+
     pub(crate) fn parts(self) -> usize {
         1 << self.parts_log
     }

@@ -12,6 +12,8 @@ mod double;
 mod fast;
 mod forest;
 mod fse;
+#[cfg(feature = "std")]
+mod grove;
 mod huffman;
 mod level;
 mod literals;
