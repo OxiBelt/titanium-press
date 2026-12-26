@@ -202,7 +202,7 @@ impl<'a, S: Fn(usize) -> Spot<'a>> Grove<S> {
                         tree.rebase(position, spot.limits.window, by as u32);
                     }
                 }
-                tree.insert::<TEXT, 2>(spot.input(), order.positions(part), &mut list);
+                tree.insert::<TEXT, 2>(spot.input(), &order, part, &mut list);
                 Task::Insert {
                     number,
                     part,

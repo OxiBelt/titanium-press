@@ -33,12 +33,12 @@ use crate::zstd::frame::{BLOCK_MAX, Frame};
 /// | 20 to 22 | the same with 64 candidates | 32, 64 and 128 MiB |
 ///
 /// From level 16 on, an encoder needs about 30 times the memory of the
-/// window, or of the input if that is shorter: 200 MiB at level 16, 300 MiB
-/// at level 19, 1 GiB at level 20 and 4 GiB at level 22. Data with very many
-/// matches, such as those of two symbols, can take 300 MiB more. A decoder
-/// needs a little more than the window. Some refuse one of more than 8 MiB
-/// unless they are told to take it, like the `zstd` program one of more than
-/// 128 MiB.
+/// window, or of the input if that is shorter, and 150 MiB more: about 300 MiB
+/// at level 16, 400 MiB at level 19, 1.2 GiB at level 20 and up to 4 GiB at
+/// level 22. Data with very many matches, such as those of two symbols, can
+/// take another 100 MiB. A decoder needs a little more than the window. Some
+/// refuse one of more than 8 MiB unless they are told to take it, like the
+/// `zstd` program one of more than 128 MiB.
 ///
 /// ```
 /// use titanium_press::zstd::Level;

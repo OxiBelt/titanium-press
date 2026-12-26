@@ -69,7 +69,7 @@ pub fn compress_with(input: &[u8], options: &EncodeOptions) -> Vec<u8> {
 ///
 /// From level 16 on, the segments have 1 MiB, or 2 MiB from level 20 on, and
 /// the threads share the largest part of the memory ([`Level`]). Each one
-/// needs about 50 to 100 MiB of its own, or 200 MiB from level 20 on.
+/// needs about 100 MiB of its own, or 200 to 300 MiB from level 20 on.
 ///
 /// ```
 /// use std::num::NonZeroUsize;

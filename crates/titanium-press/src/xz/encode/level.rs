@@ -25,10 +25,9 @@ use crate::trees::Limits;
 /// the nice length is taken at once. These are the settings of the presets
 /// of the `xz` program.
 ///
-/// From level 4 on an encoder needs about 36 bytes of memory for each byte
-/// of the dictionary, or of the input if that is smaller: about 400 MB at
-/// level 6 and 2.4 GB at level 9. Data with very many matches can take a
-/// fifth more.
+/// From level 4 on an encoder needs about 30 bytes of memory for each byte
+/// of the dictionary, or of the input if that is smaller, and 100 MB more:
+/// about 400 MB at level 6 and 2 GB at level 9.
 ///
 /// ```
 /// use titanium_press::xz::Level;

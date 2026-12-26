@@ -548,7 +548,7 @@ impl<'a> State<'a> {
             if spot.start == 0 {
                 tree.reset(input.layout);
             }
-            let tail = tree.insert::<LOOKAHEAD, 1>(input, order.positions(part), &mut list);
+            let tail = tree.insert::<LOOKAHEAD, 1>(input, &order, part, &mut list);
             // The last thread that is done takes the order back.
             drop(order);
             Box::new(move |state| state.inserted(spot.number, part, tree, (list, tail)))
