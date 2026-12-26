@@ -3,7 +3,7 @@
 use alloc::boxed::Box;
 
 use super::model::{MAX_TREE_LEN, MIN_MATCH};
-use super::trees::{common, read};
+use crate::trees::{common, read};
 
 /// What a parser reads.
 #[derive(Clone, Copy)]
@@ -215,76 +215,9 @@ impl Short {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
-    use alloc::vec::Vec;
-
+mod tests {
     use super::*;
-
-    /// Deterministic data of a few letters with many repeats.
-    pub(in super::super) fn sample(len: usize, mut seed: u64) -> Vec<u8> {
-        let mut next = |bound: usize| {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            (seed >> 20) as usize % bound
-        };
-        let mut data = Vec::with_capacity(len + 200);
-        while data.len() < len {
-            if next(6) == 0 && !data.is_empty() {
-                let from = next(data.len());
-                for at in from..from + 2 + next(90) {
-                    data.push(data[at]);
-                }
-            } else {
-                data.push(b'a' + next(5) as u8);
-            }
-        }
-        data.truncate(len);
-        data
-    }
-
-    /// The matches at `at` that are longer than all nearer ones, from
-    /// `shortest` to `limit` bytes and at most `reach` back.
-    pub(in super::super) fn naive(
-        data: &[u8],
-        at: usize,
-        reach: usize,
-        shortest: usize,
-        limit: usize,
-    ) -> Vec<(usize, u32)> {
-        let limit = limit.min(data.len() - at);
-        let mut matches = Vec::new();
-        let mut best = shortest - 1;
-        for distance in 0..reach.min(at) {
-            let older = &data[at - distance - 1..];
-            let pairs = older.iter().zip(&data[at..]).take(limit);
-            let len = pairs.take_while(|(a, b)| a == b).count();
-            if len > best {
-                best = len;
-                matches.push((len, distance as u32));
-                if len == limit {
-                    break;
-                }
-            }
-        }
-        matches
-    }
-
-    #[test]
-    fn common_counts_equal_bytes() {
-        let mut data = vec![7; 200];
-        for limit in 1..80 {
-            for known in 0..=limit {
-                assert_eq!(common(&data, 0, 100, known, limit), limit);
-            }
-            for different in 0..limit {
-                data[100 + different] = 8;
-                assert_eq!(common(&data, 0, 100, 0, limit), different);
-                assert_eq!(common(&data, 0, 100, different, limit), different);
-                data[100 + different] = 7;
-            }
-        }
-    }
+    use crate::trees::tests::{naive, sample};
 
     #[test]
     fn repeats_need_two_bytes_and_a_distance_in_the_data() {

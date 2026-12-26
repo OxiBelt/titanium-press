@@ -16,7 +16,7 @@ use super::model::{
     IS_MATCH, IS_REP, IS_REP0, IS_REP0_LONG, MAX_MATCH, MIN_MATCH, Model, Place, Token, slot_set,
 };
 use super::price::Prices;
-use super::trees::{Reader, common, unpack};
+use crate::trees::{Reader, common, unpack};
 
 /// The most positions that the parser looks ahead.
 const AHEAD: usize = 2048;

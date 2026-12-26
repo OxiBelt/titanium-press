@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use core::mem;
 
 use super::matches::{Matches, Source};
-use super::trees::{common, read};
+use crate::trees::{common, read};
 
 /// The index of a segment. Positions are stored plus one, and 0 is none.
 #[derive(Debug, Default)]
@@ -132,8 +132,8 @@ impl Chains<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::matches::tests::{naive, sample};
     use super::*;
+    use crate::trees::tests::{naive, sample};
 
     #[test]
     fn a_search_without_a_limit_finds_the_nearest_matches() {
