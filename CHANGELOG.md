@@ -4,7 +4,7 @@ Release notes are maintained here. Each version section (`## X.Y.Z` or
 `## X.Y.Z-beta.N`) is used verbatim for its GitHub release and covers every
 published crate of the workspace (docs/Maintenance.md#releases).
 
-## Unreleased
+## 0.1.0
 
 The first release. `titanium-press` compresses and decompresses in pure Rust,
 without dependencies by default. It is in initial development: the crate is
