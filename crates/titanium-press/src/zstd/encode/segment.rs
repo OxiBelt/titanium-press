@@ -6,13 +6,16 @@
 //! and its history, and an encoder that starts right there writes the same
 //! bytes.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use super::block::BlockWriter;
+use super::blocks::Part;
 use super::double::Double;
 use super::fast::Fast;
 use super::level::{Config, Strategy};
 use super::matches::{Offsets, Parse};
+use super::pairs::Pairs;
 use super::rows::Rows;
 use crate::zstd::frame::BLOCK_MAX;
 
@@ -24,6 +27,7 @@ enum Finder {
     Rows16(Rows<16>),
     Rows32(Rows<32>),
     Rows64(Rows<64>),
+    Pairs(Box<Pairs>),
 }
 
 impl Finder {
@@ -35,6 +39,7 @@ impl Finder {
             Strategy::Rows { row: 4, .. } => Self::Rows16(Rows::new(table)),
             Strategy::Rows { row: 5, .. } => Self::Rows32(Rows::new(table)),
             Strategy::Rows { .. } => Self::Rows64(Rows::new(table)),
+            Strategy::Pairs { long, .. } => Self::Pairs(Box::new(Pairs::new(table, long))),
         }
     }
 
@@ -52,6 +57,7 @@ impl Finder {
             Self::Rows16(finder) => finder.start(by),
             Self::Rows32(finder) => finder.start(by),
             Self::Rows64(finder) => finder.start(by),
+            Self::Pairs(finder) => finder.start(by),
         }
     }
 
@@ -71,6 +77,8 @@ impl Finder {
             Self::Rows16(finder) => finder.parse::<5>(data, start, low, depth, lazy, parse),
             Self::Rows32(finder) => finder.parse::<5>(data, start, low, depth, lazy, parse),
             Self::Rows64(finder) => finder.parse::<5>(data, start, low, depth, lazy, parse),
+            // It writes its blocks itself.
+            Self::Pairs(_) => (),
         }
     }
 }
@@ -132,6 +140,20 @@ impl Segments {
         let low = data.len().saturating_sub(1 << self.config.window);
         parse.offsets.limit(start.saturating_sub(low));
         let offsets = parse.offsets;
+        if let Finder::Pairs(finder) = &mut self.finder
+            && let Strategy::Pairs { depths, nice, .. } = &self.config.strategy
+        {
+            let part = Part {
+                data,
+                start,
+                end: data.len(),
+                window: 1 << self.config.window,
+                last,
+            };
+            finder.write(part, *depths, *nice, parse, &mut self.writer, out);
+            self.end = data.len();
+            return;
+        }
         parse.start(data.len() - start);
         (self.finder).parse(&self.config, data, start, low, parse);
         let (block, effort) = (&data[start..], self.config.effort);
@@ -202,7 +224,7 @@ pub(super) mod tests {
 
     /// The levels with segments of 50,000 bytes and a smaller window.
     pub(crate) fn configs() -> impl Iterator<Item = Config> {
-        let levels = [-200, -7, -1].into_iter().chain(1..=12);
+        let levels = [-200, -7, -1].into_iter().chain(1..=15);
         levels.filter_map(Level::new).map(|level| Config {
             segment: 50_000,
             history: 20_000,

@@ -44,7 +44,7 @@ type Codes = [u8; 3];
 
 /// Finds the codes of a sequence.
 #[inline(always)]
-fn codes(sequence: &Sequence) -> Codes {
+pub(super) fn codes(sequence: &Sequence) -> Codes {
     let literals = sequence.literals;
     let match_len = sequence.match_len.wrapping_sub(MIN_MATCH);
     [
@@ -62,7 +62,7 @@ fn codes(sequence: &Sequence) -> Codes {
 
 /// The place of the highest bit of `x`, which is not 0.
 #[inline(always)]
-const fn log2(x: u32) -> u32 {
+pub(super) const fn log2(x: u32) -> u32 {
     31 - (x | 1).leading_zeros()
 }
 
@@ -378,7 +378,7 @@ impl Sequences {
 }
 
 /// The number of extra bits of each code of the three kinds.
-static EXTRA_BITS: [[u8; SYMBOLS]; 3] = {
+pub(super) static EXTRA_BITS: [[u8; SYMBOLS]; 3] = {
     let mut bits = [[0; SYMBOLS]; 3];
     let mut code = 0;
     while code < SYMBOLS {

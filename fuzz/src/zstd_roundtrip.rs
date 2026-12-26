@@ -13,7 +13,7 @@ use crate::split;
 const MAX_DATA: usize = 1 << 16;
 
 /// The levels, of which a byte of the input chooses one.
-pub(crate) const LEVELS: [i32; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, -1, -2, -9, -200];
+pub(crate) const LEVELS: [i32; 16] = [1, 2, 3, 4, 5, 6, 8, 9, 11, 12, 13, 14, 15, -1, -9, -200];
 
 /// The most frames that a run makes with a frame size.
 const MAX_FRAMES: usize = 64;
