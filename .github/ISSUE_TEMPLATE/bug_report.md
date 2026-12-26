@@ -12,8 +12,8 @@ reporting](https://github.com/OxiBelt/titanium-press/security/advisories/new).
 
 ## Problem
 
-Describe expected and actual behavior, affected commit, environment, and safe
-reproduction steps. Sanitize logs and omit secrets.
+Describe expected and actual behavior, affected version or commit, environment,
+and safe reproduction steps. Sanitize logs and omit secrets.
 
 ## Assistance
 
