@@ -17,7 +17,7 @@ use crate::zstd::codes::MIN_MATCH;
 /// The matches at a position.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Choices<'a> {
-    /// The nearest offset of a match of 3 bytes, or 0.
+    /// The nearest offset of a match of 3 bytes or more, or 0.
     pub(super) three: u32,
     /// The length of each match and its offset less one. Each one is longer
     /// than those before it and farther away.
@@ -154,9 +154,22 @@ impl Optimal {
             }
             let Choices { three, matches } = finder.next();
             if three != 0 && known < 3 && left >= 3 {
-                let price = price + prices.offset(three + 3);
-                relax(&mut nodes[i..], prices, price, three, 3, 3);
-                known = 3;
+                // If it is longer, it is among the others, unless their
+                // search did not know the last positions.
+                let near = matches.first().is_none_or(|first| three <= first[1]);
+                let len = if near && left >= 4 {
+                    common(data, at - three as usize, at) as u32
+                } else {
+                    3
+                };
+                if len > longest.len {
+                    longest = Step { len, offset: three };
+                }
+                if len < nice {
+                    let price = price + prices.offset(three + 3);
+                    relax(&mut nodes[i..], prices, price, three, 3, len);
+                }
+                known = len;
             }
             for &[len, distance] in matches {
                 let offset = distance + 1;
