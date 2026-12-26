@@ -177,9 +177,9 @@ impl Serial {
         self.lists.start(self.layout, input, self.found, to);
         self.found = to.max(self.found);
         for (part, tree) in self.trees.iter_mut().enumerate() {
-            let positions = self.lists.order.positions(part);
             let list = &mut self.lists.parts[part];
-            self.lists.tails[part] = tree.insert::<LOOKAHEAD, 1>(input, positions, list);
+            let order = &self.lists.order;
+            self.lists.tails[part] = tree.insert::<LOOKAHEAD, 1>(input, order, part, list);
         }
     }
 }

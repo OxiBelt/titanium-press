@@ -164,10 +164,9 @@ impl Forest {
         };
         self.lists.start(self.layout, input, self.found, end);
         self.found = self.found.max(to);
-        for (number, tree) in self.trees.iter_mut().enumerate() {
-            let positions = self.lists.order.positions(number);
-            let list = &mut self.lists.parts[number];
-            tree.insert::<TEXT, 2>(input, positions, list);
+        for (part, tree) in self.trees.iter_mut().enumerate() {
+            let list = &mut self.lists.parts[part];
+            tree.insert::<TEXT, 2>(input, &self.lists.order, part, list);
         }
     }
 

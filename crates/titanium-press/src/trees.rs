@@ -215,6 +215,9 @@ const LINKS: usize = 3;
 /// nowhere is as far away from all nodes as nodes that are gone.
 const FIRST_NODE: u32 = 1 << 31;
 
+/// How many nodes, or words of a list, a part may keep without need.
+const KEPT: usize = 1 << 10;
+
 /// The trees of the classes of one part.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Tree {
@@ -330,18 +333,29 @@ impl Tree {
     fn make_room(&mut self, position: u32, window: u32, more: usize) {
         self.forget(position, window);
         let live = (self.next - self.oldest) as usize;
-        if live + more < self.nodes.len() {
-            return;
+        let needed = live + more;
+        let (len, new) = (self.nodes.len(), needed + needed / 8 + 1);
+        if len <= needed {
+            // The oldest nodes, from the next place on, go to the new end.
+            // Links to those that are gone must not lead to others.
+            self.nodes.reserve_exact(new - len);
+            self.nodes.resize(new, Node::default());
+            self.nodes
+                .copy_within(self.place..len, self.place + new - len);
+            self.nodes[self.place..self.place + new - len].fill(Node::default());
+        } else if len > needed + needed / 2 + KEPT {
+            // Other data give this part far fewer strings than before. Less
+            // memory than that is not worth the time to move the nodes.
+            let mut nodes = Vec::with_capacity(new);
+            nodes.extend((self.oldest..self.next).map(|number| self.node(number)));
+            nodes.resize(new, Node::default());
+            self.nodes = nodes;
+            self.place = live;
         }
-        let mut nodes = Vec::with_capacity(live + more + (live + more) / 8 + 1);
-        nodes.extend((self.oldest..self.next).map(|number| self.node(number)));
-        nodes.resize(nodes.capacity(), Node::default());
-        self.nodes = nodes;
-        self.place = live;
     }
 
-    /// Adds the positions of this part, in order, and appends a list of
-    /// the matches at each of them to `lists`: the number of words in it,
+    /// Adds the positions of `part`, in order, and appends a list of the
+    /// matches at each of them to `lists`: the number of words in it,
     /// and then `WORDS` for each match, one that [`unpack`] reads or two,
     /// the length and the distance less one. Returns where the list of the
     /// tail starts.
@@ -351,13 +365,13 @@ impl Tree {
     pub(crate) fn insert<const TEXT: usize, const WORDS: usize>(
         &mut self,
         input: Input<'_>,
-        positions: &[u32],
+        order: &Order,
+        part: usize,
         lists: &mut Vec<u32>,
     ) -> usize {
-        let Some(&first) = positions.first() else {
-            return lists.len();
-        };
-        self.make_room(first, input.limits.window, positions.len());
+        let positions = order.positions(part);
+        // Without new positions, too: the other parts may need the memory.
+        self.make_room(order.first, input.limits.window, positions.len());
         let mut tail = None;
         let mut found = Found::<TEXT, WORDS> {
             count: 0,
@@ -540,7 +554,11 @@ impl Lists {
         self.tail = input.tail;
         self.order = order;
         self.parts.resize_with(layout.parts(), Vec::new);
-        self.parts.iter_mut().for_each(Vec::clear);
+        for list in &mut self.parts {
+            // An earlier one may have been far longer than the last.
+            list.shrink_to(2 * list.len() + KEPT);
+            list.clear();
+        }
         self.tails.clear();
         self.tails.resize(layout.parts(), 0);
     }
@@ -730,9 +748,8 @@ pub(crate) mod tests {
             let mut lists = Lists::default();
             lists.start(layout, input, start, end as u32);
             for (part, tree) in trees.iter_mut().enumerate() {
-                let positions = lists.order.positions(part);
                 let list = &mut lists.parts[part];
-                lists.tails[part] = tree.insert::<TEXT, WORDS>(input, positions, list);
+                lists.tails[part] = tree.insert::<TEXT, WORDS>(input, &lists.order, part, list);
             }
             let read = |reader: &mut Reader<'_>, from| {
                 let lists = (from..end as u32).map(|at| reader.matches(at));
@@ -826,8 +843,8 @@ pub(crate) mod tests {
                 let mut lists = Lists::default();
                 lists.start(layout, input, input.report, to);
                 for (part, tree) in trees.iter_mut().enumerate() {
-                    let positions = lists.order.positions(part);
-                    tree.insert::<100, 2>(input, positions, &mut lists.parts[part]);
+                    let list = &mut lists.parts[part];
+                    tree.insert::<100, 2>(input, &lists.order, part, list);
                 }
                 let mut reader = Reader::new(&lists, false);
                 for (at, expected) in (found..end).zip(&expected[found..]) {
@@ -872,6 +889,77 @@ pub(crate) mod tests {
             }
         }
         assert!(count > 3000, "{count}");
+    }
+
+    /// A part that once had many strings does not keep the memory.
+    #[test]
+    fn memory_follows_the_data() {
+        let data = sample(100_000, 3);
+        let layout = Layout {
+            class_log: 10,
+            parts_log: 0,
+        };
+        let mut tree = Tree::default();
+        tree.reset(layout);
+        let mut lists = Lists::default();
+        let ends = [60_000, 62_000, 64_000, 90_000, 90_000];
+        let mut start = 0;
+        let memory = ends.map(|end| {
+            let input = Input {
+                data: &data,
+                base: 0,
+                limits: limits(1000, 8, 64),
+                layout,
+                report: start,
+                unfinished: u32::MAX,
+                tail: start,
+            };
+            lists.start(layout, input, start, end);
+            tree.insert::<72, 1>(input, &lists.order, 0, &mut lists.parts[0]);
+            start = end;
+            (tree.nodes.len(), lists.parts[0].capacity())
+        });
+        assert!(memory[0].0 > 60_000 && memory[0].1 > 100_000, "{memory:?}");
+        // The list shrinks when the next one starts.
+        assert!(memory[1].0 < 5000 && memory[2].0 < 5000, "{memory:?}");
+        assert!(memory[2].1 < memory[0].1 / 10, "{memory:?}");
+        assert!(memory[3].0 > 26_000, "{memory:?}");
+        // So it is without a new position.
+        assert!(memory[4].0 < 5000, "{memory:?}");
+    }
+
+    /// A ring grows and shrinks with its oldest node at any place, and links
+    /// to nodes that are gone lead nowhere in the new one.
+    #[test]
+    fn a_ring_of_another_length_has_the_same_nodes() {
+        let data = sample(60_000, 3);
+        let limits = limits(4000, u32::MAX, 64);
+        let one = find(&data, &[60_000], limits, 10, 0);
+        for short in [100, 130, 170] {
+            // Long pieces come after 40 short ones.
+            let mut ends = vec![short];
+            while let Some(end) = ends.last().filter(|&&end| end < 60_000) {
+                let len = if ends.len() % 41 == 0 { 3000 } else { short };
+                ends.push((end + len).min(60_000));
+            }
+            assert!(find(&data, &ends, limits, 10, 0) == one, "{short}");
+        }
+    }
+
+    /// A part that gets few strings keeps the nodes that the first of them
+    /// can reach, also if they are too far away for the last ones.
+    #[test]
+    fn a_part_with_few_strings_keeps_the_window() {
+        let mut data = sample(11_000, 3);
+        data.resize(data.len() + 5000, 7);
+        let start = data.len();
+        data.extend_from_within(2000..2500);
+        data.resize(data.len() + 10_000, 7);
+        let limits = limits(16_000, 64, 64);
+        let one = find(&data, &[data.len()], limits, 10, 1);
+        assert!(matches!(one[start].last(), Some((64, 5000..))));
+        let two = find(&data, &[start, data.len()], limits, 10, 1);
+        assert!(two == one);
     }
 
     /// The trees forget what the window has lost: one that starts later

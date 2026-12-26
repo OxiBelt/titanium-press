@@ -807,11 +807,12 @@ they would be coded with, and the state starts over after them.
 
 A tree node has 20 bytes: the first 8 bytes of its string, which decide
 most comparisons without a look at the data, its position and two links.
-With a full dictionary the trees need 23 to 25 bytes for each of its bytes,
+With a full dictionary the trees need 23 to 30 bytes for each of its bytes,
 about 250 MB at level 6 and 1.6 GB at level 9, but they grow only as far as
-the data does. An input that fits into the first segment gets the smallest
-dictionary that holds it, so small inputs need little memory, and their
-decoders as well.
+the data does. The trees are in up to 256 parts by a hash of the strings, and
+a part gives memory back when other data give it far fewer strings. An input
+that fits into the first segment gets the smallest dictionary that holds it,
+so small inputs need little memory, and their decoders as well.
 
 ## bzip2 decoder
 
