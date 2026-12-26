@@ -1,6 +1,7 @@
 //! Compression and decompression formats in Rust.
 //!
-//! titanium-press is in initial development. This crate names the formats
+//! titanium-press is in initial development: the crate is unaudited, and its
+//! API may change between minor versions before 1.0.0. It names the formats
 //! that it supports ([`Format`]), recognizes their encoded streams by their
 //! leading magic bytes ([`Format::detect`]), and decodes and encodes raw
 //! DEFLATE ([`deflate`]) and its [`zlib`] and [`gzip`] containers, Zstandard

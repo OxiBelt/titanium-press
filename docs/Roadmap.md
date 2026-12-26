@@ -1,8 +1,9 @@
 # Roadmap
 
-titanium-press is in initial development. The milestones below are the intended
-order of work; each lands as a chain of small pull requests with unit
-tests, fuzz targets and the matching
+titanium-press is in initial development. The milestones below are in the order
+of the work, and everything in them has landed: it is the content of the first
+release, 0.1.0. Each milestone lands as a chain of small pull requests with
+unit tests, fuzz targets and the matching
 [Docker end-to-end](../tests/e2e/README.md) capabilities.
 
 ## Milestone 0: foundation
@@ -62,7 +63,7 @@ the peer.
 
 ## Later milestones
 
-The order is not fixed yet:
+The other formats, without an order between them:
 
 - Zstandard (RFC 8878). The decoders and encoders have landed, also for one
   call on several threads, with the `zstd_decode`, `zstd_roundtrip`,

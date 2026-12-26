@@ -3,26 +3,36 @@
 Compression and decompression formats written in Rust: DEFLATE with its
 zlib and gzip containers, Zstandard, Brotli, xz, bzip2 and LZ4.
 
-The crate is in initial development. It names the formats (`Format`),
-detects an encoded stream by its leading magic bytes (`Format::detect`) and
-decodes raw DEFLATE (`deflate::inflate` and the streaming
-`deflate::Inflater`) and its zlib and gzip containers (`zlib::decompress`,
-`gzip::decompress` and their streaming `Decoder`s). It encodes them at
-levels 0 to 9 (`deflate::deflate`, `zlib::compress`, `gzip::compress` and
-the streaming `Deflater` and `Encoder`s). It decodes Zstandard
-(`zstd::decompress` and the streaming `zstd::Decoder`) and encodes it at
-levels 1 to 22 and below 0 (`zstd::compress` and the streaming
-`zstd::Encoder`). It decodes and encodes Brotli, at levels 0 to 11
-(`brotli::decompress`, `brotli::compress` and the streaming
-`brotli::Decoder` and `brotli::Encoder`). It decodes xz files
-(`xz::decompress` and the streaming `xz::Decoder`) and encodes them at
-levels 0 to 9 (`xz::compress` and the streaming `xz::Encoder`). It decodes
-bzip2 (`bzip2::decompress` and the streaming `bzip2::Decoder`) and encodes
-it at levels 1 to 9 (`bzip2::compress` and the streaming `bzip2::Encoder`).
-It decodes LZ4 frames (`lz4::decompress` and the streaming `lz4::Decoder`)
-and encodes them at levels 1 to 12 (`lz4::compress` and the streaming
-`lz4::Encoder`). It has no dependencies unless the `tokio` feature is on.
-See the [project README](https://github.com/OxiBelt/titanium-press#readme).
+The crate is in initial development: it is unaudited, and its API may change
+between minor versions before 1.0.0. Add it with `cargo add titanium-press`,
+or in `Cargo.toml`:
+
+```toml
+[dependencies]
+titanium-press = "0.1"
+```
+
+Each format has a module with functions for whole inputs and a streaming
+decoder and encoder:
+
+| Format | Module | Levels | Whole inputs | Streaming |
+|---|---|---|---|---|
+| Raw DEFLATE | `deflate` | 0 to 9 | `inflate`, `deflate` | `Inflater`, `Deflater` |
+| zlib | `zlib` | 0 to 9 | `decompress`, `compress` | `Decoder`, `Encoder` |
+| gzip | `gzip` | 0 to 9 | `decompress`, `compress` | `Decoder`, `Encoder` |
+| Zstandard | `zstd` | 1 to 22 and below 0 | `decompress`, `compress` | `Decoder`, `Encoder` |
+| Brotli | `brotli` | 0 to 11 | `decompress`, `compress` | `Decoder`, `Encoder` |
+| xz | `xz` | 0 to 9 | `decompress`, `compress` | `Decoder`, `Encoder` |
+| bzip2 | `bzip2` | 1 to 9 | `decompress`, `compress` | `Decoder`, `Encoder` |
+| LZ4 frames | `lz4` | 1 to 12 | `decompress`, `compress` | `Decoder`, `Encoder` |
+
+The functions for whole inputs also exist for several threads, with the
+suffix `_parallel` and the same output. `Format` names the formats, and
+`Format::detect` recognizes a stream by its leading magic bytes, which raw
+DEFLATE and Brotli do not have. The crate has no dependencies unless the
+`tokio` feature is on. See the
+[project README](https://github.com/OxiBelt/titanium-press#readme) and the
+[changelog](https://github.com/OxiBelt/titanium-press/blob/main/CHANGELOG.md).
 
 ## Decoding untrusted input
 
@@ -95,16 +105,16 @@ an `AsyncBufRead`, such as tokio's `BufReader`) and `AsyncWrite`; there,
 
 ```toml
 [dependencies]
-titanium-press = { version = "...", features = ["tokio"] }
+titanium-press = { version = "0.1", features = ["tokio"] }
 ```
 
 ## Priorities
 
-With the `tokio` feature, `pool::Pool` encodes and decodes whole inputs on
-the runtime's threads for blocking work. Each query has a priority. When
-more queries wait than may run at the same time, the one with the largest
-number goes first, or with `PriorityOrder::Ascending` the one with the
-smallest:
+With the `tokio` feature, `pool::Pool` encodes and decodes whole inputs of
+raw DEFLATE, zlib and gzip on the runtime's threads for blocking work. Each
+query has a priority. When more queries wait than may run at the same time,
+the one with the largest number goes first, or with
+`PriorityOrder::Ascending` the one with the smallest:
 
 ```rust,ignore
 use titanium_press::deflate::{InflateOptions, Level};

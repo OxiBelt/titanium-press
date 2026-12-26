@@ -4,7 +4,8 @@
 
 titanium-press has a Cargo workspace (the crate applications depend on,
 `titanium-press`, and the unpublished end-to-end peer `titanium-press-e2e`)
-described in [Architecture](Architecture.md), with no published releases. The
+described in [Architecture](Architecture.md). Its releases are listed in the
+[changelog](../CHANGELOG.md), which is part of each release's tag. The
 [contributor guide](../CONTRIBUTING.md) owns workflow and commit rules; the
 [security policy](../SECURITY.md) owns disclosure and support.
 

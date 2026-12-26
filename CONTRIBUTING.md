@@ -1,8 +1,9 @@
 # Contributing to titanium-press
 
 titanium-press is a Rust compression library project in initial development. Its
-crates are unreleased and have no stable API or support commitment yet. This
-document is the source of truth for contributor workflow; [AGENTS.md](AGENTS.md)
+API may change between minor versions before 1.0.0, and only the latest release
+is supported ([support policy](SECURITY.md#scope-and-support)). This document
+is the source of truth for contributor workflow; [AGENTS.md](AGENTS.md)
 provides agent orientation and [Architecture](docs/Architecture.md) the design.
 
 ## Repository layout
