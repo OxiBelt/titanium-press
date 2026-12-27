@@ -49,6 +49,7 @@ the total requested from the allocator by one run (per message in
 | `history` | titanium-press streaming at output buffers of 1 KiB to 1 MiB under every growth policy and window transfer. |
 | `checksum` | CRC-32 and Adler-32 of each input: titanium-press under the chosen policy and with the portable code only, and libdeflate. |
 | `small` | Inputs cut into 256 B to 16 KiB messages, each its own stream with a fresh decoder: every implementation, and titanium-press streaming under every growth policy. |
+| `dictionary` | With feature `dictionary`, preparation and repeated dcz and dcb encoding and decoding with related and unrelated resources. |
 
 [zlib-rs]: https://github.com/trifectatechfoundation/zlib-rs
 [miniz_oxide]: https://github.com/Frommi/miniz_oxide
@@ -58,6 +59,38 @@ the total requested from the allocator by one run (per message in
 
 The summary on standard output has one Markdown table per experiment; the
 CSV has one row per measurement.
+
+## Dictionary compression
+
+The optional `dictionary` experiment enables the library's `tokio` feature
+for the synchronous context pool. Run the deterministic smoke test with
+
+```sh
+cargo run --manifest-path bench/Cargo.toml --release --locked \
+  --features dictionary -- --only dictionary --quick --out dictionary.csv
+```
+
+Omit `--quick` to measure up to 64 MiB per input instead of 512 KiB. Use
+`--corpus` to supply files. Files shorter than eight bytes are skipped.
+The related dictionary is the first 16 MiB or less of the measured
+input, with byte zero and every 257th byte after it XORed with 0x5a. The
+unrelated dictionary is a fixed pseudorandom sequence of the same length.
+
+- `copy-and-hash` builds a shared dictionary. `index` prepares the encoder
+  index from that handle. These rows use dictionary bytes for throughput
+  and zero for `compressed`.
+- Every other row uses those handles and the codec defaults. The harness
+  checks encoded bytes against one-shot compression and decoded output
+  against the input before timing. The percentage in the table is
+  `100 * compressed / size` including the transport header.
+- `parallel-2` requests up to two threads. A call can run on one thread,
+  particularly when a stream fits in one Brotli stripe. A short smoke run
+  cannot establish parallel speedup.
+- `pool` checks out a streaming context from a warmed `ContextPool` that
+  keeps one idle context per kind. Each call allocates its own output.
+  The decoder grows it in 64 KiB increments. Allocations include the
+  output, thread setup and worker allocations when applicable. They omit
+  pool construction, dictionary preparation and any retained memory.
 
 ## Paired encoder runs
 

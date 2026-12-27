@@ -21,6 +21,8 @@ pub(crate) fn run(experiment: &str, inputs: &[Input], config: &Config) -> Vec<Ro
             "history" => history(input, config, &mut rows),
             "small" => small(input, config, &mut rows),
             "checksum" => crate::checksums::checksum(input, config, &mut rows),
+            #[cfg(feature = "dictionary")]
+            "dictionary" => crate::dictionary::run(input, config, &mut rows),
             _ => unreachable!("unknown experiment"),
         }
     }
@@ -33,7 +35,7 @@ pub(crate) fn fail(what: &str) -> ! {
 }
 
 /// Bytes allocated by one call of `f`.
-fn allocated<T>(f: impl FnOnce() -> T) -> u64 {
+pub(crate) fn allocated<T>(f: impl FnOnce() -> T) -> u64 {
     let (before, _) = alloc::snapshot();
     black_box(f());
     alloc::snapshot().0 - before
@@ -344,6 +346,16 @@ pub(crate) fn summarize(experiment: &str, rows: &[Row]) {
             .iter()
             .filter(|r| r.file == file && r.mode == mode && r.parameter == parameter)
             .map(|r| {
+                if experiment == "dictionary" && r.compressed > 0 {
+                    return format!(
+                        "{} {:.0} ({} = {:.2}%, {})",
+                        r.implementation,
+                        r.mb_per_s,
+                        r.compressed,
+                        100.0 * r.compressed as f64 / r.size as f64,
+                        r.alloc_bytes
+                    );
+                }
                 format!(
                     "{} {:.0} ({}, {})",
                     r.implementation, r.mb_per_s, r.compressed, r.alloc_bytes

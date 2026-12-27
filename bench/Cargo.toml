@@ -15,6 +15,10 @@ publish = false
 
 [workspace]
 
+[features]
+# Only this experiment needs the context pool.
+dictionary = ["titanium-press/tokio"]
+
 [dependencies]
 titanium-press = { path = "../crates/titanium-press" }
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
