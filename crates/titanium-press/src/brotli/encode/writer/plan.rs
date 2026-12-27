@@ -67,13 +67,13 @@ impl Planner {
 
     /// Divides the symbols, which have no contexts yet, into blocks in many
     /// rounds.
-    pub(super) fn divide(&mut self, rounds: Rounds) {
+    pub(super) fn divide(&mut self, rounds: Rounds, cancel: &dyn Fn() -> bool) -> Option<()> {
         let input = Input {
             symbols: &self.symbols,
             width: self.width(),
             rows: 1,
         };
-        self.refiner.run(input, rounds, &mut self.split);
+        self.refiner.run(input, rounds, &mut self.split, cancel)
     }
 
     /// Codes the category with the blocks that were found last.

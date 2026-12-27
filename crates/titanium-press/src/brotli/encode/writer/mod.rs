@@ -129,6 +129,20 @@ impl Writer {
         last: bool,
         out: &mut Vec<u8>,
     ) {
+        self.write_checked(data, range, commands, (level, &|| false), last, out);
+    }
+
+    /// Writes one meta-block. Cancellation abandons the encoder, so no
+    /// partial plan is ever used for later input.
+    pub(super) fn write_checked(
+        &mut self,
+        data: &[u8],
+        range: Range<usize>,
+        commands: &[Command],
+        (level, cancel): (Level, &dyn Fn() -> bool),
+        last: bool,
+        out: &mut Vec<u8>,
+    ) -> Option<()> {
         debug_assert!((1..=MAX_META_BLOCK).contains(&range.len()));
         debug_assert_eq!(
             range.len(),
@@ -145,6 +159,9 @@ impl Writer {
         };
         self.modes.clear();
         self.code_plain(data, range.start, commands, effort);
+        if cancel() {
+            return None;
+        }
         if level.get() >= 4 {
             let literals = Literals {
                 data,
@@ -152,9 +169,12 @@ impl Writer {
                 commands,
                 count: self.symbols.literals,
             };
-            self.code_blocks(literals, level, effort);
+            self.code_blocks(literals, level, effort, cancel)?;
         }
-        let (distance_code, mut extra_bits) = self.code_distances(level, effort);
+        let (distance_code, mut extra_bits) = self.code_distances(level, effort, cancel)?;
+        if cancel() {
+            return None;
+        }
         for (lengths, &count) in LENGTHS.iter().zip(self.counts[1].row(0)) {
             extra_bits += u64::from(count) * u64::from(lengths.insert_bits + lengths.copy_bits);
         }
@@ -168,7 +188,7 @@ impl Writer {
             if last {
                 self.finish(out);
             }
-            return;
+            return Some(());
         }
         self.header.write(&mut self.bits, out);
         Body::set_extra_bits(&mut self.distance.codes, distance_code);
@@ -190,6 +210,7 @@ impl Writer {
         if last {
             self.bits.align(out);
         }
+        Some(())
     }
 
     /// Writes a meta-block of metadata, which decoders skip, at most
@@ -250,32 +271,45 @@ impl Writer {
 
     /// Chooses the parameters of the distances and codes them. Returns the
     /// parameters and the extra bits of all distances.
-    fn code_distances(&mut self, level: Level, effort: Effort) -> (DistanceCode, u64) {
+    fn code_distances(
+        &mut self,
+        level: Level,
+        effort: Effort,
+        cancel: &dyn Fn() -> bool,
+    ) -> Option<(DistanceCode, u64)> {
+        if cancel() {
+            return None;
+        }
         let stride = match level.get() {
             0..4 => self.symbols.distances.len() / DISTANCE_SAMPLE + 1,
             _ => 1,
         };
-        let chosen = self.chooser.choose(&self.symbols.distances, stride);
-        let extra_bits = self.code_distances_with(chosen, level, effort);
+        let (chosen, simple) = self.chooser.choose(&self.symbols.distances, stride);
+        let extra_bits = self.code_distances_with(chosen, level, effort, cancel)?;
         // The choice does not know the blocks. Those may do better with the
         // fewest symbols.
-        let simple = DistanceCode::default();
         if level.get() < 7 || chosen == simple {
-            return (chosen, extra_bits);
+            return Some((chosen, extra_bits));
         }
         let mut other = core::mem::take(&mut self.distance);
-        let simple_extra_bits = self.code_distances_with(simple, level, effort);
+        let simple_extra_bits = self.code_distances_with(simple, level, effort, cancel)?;
         if self.distance.bits() + simple_extra_bits < other.bits() + extra_bits {
-            return (simple, simple_extra_bits);
+            return Some((simple, simple_extra_bits));
         }
         core::mem::swap(&mut self.distance, &mut other);
         self.symbols.set_distance_symbols(chosen);
-        (chosen, extra_bits)
+        Some((chosen, extra_bits))
     }
 
     /// Codes the distances with some parameters, and returns their extra
     /// bits.
-    fn code_distances_with(&mut self, code: DistanceCode, level: Level, effort: Effort) -> u64 {
+    fn code_distances_with(
+        &mut self,
+        code: DistanceCode,
+        level: Level,
+        effort: Effort,
+        cancel: &dyn Fn() -> bool,
+    ) -> Option<u64> {
         self.symbols.set_distance_symbols(code);
         let counts = &mut self.counts[2];
         counts.reset(code.symbols(), 1);
@@ -289,9 +323,9 @@ impl Writer {
         self.distance.map.resize(DISTANCE_CONTEXTS, 0);
         self.distance.code(counts, effort, &mut self.tools);
         if level.get() >= 4 && !self.symbols.distances.is_empty() {
-            self.distance_blocks(level, effort);
+            self.distance_blocks(level, effort, cancel)?;
         }
-        extra_bits
+        Some(extra_bits)
     }
 
     /// Puts everything in front of the first command into the header.

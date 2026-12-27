@@ -37,7 +37,13 @@ pub(super) struct Refiner {
 
 impl Refiner {
     /// Divides symbols without contexts into the blocks of `split`.
-    pub(super) fn run(&mut self, input: Input<'_>, rounds: Rounds, split: &mut Split) {
+    pub(super) fn run(
+        &mut self,
+        input: Input<'_>,
+        rounds: Rounds,
+        split: &mut Split,
+        cancel: &dyn Fn() -> bool,
+    ) -> Option<()> {
         /// The least symbols of a type at the start.
         const LEAST: usize = 512;
         let types = (input.symbols.len() / LEAST + 1).min(rounds.types);
@@ -55,7 +61,10 @@ impl Refiner {
         self.types.count(input, split);
         for round in 0..rounds.apart + rounds.joining {
             if split.type_count == 1 {
-                return;
+                break;
+            }
+            if cancel() {
+                return None;
             }
             self.set_costs();
             self.assigner
@@ -68,6 +77,7 @@ impl Refiner {
                 self.types.count(input, split);
             }
         }
+        Some(())
     }
 
     /// Finds the costs of the symbols with each type.

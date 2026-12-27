@@ -57,7 +57,10 @@ fn log2(n: u32) -> u32 {
 }
 
 /// The number of distance symbols without direct codes and postfix bits.
-const DISTANCE_SYMBOLS: usize = 64;
+const ORDINARY_SYMBOLS: usize = 64;
+/// Price prefix references in the same units with two more high bits.
+/// Only the writer picks the postfix that keeps extra bits within 24.
+const DISTANCE_SYMBOLS: usize = ORDINARY_SYMBOLS + 4;
 
 /// The symbol of a distance code.
 #[inline]
@@ -400,7 +403,18 @@ fn learn_table(near: &Counts, all: &Counts) -> Table {
         for (count, sum) in counts.iter_mut().zip(&sums) {
             *count = *count * IN_CONTEXT + sum;
         }
-        symbol_prices(&counts, BOTH)
+        // Keep prices for ordinary streams unchanged, including the
+        // assumed cost of an absent symbol.
+        let ordinary = counts[ORDINARY_SYMBOLS..].iter().all(|&n| n == 0);
+        prices_for(
+            &counts,
+            BOTH,
+            if ordinary {
+                ORDINARY_SYMBOLS
+            } else {
+                DISTANCE_SYMBOLS
+            },
+        )
     });
     Table::new(
         |symbol| commands[symbol],
@@ -421,8 +435,15 @@ fn mix<const N: usize>(near: &[u32; N], all: &[u32; N]) -> [u32; N] {
 /// more than a code for it would, in a code where each such symbol counts
 /// `missing`.
 fn symbol_prices<const N: usize>(counts: &[u32; N], missing: u32) -> [u32; N] {
+    prices_for(counts, missing, N)
+}
+
+fn prices_for<const N: usize>(counts: &[u32; N], missing: u32, symbols: usize) -> [u32; N] {
     let total: u32 = counts.iter().sum();
-    let absent = counts.iter().filter(|&&count| count == 0).count() as u32;
+    let absent = counts[..symbols]
+        .iter()
+        .filter(|&&count| count == 0)
+        .count() as u32;
     let rare = log2(total + absent * missing) + 2 * BIT - log2(missing);
     let total = log2(total);
     counts.map(|count| {

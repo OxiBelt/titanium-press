@@ -74,7 +74,9 @@ impl DistanceCode {
 /// Distance codes from here on are counted by their highest bits only.
 const FAR: u32 = 1024;
 /// The groups of far distances with the same two highest bits.
-const FAR_STEPS: usize = 2 * 24;
+// With a 128 MiB prefix, a 16 MiB window and the static dictionary the
+// highest set bit of a distance is at most bit 27.
+const FAR_STEPS: usize = 2 * 27;
 /// The low bits of far distances that are counted: the longest postfix.
 const LOW_BITS: u32 = 3;
 
@@ -94,7 +96,16 @@ impl DistanceChooser {
     /// Chooses the parameters that make every `stride`-th of the distance
     /// `codes`, all with one prefix code, the smallest. The direct distances
     /// are tried in some steps, and then closer to the best one.
-    pub(super) fn choose(&mut self, codes: &[u32], stride: usize) -> DistanceCode {
+    /// Also returns the simplest parameters that cover every distance.
+    pub(super) fn choose(&mut self, codes: &[u32], stride: usize) -> (DistanceCode, DistanceCode) {
+        // With no direct codes, the last symbol reaches a distance of
+        // (2^26 - 4) << postfix. A prefix may require more than zero
+        // postfix bits. Check even the distances the sample skips.
+        let largest = codes.iter().copied().max().unwrap_or(0);
+        let mut simple = DistanceCode::default();
+        while simple.symbol(largest) >= simple.symbols() {
+            simple.postfix += 1;
+        }
         self.count(codes, stride);
         let mut best = (u64::MAX, DistanceCode::default());
         let mut try_code = |postfix: u32, steps: u32| {
@@ -109,7 +120,7 @@ impl DistanceChooser {
             best.1
         };
         let mut found = DistanceCode::default();
-        for postfix in 0..4 {
+        for postfix in simple.postfix..4 {
             for steps in [0, 3, 7, 11, 15] {
                 found = try_code(postfix, steps);
             }
@@ -120,7 +131,7 @@ impl DistanceChooser {
                 try_code(found.postfix, steps);
             }
         }
-        best.1
+        (best.1, simple)
     }
 
     fn count(&mut self, codes: &[u32], stride: usize) {
@@ -217,11 +228,30 @@ mod tests {
     }
 
     #[test]
+    fn a_distant_prefix_may_be_outside_the_sample() {
+        let mut chooser = DistanceChooser::default();
+        for d in [(1 << 26) - 4, (1 << 26) - 3, 1 << 27, (145 << 20)] {
+            let far = d + SHORT_CODES - 1;
+            for stride in [1, 2] {
+                let (chosen, simple) = chooser.choose(&[17, far, 19], stride);
+                for code in [chosen, simple] {
+                    let symbol = code.symbol(far);
+                    assert!(symbol < code.symbols());
+                    let bits = code.extra_bits(symbol);
+                    assert!(bits <= 24);
+                    let extra = code.extra(far, bits);
+                    assert_eq!(distance(code, symbol as u32, extra as u32), d);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_parameters_follow_the_distances() {
         let mut chooser = DistanceChooser::default();
         let mut choose = |distances: &mut dyn Iterator<Item = u32>| {
             let codes: Vec<u32> = distances.map(|d| d + SHORT_CODES - 1).collect();
-            chooser.choose(&codes, 1)
+            chooser.choose(&codes, 1).0
         };
         assert_eq!(choose(&mut core::iter::empty()), DistanceCode::default());
         // Multiples of 8 all have the same three low bits.
