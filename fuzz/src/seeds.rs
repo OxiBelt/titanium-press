@@ -8,6 +8,8 @@
 use titanium_press::deflate::{self, Deflater, Level};
 use titanium_press::{gzip, zlib};
 
+use crate::dictionary::seeds as dictionary_seeds;
+use crate::format_detect::seeds as format_seeds;
 use crate::input::{put_field, put_short_field};
 use crate::stream::Encoder;
 
@@ -16,7 +18,13 @@ pub type Target = (&'static str, fn(&[u8]), fn() -> Vec<Vec<u8>>);
 
 /// Every fuzz target.
 pub const TARGETS: &[Target] = &[
-    ("format_detect", crate::format_detect, format_detect),
+    ("format_detect", crate::format_detect, format_seeds),
+    ("dcz_decode", crate::dcz_decode, dictionary_seeds),
+    ("dcz_roundtrip", crate::dcz_roundtrip, dictionary_seeds),
+    ("dcz_parallel", crate::dcz_parallel, dictionary_seeds),
+    ("dcb_decode", crate::dcb_decode, dictionary_seeds),
+    ("dcb_roundtrip", crate::dcb_roundtrip, dictionary_seeds),
+    ("dcb_parallel", crate::dcb_parallel, dictionary_seeds),
     ("inflate", crate::inflate, inflate),
     ("zlib_decode", crate::zlib_decode, zlib_decode),
     ("gzip_decode", crate::gzip_decode, gzip_decode),
@@ -58,23 +66,6 @@ pub const TARGETS: &[Target] = &[
     ("lz4_roundtrip", crate::lz4_roundtrip, lz4_roundtrip),
     ("pool_contexts", crate::pool_contexts, pool_contexts),
 ];
-
-fn format_detect() -> Vec<Vec<u8>> {
-    [
-        &b""[..],
-        b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03",
-        b"\x78\x9c\x03\x00\x00\x00\x00\x01",
-        b"\x28\xb5\x2f\xfd\x24\x00\x01\x00\x00",
-        b"\xfd7zXZ\x00\x00\x04\xe6\xd6\xb4\x46",
-        b"BZh91AY&SY",
-        b"\x04\x22\x4d\x18\x64\x40\xa7",
-        b"gzip",
-        b"zstd",
-    ]
-    .iter()
-    .map(|s| s.to_vec())
-    .collect()
-}
 
 /// Sample data: text with repeats, a run, a counter and a few bytes of
 /// noise, `len` bytes long.
@@ -862,7 +853,7 @@ fn bzip2_roundtrip() -> Vec<Vec<u8>> {
 }
 
 fn io_adapters() -> Vec<Vec<u8>> {
-    let mut seeds = Vec::new();
+    let mut seeds = crate::dictionary::io_seeds();
     for (i, (level, data)) in payloads().into_iter().enumerate() {
         for container in 0u8..3 {
             for encode in [false, true] {
@@ -893,7 +884,7 @@ fn io_adapters() -> Vec<Vec<u8>> {
 }
 
 fn pool_contexts() -> Vec<Vec<u8>> {
-    let mut seeds = Vec::new();
+    let mut seeds = vec![crate::dictionary::pool_seed()];
     for (i, (_, data)) in payloads().into_iter().enumerate() {
         // Streams of every kind, one after another on the same contexts.
         let mut seed = vec![(i % 3) as u8];

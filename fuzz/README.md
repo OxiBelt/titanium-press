@@ -3,8 +3,8 @@
 A [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) project for the
 untrusted-input surfaces of titanium-press: the format detection of
 `titanium_press::Format`, the decoders and encoders of all formats, the I/O
-adapters over those of the DEFLATE family, and the pool that uses these for
-one stream after another.
+adapters over the DEFLATE family and the two dictionary content codings,
+and the pool that uses these for one stream after another.
 
 The project is not a member of the workspace (the root `Cargo.toml`
 excludes it). It has its own `Cargo.toml` and `Cargo.lock`, depends on the
@@ -18,7 +18,7 @@ returns without panicking.
 
 | Target | Topic | Input | Checks |
 |---|---|---|---|
-| `format_detect` | format | any bytes | `Format::detect` depends only on the first `Format::DETECT_LEN` bytes and never reports raw DEFLATE or Brotli; detected formats and any input that parses as a format name round-trip through `Format::name` |
+| `format_detect` | format | any bytes | `Format::detect` depends only on the first `Format::DETECT_LEN` bytes and never reports raw DEFLATE or Brotli; detected formats and any input that parses as a format name round-trip through `Format::name`. Parsed dictionary headers agree with detection and contain the exact digest bytes |
 | `inflate` | deflate | decoder options, input and output split sizes, a level, then a raw DEFLATE stream | `deflate::inflate` and an `Inflater` with the fuzzed `HistoryPolicy`, `WindowTransfer` and output limit, fed in fuzzed input pieces and output slices, give the same output or the same error; the streaming contract holds on every call; the output limit is exact; decoded data round-trips through `deflate::deflate` |
 | `zlib_decode` | deflate | as `inflate`, with an optional preset dictionary, then a zlib stream | the same agreement between `zlib::decompress` (or `decompress_with_dictionary`) and `zlib::Decoder`; decoded data round-trips through `zlib::Encoder` with the same dictionary, which matches `zlib::compress` without one |
 | `gzip_decode` | deflate | as `inflate`, with `GzipOptions` (multi-member, field limits), then a gzip stream | the same agreement between `gzip::decompress_with` (and `gzip::decompress` for the default options) and `gzip::Decoder`; header fields stay within their limits; decoded data round-trips through `gzip::Encoder` with the first member's header fields, which read back unchanged |
@@ -39,10 +39,16 @@ returns without panicking.
 | `bzip2_decode` | bzip2 | a mode, an output limit, input and output split sizes, then bzip2 streams | `bzip2::decompress` and a `bzip2::Decoder` with the same options, fed in fuzzed input pieces and output slices, give the same output or the same error; the streaming contract holds on every call; the output limit is exact; a decoder that was used and reset does what a new one does. Unless the mode says otherwise, wrong checksums are put right first, so that changed streams get past them |
 | `bzip2_parallel` | bzip2 | a number of threads, a mode, an output limit, a number of copies, changes and a length to cut off, then a bzip2 stream | `bzip2::decompress_parallel` gives the output or the error of `bzip2::decompress` for copies of the stream that are changed and cut |
 | `bzip2_roundtrip` | bzip2 | a level, a number of threads, a repeat count, piece sizes and flush points, then data, as it is or as runs of a byte with their lengths | the output decodes back to the data, one-shot and streaming; after each `flush` the output so far decodes to all the data so far; without flushes the output equals that of `bzip2::compress` and `bzip2::compress_parallel` |
-| `io_adapters` | io | a container (raw, zlib, gzip), reading or writing, decoder options, piece sizes and `WouldBlock` or `Interrupted` errors of the source or sink and of the calls, a level, flush points, then a stream or data | an `io::DecodeReader` gives the one-shot decoder's data or error and leaves the bytes after a stream in the source; an `io::EncodeWriter` without flushes gives the one-shot encoder's stream; after a flush all data so far decodes from the sink; what it writes reads back as the data |
+| `dcz_decode` | dcz | a dictionary, limits, piece sizes and a resource or body | one-shot and incremental decoding agree across splits and resets, including frame boundaries and output limits |
+| `dcb_decode` | dcb | as for `dcz_decode`, with a Brotli body | the same checks on a single resource |
+| `dcz_roundtrip` | dcz | a dictionary, level, frame and window settings, checksum, piece sizes, flushes and data | header detection and verification, readable flushed prefixes, one-shot and incremental round trips, identical bytes without flushes |
+| `dcb_roundtrip` | dcb | a dictionary, level, piece sizes, flushes and data | the same checks for dictionary-compressed Brotli |
+| `dcz_parallel` | dcz | as for `dcz_decode`, with up to four threads | serial and parallel encoders produce identical bytes, and decoders return the same data or error |
+| `dcb_parallel` | dcb | as for `dcb_decode`, with up to four threads | the same checks for dictionary-compressed Brotli |
+| `io_adapters` | io | a container (raw, zlib, gzip, dcz, dcb), reading or writing, decoder options, piece sizes and `WouldBlock` or `Interrupted` errors of the source or sink and of the calls, a level, flush points, then a stream or data | an `io::DecodeReader` gives the one-shot decoder's data or error and leaves the bytes after a stream in the source; an `io::EncodeWriter` without flushes gives the one-shot encoder's stream; after a flush all data so far decodes from the sink; what it writes reads back as the data |
 | `lz4_decode` | lz4 | the multi-frame bit, whether to make the checksums of the headers and blocks right, an output limit, input and output split sizes, then LZ4 frames | the same agreement between `lz4::decompress`, `lz4::decompress_parallel` on 2 to 4 threads and `lz4::Decoder`; the output limit is exact |
 | `lz4_roundtrip` | lz4 | a level, a block size and the flags of the frame, piece sizes and flush points, a repeat count, then data | the output decodes back to the data, one-shot and streaming, and its blocks end with the literals that the format asks for; after each `flush` the output so far decodes to all the data so far; without flushes the output equals `lz4::compress`; on several threads `lz4::compress_parallel` gives the same bytes |
-| `pool_contexts` | pool | the number of contexts a `pool::ContextPool` keeps, then several streams, each with a container (raw, zlib, gzip), encoding or decoding, whether it stops half-way, piece sizes, a level, flush points and data, or decoder options, output buffer sizes and a stream | an encoder that was used for the streams before writes the bytes of a new one; such a decoder gives the output, the progress or the error of a new one in every call |
+| `pool_contexts` | pool | the number of contexts a `pool::ContextPool` keeps, then several streams, each with a container (raw, zlib, gzip, dcz, dcb), encoding or decoding, whether it stops half-way, piece sizes, a level, flush points and data, or decoder options, output buffer sizes and a stream | an encoder that was used for the streams before writes the bytes of a new one; such a decoder gives the output, the progress or the error of a new one in every call |
 
 `src/lib.rs` holds the shared helpers: `input::Input` reads a fuzz input as
 a program (every read succeeds, so any input is valid), and `split` cuts
@@ -55,6 +61,15 @@ streaming contract on every call and reports the result a one-shot decoder
 gives. `src/policies.rs` serves the `_accel` targets: the backend policies
 they compare (`accel::set_policy` is process-wide; libFuzzer runs one input
 at a time, and each harness restores the policy it found).
+
+The six dictionary targets share `src/dictionary.rs`. They take a raw
+dictionary of up to 65,535 bytes, padding shorter ones to the coding's
+minimum, and up to 64 KiB of data. The decoder and parallel targets take
+whole resources, bodies with a freshly computed header, or data to encode
+before optionally changing a byte or truncating the result. They limit
+output to 64 KiB. The adapter and pool targets take dictionaries of up
+to 255 bytes. The pool seeds change dictionaries between streams and
+include contexts dropped before completion.
 
 The harnesses bound their work so that every run stays fast. They decode
 streams of at most 64 KiB with an output limit of at most 1 MiB, or none

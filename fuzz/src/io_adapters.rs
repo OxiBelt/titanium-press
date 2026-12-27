@@ -5,7 +5,7 @@ use std::io::{self, BufRead, ErrorKind, Read, Write};
 use titanium_press::deflate::{self, DecodeError, Deflater, InflateOptions, Inflater};
 use titanium_press::io::{DecodeReader, EncodeWriter};
 use titanium_press::stream::{Decode, Encode};
-use titanium_press::{gzip, zlib};
+use titanium_press::{Format, dcb, dcz, gzip, zlib};
 
 use crate::input::Input;
 use crate::stream::{MAX_STREAM, inflate_options, level};
@@ -202,20 +202,78 @@ fn write<E: Encode>(
 ///   flush, and always a stream that reads back as the data;
 /// - after a flush, all data so far can be decoded from the sink.
 ///
-/// Input: the container (byte modulo 3), a byte whose low bit selects
+/// Input: the container (byte modulo 5), a byte whose low bit selects
 /// writing, options (see `stream::inflate_options`), the calls of the
 /// source or sink and those of the reader or writer (each an 8-bit
 /// length-prefixed field of sizes and a byte whose bits are errors), the
-/// level byte, the flush bits, then the stream or the data.
+/// level byte, the flush bits, an 8-bit length-prefixed dictionary for
+/// dcz or dcb, then the stream or the data.
 pub fn io_adapters(data: &[u8]) {
     let mut input = Input::new(data);
-    let container = input.choose(3);
+    let container = input.choose(5);
     let encode = input.bool();
     let options = inflate_options(&mut input, data.len());
     let inner = Calls::read(&mut input);
     let outer = Calls::read(&mut input);
     let level = level(&mut input);
     let flushes = input.byte();
+    if container >= 3 {
+        let bytes = input.short_field();
+        let data = input.bytes(MAX_DATA);
+        let max_output = Some(if encode {
+            MAX_DATA as u64
+        } else {
+            options
+                .max_output
+                .unwrap_or(MAX_DATA as u64)
+                .min(MAX_DATA as u64)
+        });
+        macro_rules! check {
+            ($codec:ident, $format:ident, $options:expr) => {{
+                let dict = crate::dictionary::dictionary(bytes, Format::$format);
+                let options = $options;
+                let new = || $codec::Decoder::new(dict.clone(), options).unwrap();
+                let encoded;
+                let stream = if encode {
+                    let encoder = $codec::Encoder::new(dict.prepare(), Default::default()).unwrap();
+                    encoded = write(encoder, data, outer.clone(), flushes, inner.clone(), || {
+                        Box::new(new())
+                    });
+                    if flushes == 0 {
+                        assert!(encoded == $codec::compress(data, dict.bytes()).unwrap());
+                    }
+                    &encoded[..]
+                } else {
+                    data
+                };
+                let (result, left) = read(new(), stream, inner, outer);
+                let whole = $codec::decompress_with(stream, &dict, &options);
+                if container == 4 && whole == Err(DecodeError::TrailingData) {
+                    assert!(!left.is_empty());
+                    let prefix = &stream[..stream.len() - left.len()];
+                    assert!(result == $codec::decompress_with(prefix, &dict, &options));
+                } else {
+                    assert!(result == whole);
+                    assert!(result.is_err() || left.is_empty());
+                }
+                if encode {
+                    assert!(result.as_deref() == Ok(data));
+                }
+            }};
+        }
+        match container {
+            3 => check!(
+                dcz,
+                Dcz,
+                dcz::DecodeOptions {
+                    max_output,
+                    ..Default::default()
+                }
+            ),
+            _ => check!(dcb, Dcb, dcb::DecodeOptions { max_output }),
+        }
+        return;
+    }
     let rest = input.rest();
 
     let decode = |stream: &[u8], options: InflateOptions| {
