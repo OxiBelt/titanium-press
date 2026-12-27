@@ -109,7 +109,7 @@ impl Core {
         reader: &mut Reader<'_>,
         output: &mut Output<'_>,
     ) -> Result<(), Stop> {
-        let prefix = self.prefix_len();
+        let prefix = output.prefix_len();
         let block = &mut self.block;
         let tables = block.tables.as_slice();
         let [literal_root, command_root, distance_root] = block.roots;
