@@ -4,6 +4,22 @@
 //! a separate, bounded index that can also be shared by multiple workers.
 //! Neither step needs an I/O runtime. Both take CPU time proportional to
 //! the input, so prepare before submitting queries to a pool.
+//!
+//! Inspect a header to select a resource, then replay it to the decoder.
+//!
+//! ```
+//! use titanium_press::{Format, dcz, dictionary::{Dictionary, Header}};
+//!
+//! let raw = b"reference material";
+//! let dict = Dictionary::new(raw)?;
+//! let wire = dcz::compress(b"more reference material", raw)?;
+//! assert_eq!(Header::parse(&wire[..12])?, None);
+//! let header = Header::parse(&wire)?.unwrap();
+//! header.verify(Format::Dcz, &dict)?;
+//! let data = dcz::decompress_with(&wire, &dict, &Default::default())?;
+//! assert_eq!(data, b"more reference material");
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 use crate::checksum::Sha256;
 #[cfg(not(target_has_atomic = "ptr"))]

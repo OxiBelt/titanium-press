@@ -85,10 +85,9 @@ The other formats, without an order between them:
 
 ## After 0.1.0 — Dictionary compression transport
 
-Implement the binary content codings of
-[RFC 9842](https://www.rfc-editor.org/rfc/rfc9842)
-in stages. Start with raw dictionary preparation and header inspection.
-Add Zstandard and Shared Brotli codecs, including several threads for one
-call. Cover streaming, I/O and the pools, then qualify both directions with
-independent peers, fuzz targets and benchmarks. See the
+The development tree implements the binary content codings of
+[RFC 9842](https://www.rfc-editor.org/rfc/rfc9842). Shared resources,
+header inspection, serial and parallel codecs, streaming, I/O and pools
+are covered by tests, fuzz targets, reference peers and benchmarks.
+HTTP negotiation and caching belong to the application. See the
 [design](Architecture.md#dictionary-compression-transport).

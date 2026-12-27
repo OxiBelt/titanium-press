@@ -1,7 +1,8 @@
 # titanium-press
 
 Compression and decompression formats written in Rust: DEFLATE with its
-zlib and gzip containers, Zstandard, Brotli, xz, bzip2 and LZ4.
+zlib and gzip containers, Zstandard, Brotli, xz, bzip2, LZ4 and the
+dictionary content codings `dcz` and `dcb`.
 
 The `titanium-press` crate has a decoder and an encoder for each of these
 formats, for whole inputs and for streams, and detects most of them by their
@@ -19,8 +20,9 @@ What each release contains is in the [changelog](CHANGELOG.md).
 - `crates/titanium-press-e2e`: the unpublished compression peer of the
   [Docker end-to-end tests](tests/e2e/README.md).
 
-The decoders do not limit the decoded size by default. Set `max_output` in
-their options for untrusted input
+The [dictionary codings](crates/titanium-press/README.md#dictionary-codings)
+default to 64 MiB of decoded output. Other decoders have no default limit.
+Set `max_output` for untrusted input
 ([example](crates/titanium-press/README.md#decoding-untrusted-input)).
 
 See [Architecture](docs/Architecture.md) for the design and
