@@ -66,6 +66,13 @@ impl Layout {
         }
     }
 
+    /// Leave room for framing between cancellation checks in dcb.
+    pub(super) fn for_dcb(level: Level) -> Self {
+        let mut layout = Self::new(level);
+        layout.segment = layout.segment.min(128 << 10);
+        layout
+    }
+
     /// The bytes in front of a segment that it may refer to.
     pub(in crate::brotli) const fn window(&self) -> usize {
         window_size(self.window_bits)
@@ -92,6 +99,13 @@ impl Parser {
     }
 }
 
+/// Resources borrowed for the duration of a call.
+#[derive(Clone, Copy)]
+pub(super) struct Context<'a> {
+    pub(super) prefix: Option<&'a PreparedDictionary>,
+    pub(super) cancel: &'a dyn Fn() -> bool,
+}
+
 /// Writes the segments of a stream one after the other, or only some of
 /// them.
 ///
@@ -102,7 +116,6 @@ impl Parser {
 pub(in crate::brotli) struct Coder {
     level: Level,
     layout: Layout,
-    pub(super) prefix: Option<PreparedDictionary>,
     /// The length of the stream if one segment holds all of it. Short
     /// streams need smaller tables.
     len: Option<usize>,
@@ -126,23 +139,12 @@ impl Coder {
         Self {
             level,
             layout,
-            prefix: None,
             len: None,
             parser: None,
             writer: Writer::new(),
             commands: Vec::new(),
             written: 0,
         }
-    }
-
-    /// Leave room for headers and the expansion of raw meta-blocks
-    /// between cancellation checks (at most 256 KiB of input or output).
-    pub(super) fn with_prefix(level: Level, dictionary: PreparedDictionary) -> Self {
-        let mut layout = Layout::new(level);
-        layout.segment = layout.segment.min(128 << 10);
-        let mut coder = Self::with_layout(level, layout);
-        coder.prefix = Some(dictionary);
-        coder
     }
 
     pub(in crate::brotli) const fn layout(&self) -> &Layout {
@@ -178,16 +180,21 @@ impl Coder {
     /// Writes the segments of `input` that `range` covers. It starts and
     /// ends at multiples of the length of a segment, or at the end of the
     /// input.
-    pub(in crate::brotli) fn segments(
+    pub(super) fn segments(
         &mut self,
         input: &[u8],
         range: Range<usize>,
         out: &mut Vec<u8>,
+        prefix: Option<&PreparedDictionary>,
     ) {
+        let context = Context {
+            prefix,
+            cancel: &|| false,
+        };
         for start in range.clone().step_by(self.layout.segment) {
             let end = range.end.min(start + self.layout.segment);
             let last = end == input.len();
-            self.segment(input, start..end, start as u64, last, out, &|| false);
+            self.segment(input, start..end, start as u64, last, out, context);
         }
     }
 
@@ -197,21 +204,21 @@ impl Coder {
     ///
     /// The `last` segment also ends the stream. Others end at a byte
     /// boundary, unless they are shorter than a segment is.
-    pub(in crate::brotli) fn segment(
+    pub(super) fn segment(
         &mut self,
         data: &[u8],
         range: Range<usize>,
         position: u64,
         last: bool,
         out: &mut Vec<u8>,
-        cancel: &dyn Fn() -> bool,
+        context: Context<'_>,
     ) -> bool {
         let (len, before) = (range.len(), out.len());
         let end = position + len as u64;
         // Then the segment itself ends the stream.
         let is_final = last && !self.has_markers(end);
         let front = &data[..range.end];
-        if !self.meta_block(data, range, position, is_final, out, cancel) || cancel() {
+        if !self.meta_block(data, range, position, is_final, out, context) || (context.cancel)() {
             return false;
         }
         self.written += out.len() - before;
@@ -234,7 +241,7 @@ impl Coder {
         position: u64,
         is_final: bool,
         out: &mut Vec<u8>,
-        cancel: &dyn Fn() -> bool,
+        context: Context<'_>,
     ) -> bool {
         let Layout {
             window_bits,
@@ -246,7 +253,7 @@ impl Coder {
         let parser = self
             .parser
             .get_or_insert_with(|| Parser::new(self.level, window_bits, self.len));
-        let prefix = self.prefix.as_ref();
+        let Context { prefix, cancel } = context;
         match parser {
             Parser::Search(finder) => {
                 finder.parse(data, range.clone(), place, prefix, &mut self.commands);

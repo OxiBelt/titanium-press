@@ -155,9 +155,9 @@ jobs:
 
   # Without the `std` feature the crate is `no_std` with `alloc`
   # (docs/Architecture.md, "no_std"). The targets have no `std`: a
-  # microcontroller, an aarch64 target with the kernels, and the x86-64 and
-  # aarch64 targets whose ABI has no vector registers, which must leave the
-  # kernels out.
+  # pair of microcontrollers with and without pointer atomics, an aarch64
+  # target with the kernels, and the x86-64 and aarch64 targets whose ABI
+  # has no vector registers, which must leave the kernels out.
   no-std:
     name: no_std and single features
     runs-on: ubuntu-26.04
@@ -166,7 +166,7 @@ jobs:
       contents: read
     env:
       NO_STD_TARGETS: >-
-        thumbv7em-none-eabihf aarch64-unknown-none
+        thumbv6m-none-eabi thumbv7em-none-eabihf aarch64-unknown-none
         x86_64-unknown-none aarch64-unknown-none-softfloat
     steps:
       - name: Check out source

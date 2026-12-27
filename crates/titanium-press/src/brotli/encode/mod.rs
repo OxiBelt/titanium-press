@@ -24,6 +24,7 @@ mod writer;
 
 use crate::dictionary::PreparedDictionary;
 use alloc::vec::Vec;
+use segment::Context;
 
 #[cfg(all(test, feature = "std"))]
 pub(super) use command::Command;
@@ -36,7 +37,7 @@ pub(super) use segment::{Coder, Layout};
 
 /// Space for the transport header, raw segments and their framing.
 pub(crate) fn prefixed_bound(level: Level, len: usize) -> usize {
-    let size = Layout::new(level).segment.min(128 << 10);
+    let size = Layout::for_dcb(level).segment;
     len.saturating_add(36).saturating_add(
         len.div_ceil(size)
             .max(1)
@@ -86,6 +87,12 @@ pub struct Encoder {
     position: u64,
 }
 
+// Check even in no_std builds where dictionary handles use Rc.
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Encoder>();
+};
+
 impl core::fmt::Debug for Encoder {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Encoder")
@@ -101,8 +108,8 @@ impl Encoder {
         Self::with_coder(Coder::new(level))
     }
 
-    pub(crate) fn with_prefix(level: Level, dictionary: PreparedDictionary) -> Self {
-        Self::with_coder(Coder::with_prefix(level, dictionary))
+    pub(crate) fn for_dcb(level: Level) -> Self {
+        Self::with_coder(Coder::with_layout(level, Layout::for_dcb(level)))
     }
 
     #[cfg(feature = "tokio")]
@@ -130,7 +137,7 @@ impl Encoder {
     /// Compresses `input`, appending the compressed bytes completed so far
     /// to `output`. Some input stays buffered until a later call.
     pub fn write(&mut self, input: &[u8], output: &mut Vec<u8>) {
-        self.write_checked(input, output, &|| false);
+        self.write_checked(input, output, None, &|| false);
     }
 
     /// A canceled encoder can only be dropped or recycled.
@@ -138,6 +145,7 @@ impl Encoder {
         &mut self,
         mut input: &[u8],
         output: &mut Vec<u8>,
+        prefix: Option<&PreparedDictionary>,
         cancel: &dyn Fn() -> bool,
     ) -> bool {
         while !input.is_empty() {
@@ -146,8 +154,8 @@ impl Encoder {
             }
             if self.room() == 0 {
                 // More input follows this segment.
-                self.begin(None, output);
-                if !self.segment(false, output, cancel) {
+                self.begin(None, output, prefix);
+                if !self.segment(false, output, Context { prefix, cancel }) {
                     return false;
                 }
             }
@@ -163,30 +171,46 @@ impl Encoder {
     /// a decoder can decode all of it. Compression continues with the same
     /// window.
     pub fn flush(&mut self, output: &mut Vec<u8>) {
-        self.begin(None, output);
+        self.flush_with_prefix(output, None);
+    }
+
+    pub(crate) fn flush_with_prefix(
+        &mut self,
+        output: &mut Vec<u8>,
+        prefix: Option<&PreparedDictionary>,
+    ) {
+        self.begin(None, output, prefix);
         if self.pending() > 0 {
-            self.segment(false, output, &|| false);
+            self.segment(
+                false,
+                output,
+                Context {
+                    prefix,
+                    cancel: &|| false,
+                },
+            );
         }
         self.coder.flush(output);
     }
 
     /// Emits the rest of the input and ends the stream.
     pub fn finish(mut self, output: &mut Vec<u8>) {
-        self.finish_checked(output, &|| false);
+        self.finish_checked(output, None, &|| false);
     }
 
     pub(crate) fn finish_checked(
         &mut self,
         output: &mut Vec<u8>,
+        prefix: Option<&PreparedDictionary>,
         cancel: &dyn Fn() -> bool,
     ) -> bool {
         if cancel() {
             return false;
         }
         // If nothing is written yet, this is all input.
-        self.begin(Some(self.pending()), output);
+        self.begin(Some(self.pending()), output, prefix);
         if self.pending() > 0 {
-            return self.segment(true, output, cancel);
+            return self.segment(true, output, Context { prefix, cancel });
         }
         self.coder.finish(&self.buffer, self.position, output);
         true
@@ -213,9 +237,14 @@ impl Encoder {
 
     /// Writes the header of a stream of `len` bytes, if that is known,
     /// unless it is written.
-    fn begin(&mut self, len: Option<usize>, output: &mut Vec<u8>) {
+    fn begin(
+        &mut self,
+        len: Option<usize>,
+        output: &mut Vec<u8>,
+        prefix: Option<&PreparedDictionary>,
+    ) {
         if !self.started {
-            if let Some(dictionary) = &self.coder.prefix {
+            if let Some(dictionary) = prefix {
                 dictionary.write_header(crate::Format::Dcb, output);
             }
             self.coder.start(len, output);
@@ -224,11 +253,11 @@ impl Encoder {
     }
 
     /// Writes the input that is not written yet.
-    fn segment(&mut self, last: bool, output: &mut Vec<u8>, cancel: &dyn Fn() -> bool) -> bool {
+    fn segment(&mut self, last: bool, output: &mut Vec<u8>, context: Context<'_>) -> bool {
         let range = self.start..self.buffer.len();
         if !self
             .coder
-            .segment(&self.buffer, range, self.position, last, output, cancel)
+            .segment(&self.buffer, range, self.position, last, output, context)
         {
             return false;
         }
@@ -276,7 +305,7 @@ pub(super) fn compress_with(mut coder: Coder, input: &[u8]) -> Vec<u8> {
     if input.is_empty() {
         coder.finish(input, 0, &mut output);
     } else {
-        coder.segments(input, 0..input.len(), &mut output);
+        coder.segments(input, 0..input.len(), &mut output, None);
     }
     output
 }
