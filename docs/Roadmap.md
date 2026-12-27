@@ -83,9 +83,9 @@ The other formats, without an order between them:
   also on several threads (`titanium_press::lz4`), with the `lz4_decode` and
   `lz4_roundtrip` fuzz targets and the scenarios of the Docker matrix.
 
-## After 0.1.0 — Dictionary compression transport
+## 0.2.0 — Dictionary compression transport
 
-The development tree implements the binary content codings of
+The `dcz` and `dcb` modules implement the binary content codings of
 [RFC 9842](https://www.rfc-editor.org/rfc/rfc9842). Shared resources,
 header inspection, serial and parallel codecs, streaming, I/O and pools
 are covered by tests, fuzz targets, reference peers and benchmarks.
