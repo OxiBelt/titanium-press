@@ -70,11 +70,34 @@ pub fn decompress_parallel(
     if threads.get() == 1 {
         return decompress(input, options);
     }
+    run(input, options, threads, None)
+}
+
+/// Decodes the body after a verified dcz header. Raw dictionary bytes
+/// precede every frame, without any preset entropy tables.
+pub(crate) fn decompress_dcz_parallel(
+    input: &[u8],
+    options: &DecodeOptions,
+    threads: NonZeroUsize,
+    dictionary: &[u8],
+) -> Result<Vec<u8>, DecodeError> {
+    run(input, options, threads, Some(dictionary))
+}
+
+fn run(
+    input: &[u8],
+    options: &DecodeOptions,
+    threads: NonZeroUsize,
+    dcz: Option<&[u8]>,
+) -> Result<Vec<u8>, DecodeError> {
     // One frame after the other has all threads.
     let crew = Crew::new(threads.get(), 1, 0);
     let member = Member::new(&crew);
     let mut decoder = OneShot::new(input, Vec::new(), options, None);
-    decoder.member = Some(&member);
+    decoder.dcz = dcz;
+    if threads.get() > 1 {
+        decoder.member = Some(&member);
+    }
     decoder.run()
 }
 
@@ -191,7 +214,7 @@ impl OneShot<'_, Vec<u8>> {
             return false;
         }
 
-        let (input, at) = (self.input, self.at);
+        let (input, at, dcz) = (self.input, self.at, self.dcz);
         let options = DecodeOptions {
             // The jobs stay within it.
             max_output: None,
@@ -206,6 +229,7 @@ impl OneShot<'_, Vec<u8>> {
         on_threads(busy, || {
             let member = Member::new(&crew);
             let mut decoder = OneShot::new(input, <&mut [u8]>::default(), &options, None);
+            decoder.dcz = dcz;
             decoder.member = Some(&member);
             let take = || lock(&queue).take();
             while let Some((number, out)) = take() {
@@ -231,6 +255,8 @@ impl OneShot<'_, Vec<u8>> {
         };
         self.at = last.at;
         self.len += last.len;
+        // A successful parallel batch always has nonempty output.
+        self.data_frame |= last.len > 0;
         true
     }
 }

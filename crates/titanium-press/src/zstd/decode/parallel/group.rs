@@ -12,7 +12,7 @@ use core::mem;
 
 use super::target::{Direct, Draft, LONGEST, Missing, PIECE, Target};
 use super::walk::{Blocks, Sources};
-use crate::zstd::decode::execute::SLACK;
+use crate::zstd::decode::execute::{History, SLACK};
 use crate::zstd::decode::literals::{Code, Header as LiteralsHeader, Kind};
 use crate::zstd::decode::sequences::{
     Header as SequencesHeader, Mode, Sequence, Tables, UNKNOWN_OFFSETS, known_offset, most,
@@ -223,16 +223,16 @@ impl<'o> Before<'o> {
 
 /// Copies `group` to `out`, a part of the output from `origin` on. All bytes
 /// before the group are there or in `before`. Returns `None` if a match
-/// reaches farther than `window` or the start of the frame.
+/// reaches farther than the frame's history allows.
 pub(super) fn write(
     group: &Group<'_>,
     place: Place,
-    window: usize,
+    history: History<'_>,
     origin: usize,
     before: &Before<'_>,
     out: &mut [u8],
 ) -> Option<()> {
-    let mut copy = Copy::new(group, place, window, origin);
+    let mut copy = Copy::new(group, place, history, origin);
     let mut target = Direct(out);
     let mut sequences = group.memory.sequences.as_slice();
     for block in &group.blocks {
@@ -243,7 +243,7 @@ pub(super) fn write(
         let block;
         (block, sequences) = sequences.split_at(count);
         copy.end += literals;
-        copy.sequences(block, before, &mut target)?;
+        copy.sequences(block, before, &mut target, 0)?;
         copy.finish(&mut target);
     }
     Some(())
@@ -255,7 +255,7 @@ pub(super) fn write(
 pub(super) fn draft<'o>(
     group: &Group<'_>,
     place: Place,
-    window: usize,
+    history: History<'_>,
     before: &mut Before<'o>,
     refresh: impl Fn(&mut Before<'o>),
     new: impl Fn() -> Draft,
@@ -268,7 +268,7 @@ pub(super) fn draft<'o>(
     };
     let mut drafts = Vec::new();
     let mut target = new(place.start);
-    let mut copy = Copy::new(group, place, window, place.start);
+    let mut copy = Copy::new(group, place, history, place.start);
     // Ends the draft, and starts the next one there.
     let mut cut = |copy: &mut Copy<'_>, target: &mut Draft| {
         copy.origin += mem::take(&mut copy.at);
@@ -286,7 +286,7 @@ pub(super) fn draft<'o>(
         (block, sequences) = sequences.split_at(count);
         copy.end += literals;
         loop {
-            block = copy.sequences(block, before, &mut target)?;
+            block = copy.sequences(block, before, &mut target, 0)?;
             let Some((&long, rest)) = block.split_first() else {
                 break;
             };
@@ -299,9 +299,13 @@ pub(super) fn draft<'o>(
             let mut part = long;
             let mut left = long.match_len;
             while left > 0 {
+                let previous = (long.match_len - left) as usize;
                 part.match_len = left.min(LONGEST as u32);
                 left -= part.match_len;
-                while !copy.sequences(&[part], before, &mut target)?.is_empty() {
+                while !copy
+                    .sequences(&[part], before, &mut target, previous)?
+                    .is_empty()
+                {
                     cut(&mut copy, &mut target);
                 }
                 part.literals = 0;
@@ -324,7 +328,7 @@ struct Copy<'a> {
     end: usize,
     /// The repeat offsets before the group.
     offsets: [u32; 3],
-    window: usize,
+    history: History<'a>,
     /// The place of the target in the output.
     origin: usize,
     /// The place in the target.
@@ -333,13 +337,13 @@ struct Copy<'a> {
 
 impl<'a> Copy<'a> {
     /// The start of `group`.
-    fn new(group: &'a Group<'_>, place: Place, window: usize, origin: usize) -> Self {
+    fn new(group: &'a Group<'_>, place: Place, history: History<'a>, origin: usize) -> Self {
         Self {
             literals: &group.memory.literals,
             from: 0,
             end: 0,
             offsets: place.offsets,
-            window,
+            history,
             origin,
             at: place.start - origin,
         }
@@ -361,13 +365,16 @@ impl<'a> Copy<'a> {
     }
 
     /// Copies sequences of a block. Returns those that are left if the
-    /// target may not have room for the next one.
+    /// target may not have room for the next one. For one part of a long
+    /// match, `previous` is the length of the parts already copied. Only
+    /// the start of the entire match has to be within the window.
     #[inline(always)]
     fn sequences<'s, T: Target>(
         &mut self,
         sequences: &'s [Sequence],
         before: &Before<'_>,
         target: &mut T,
+        previous: usize,
     ) -> Option<&'s [Sequence]> {
         let (mut from, mut at) = (self.from, self.at);
         let mut left: &[Sequence] = &[];
@@ -382,8 +389,10 @@ impl<'a> Copy<'a> {
             from += literals;
             at += literals;
             let offset = known_offset(sequence.offset, self.offsets) as usize;
-            // An offset of 0 wraps around, and is too far.
-            if offset.wrapping_sub(1) >= self.window.min(self.origin + at) {
+            let start = self.origin + at - previous;
+            if offset.wrapping_sub(1) >= self.history.window.min(start)
+                && (offset == 0 || !self.history.allows(start, offset))
+            {
                 return None;
             }
             if offset <= at {
@@ -412,9 +421,27 @@ impl<'a> Copy<'a> {
         before: &Before<'_>,
         offset: usize,
         target: &mut T,
-        at: usize,
-        len: usize,
+        mut at: usize,
+        mut len: usize,
     ) {
+        // The dictionary ends at frame position zero. Its bytes are
+        // final even when the bytes after them still need a draft.
+        if offset > self.origin + at {
+            let back = offset - (self.origin + at);
+            let count = len.min(back);
+            let dictionary = self.history.before;
+            let first = dictionary.len() - back;
+            target.write(at, &dictionary[first..first + count]);
+            if count == len {
+                return;
+            }
+            at += count;
+            len -= count;
+            if offset == at {
+                target.copy(offset, at, len);
+                return;
+            }
+        }
         let from = self.origin + at - offset;
         // What of it is before the target.
         let part = len.min(offset - at);
@@ -446,5 +473,68 @@ fn in_pieces<T: Target>(before: &Before<'_>, from: usize, target: &mut T, at: us
             target.refer(from + done, at + done, count);
         }
         done += count;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::zstd::decode::parallel::target::Earlier;
+    use crate::zstd::decode::sequences::FIRST_OFFSETS;
+
+    #[test]
+    fn a_match_from_the_dictionary_at_the_window_boundary() {
+        let history = History {
+            before: b"abcd",
+            window: PIECE,
+            later: false,
+        };
+        let place = Place {
+            start: PIECE,
+            offsets: FIRST_OFFSETS,
+        };
+        let mut group = Group::new(Memory::default());
+        let len = LONGEST * 2;
+        group.add(Part::Compressed(1, 0), len);
+        group.literals(0);
+        let offset = (PIECE + 4) as u32;
+        group.memory.sequences.push(Sequence {
+            literals: 0,
+            offset,
+            match_len: len as u32,
+        });
+        let first = &[7; PIECE];
+        let before = Before {
+            pieces: vec![first],
+        };
+        let mut direct = vec![0; len + SLACK];
+        assert!(write(&group, place, history, PIECE, &before, &mut direct).is_some());
+        assert_eq!(&direct[..4], b"abcd");
+        assert_eq!(&direct[4..len], &first[..len - 4]);
+
+        // Draft without knowing the frame's first piece. The match has
+        // to be split, and the second part starts beyond the window.
+        let mut missing = Before::default();
+        let drafts =
+            draft(&group, place, history, &mut missing, |_| {}, Draft::default).unwrap_or_default();
+        assert_eq!(drafts.len(), 2);
+        let earlier = Earlier::new(&before.pieces, &[]);
+        let mut filled = vec![0; len];
+        for draft in drafts {
+            draft.find(&earlier, 0..draft.missing());
+            draft.look_up(
+                draft.start,
+                &mut filled[draft.start - PIECE..draft.end - PIECE],
+            );
+        }
+        assert_eq!(filled, &direct[..len]);
+
+        let smaller = History {
+            window: PIECE - 1,
+            ..history
+        };
+        assert!(write(&group, place, smaller, PIECE, &before, &mut direct).is_none());
+        group.memory.sequences[0].offset += 1;
+        assert!(write(&group, place, history, PIECE, &before, &mut direct).is_none());
     }
 }
