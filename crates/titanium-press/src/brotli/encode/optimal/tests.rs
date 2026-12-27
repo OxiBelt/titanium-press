@@ -158,7 +158,7 @@ fn replay(data: &[u8], range: Range<usize>, place: Place, window: usize, command
 
 fn parse(optimal: &mut Optimal, data: &[u8], range: Range<usize>, place: Place) -> Vec<Command> {
     let mut commands = Vec::new();
-    optimal.parse(data, range, place, &mut commands);
+    optimal.parse(data, range, place, None, &mut commands, &|| false);
     commands
 }
 

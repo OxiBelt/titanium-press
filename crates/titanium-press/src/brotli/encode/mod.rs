@@ -22,14 +22,26 @@ pub(super) mod tests;
 mod words;
 mod writer;
 
+use crate::dictionary::PreparedDictionary;
 use alloc::vec::Vec;
 
 pub use level::Level;
 #[cfg(feature = "std")]
 pub use parallel::compress_parallel;
-pub(super) use segment::Coder;
+
 #[cfg(all(test, feature = "std"))]
-pub(super) use {command::Command, segment::Layout};
+pub(super) use command::Command;
+pub(super) use segment::{Coder, Layout};
+
+/// Space for the transport header, raw segments and their framing.
+pub(crate) fn prefixed_bound(level: Level, len: usize) -> usize {
+    let size = Layout::new(level).segment.min(128 << 10);
+    len.saturating_add(36).saturating_add(
+        len.div_ceil(size)
+            .max(1)
+            .saturating_mul(segment::SEGMENT_OVERHEAD),
+    )
+}
 
 /// A streaming Brotli encoder.
 ///
@@ -88,6 +100,10 @@ impl Encoder {
         Self::with_coder(Coder::new(level))
     }
 
+    pub(crate) fn with_prefix(level: Level, dictionary: PreparedDictionary) -> Self {
+        Self::with_coder(Coder::with_prefix(level, dictionary))
+    }
+
     const fn with_coder(coder: Coder) -> Self {
         Self {
             coder,
@@ -100,18 +116,34 @@ impl Encoder {
 
     /// Compresses `input`, appending the compressed bytes completed so far
     /// to `output`. Some input stays buffered until a later call.
-    pub fn write(&mut self, mut input: &[u8], output: &mut Vec<u8>) {
+    pub fn write(&mut self, input: &[u8], output: &mut Vec<u8>) {
+        self.write_checked(input, output, &|| false);
+    }
+
+    /// A canceled encoder can only be dropped or recycled.
+    pub(crate) fn write_checked(
+        &mut self,
+        mut input: &[u8],
+        output: &mut Vec<u8>,
+        cancel: &dyn Fn() -> bool,
+    ) -> bool {
         while !input.is_empty() {
+            if cancel() {
+                return false;
+            }
             if self.room() == 0 {
                 // More input follows this segment.
                 self.begin(None, output);
-                self.segment(false, output);
+                if !self.segment(false, output, cancel) {
+                    return false;
+                }
             }
             let (now, rest) = input.split_at(self.room().min(input.len()));
             self.drop_old();
             self.buffer.extend_from_slice(now);
             input = rest;
         }
+        true
     }
 
     /// Emits all input so far, so that `output` ends on a byte boundary and
@@ -120,20 +152,31 @@ impl Encoder {
     pub fn flush(&mut self, output: &mut Vec<u8>) {
         self.begin(None, output);
         if self.pending() > 0 {
-            self.segment(false, output);
+            self.segment(false, output, &|| false);
         }
         self.coder.flush(output);
     }
 
     /// Emits the rest of the input and ends the stream.
     pub fn finish(mut self, output: &mut Vec<u8>) {
+        self.finish_checked(output, &|| false);
+    }
+
+    pub(crate) fn finish_checked(
+        &mut self,
+        output: &mut Vec<u8>,
+        cancel: &dyn Fn() -> bool,
+    ) -> bool {
+        if cancel() {
+            return false;
+        }
         // If nothing is written yet, this is all input.
         self.begin(Some(self.pending()), output);
         if self.pending() > 0 {
-            self.segment(true, output);
-        } else {
-            self.coder.finish(&self.buffer, self.position, output);
+            return self.segment(true, output, cancel);
         }
+        self.coder.finish(&self.buffer, self.position, output);
+        true
     }
 
     /// The number of input bytes written so far.
@@ -159,18 +202,26 @@ impl Encoder {
     /// unless it is written.
     fn begin(&mut self, len: Option<usize>, output: &mut Vec<u8>) {
         if !self.started {
+            if let Some(dictionary) = &self.coder.prefix {
+                dictionary.write_header(crate::Format::Dcb, output);
+            }
             self.coder.start(len, output);
             self.started = true;
         }
     }
 
     /// Writes the input that is not written yet.
-    fn segment(&mut self, last: bool, output: &mut Vec<u8>) {
+    fn segment(&mut self, last: bool, output: &mut Vec<u8>, cancel: &dyn Fn() -> bool) -> bool {
         let range = self.start..self.buffer.len();
-        self.coder
-            .segment(&self.buffer, range, self.position, last, output);
+        if !self
+            .coder
+            .segment(&self.buffer, range, self.position, last, output, cancel)
+        {
+            return false;
+        }
         self.position += self.pending() as u64;
         self.start = self.buffer.len();
+        true
     }
 
     /// Drops the input behind the window, once there is so much of it that

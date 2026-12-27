@@ -23,7 +23,8 @@ use core::ops::Range;
 use super::super::window_size;
 use super::command::Command;
 use super::level::Level;
-use super::parse::Place;
+use super::parse::{Place, prefix_copy};
+use crate::dictionary::PreparedDictionary;
 use index::MAX_WORDS;
 use matches::{Finder, Match, Shape};
 use path::{Effort, Path, Ring};
@@ -109,8 +110,7 @@ impl Segment<'_> {
         (self.history + i).min(self.window)
     }
 
-    /// The greatest distance at the position `i` that does not stand for a
-    /// word of the static dictionary.
+    /// The extent of the decoder's window at position `i` of the segment.
     #[inline(always)]
     fn far(&self, i: usize) -> usize {
         (self.before + i).min(self.window)
@@ -190,8 +190,10 @@ impl Optimal {
         data: &[u8],
         range: Range<usize>,
         place: Place,
+        prefix: Option<&PreparedDictionary>,
         commands: &mut Vec<Command>,
-    ) {
+        cancel: &dyn Fn() -> bool,
+    ) -> bool {
         debug_assert!(range.len() <= 1 << 20);
         let Place { position, history } = place;
         let segment = Segment {
@@ -202,23 +204,33 @@ impl Optimal {
             before: position.min(self.window as u64) as usize,
             window: self.window,
         };
-        self.find(&segment);
+        self.find(&segment, prefix);
+        if cancel() {
+            return false;
+        }
         let ring = if position == 0 { FIRST_RING } else { [0; 4] };
         let first = commands.len();
         self.prices.guess(&segment);
         for (pass, &effort) in self.settings.passes.iter().enumerate() {
+            if cancel() {
+                return false;
+            }
             if pass > 0 {
                 self.prices.learn(&segment, &commands[first..]);
                 commands.truncate(first);
+                if cancel() {
+                    return false;
+                }
             }
             let matches = (&self.matches, self.settings.long);
             self.path
                 .run(&segment, ring, matches, &self.prices, effort, commands);
         }
+        true
     }
 
     /// Finds the matches of a segment.
-    fn find(&mut self, segment: &Segment<'_>) {
+    fn find(&mut self, segment: &Segment<'_>, prefix: Option<&PreparedDictionary>) {
         let data = &segment.data[..segment.end];
         let long = self.settings.long;
         let Matches { list, starts } = &mut self.matches;
@@ -233,13 +245,23 @@ impl Optimal {
                 continue;
             }
             let at = segment.start + i;
-            let longest = self
+            let mut longest = self
                 .finder
                 .search(data, at, segment.max_distance(i), long, list);
+            let reach = segment.far(i);
+            if longest <= long
+                && let Some(dictionary) = prefix
+                && let Some(copy) = prefix_copy(dictionary, &data[at..], reach as u32)
+                && copy.len as usize > longest
+            {
+                longest = copy.len as usize;
+                list.push(Match::of_word(copy.distance, longest, 0));
+            }
             if longest > long {
                 skip_to = i + longest;
             } else {
-                add_words(&data[at..], segment.far(i), longest, list);
+                let far = reach + prefix.map_or(0, |p| p.bytes().len());
+                add_words(&data[at..], far, longest, list);
             }
         }
         starts.push(list.len() as u32);

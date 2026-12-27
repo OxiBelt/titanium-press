@@ -120,6 +120,7 @@ impl Writer {
     ///
     /// From level 5 on, the code of a literal may depend on the two bytes in
     /// front of it.
+    #[cfg(test)]
     pub(super) fn meta_block(
         &mut self,
         data: &[u8],

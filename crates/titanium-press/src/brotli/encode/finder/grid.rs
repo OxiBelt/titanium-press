@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use super::Input;
 use super::bytes::{common, common_before, u32_at, u64_at};
 use super::rows::{READ, Rows, View};
-use super::worth::{FLOOR, Words};
+use super::worth::{FLOOR, Words, score};
 use crate::brotli::encode::command::Command;
 use crate::brotli::encode::level::Settings;
 use crate::brotli::encode::parse::{Copy, Recent};
@@ -79,6 +79,21 @@ impl<const K: usize> Grid<K> {
                 table.enter(place);
                 next += G;
             }
+            let mut len = if found {
+                4 + common(data, at - distance + 4, at + 4)
+            } else {
+                0
+            };
+            if len < LONG
+                && let Some(copy) = input.prefix_copy(at)
+                && copy.score > score(len, distance)
+            {
+                commands.push(recent.command(at - literals, copy));
+                last = recent.last();
+                at += copy.len;
+                literals = at;
+                continue;
+            }
             if !found {
                 if at < words.end {
                     let mut word = Copy {
@@ -96,7 +111,6 @@ impl<const K: usize> Grid<K> {
                 at += 1 + ((at - literals) >> settings.calm);
                 continue;
             }
-            let mut len = 4 + common(data, at - distance + 4, at + 4);
             let after = at + 1;
             if G == 1 && len < LONG && after < stop {
                 let here = u64_at(data, after);
