@@ -10,7 +10,7 @@ or in `Cargo.toml`:
 
 ```toml
 [dependencies]
-titanium-press = "0.1"
+titanium-press = "0.2"
 ```
 
 Each format has a module with functions for whole inputs and a streaming
@@ -39,7 +39,7 @@ DEFLATE and Brotli do not have. The crate has no dependencies unless the
 
 ## Dictionary codings
 
-The development branch adds the binary formats of
+Version 0.2.0 adds the binary content codings of
 [RFC 9842](https://www.rfc-editor.org/rfc/rfc9842). Supply the exact raw
 dictionary resource to both sides. The application handles negotiation,
 authorization and caching. A matching hash identifies a dictionary but
@@ -47,12 +47,15 @@ does not authenticate the response. Avoid mixing secrets and untrusted
 content. The compressed size can reveal what they have in common.
 
 ```rust
-use titanium_press::{dcb, dcz, dictionary::Dictionary};
+use titanium_press::{Format, dcb, dcz, dictionary::{Dictionary, Header}};
 
 let dict = Dictionary::new(b"Welcome to our application").unwrap();
 let index = dict.prepare();
 let input = b"Welcome to our application version 2";
 let wire = dcz::compress_with(input, &index, &Default::default()).unwrap();
+assert_eq!(Format::detect(&wire), Some(Format::Dcz));
+let header = Header::parse(&wire).unwrap().unwrap();
+assert_eq!(header.digest, dict.digest());
 assert_eq!(dcz::decompress_with(&wire, &dict, &Default::default()).unwrap(), input);
 let wire = dcb::compress_with(input, &index, &Default::default()).unwrap();
 assert_eq!(dcb::decompress_with(&wire, &dict, &Default::default()).unwrap(), input);
@@ -60,9 +63,18 @@ assert_eq!(dcb::decompress_with(&wire, &dict, &Default::default()).unwrap(), inp
 
 Use at least eight bytes for `dcz` and one for `dcb`. The default maximum
 is 16 MiB. `Dictionary::with_options` accepts a limit up to 128 MiB.
-Reuse the index (up to 16 MiB) across encoders. To select a cached
-dictionary, inspect `dictionary::Header::parse` and replay the entire
-stream to the decoder. Both decoders verify the header before any output.
+Reuse the index (up to 16 MiB) across encoders, including parallel calls.
+
+When upgrading from 0.1, size detection buffers with `Format::DETECT_LEN`.
+It grew from six to eight bytes to recognize the full `dcz` signature.
+Use the `dcz` decoder for that coding. A plain Zstandard decoder skips
+the header without verifying the dictionary.
+
+To select a cached dictionary, give `Header::parse` the first 40 bytes for
+`dcz` or 36 for `dcb`. If it returns `Ok(None)`, keep the bytes and read
+more. Look up the digest among dictionaries the application allows for
+this resource. Replay the entire stream, including the header, to the
+decoder. Both decoders verify the header before any output.
 
 Pass these encoders and decoders to the same stream and I/O adapters as
 other formats. With `tokio`, use `ContextPool::dcz_encoder` or
@@ -141,7 +153,7 @@ an `AsyncBufRead`, such as tokio's `BufReader`) and `AsyncWrite`; there,
 
 ```toml
 [dependencies]
-titanium-press = { version = "0.1", features = ["tokio"] }
+titanium-press = { version = "0.2", features = ["tokio"] }
 ```
 
 ## Priorities

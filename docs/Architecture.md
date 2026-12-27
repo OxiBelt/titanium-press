@@ -24,8 +24,9 @@ the default way to select formats. Every published crate is listed in
 Zstandard, Brotli, xz, bzip2, LZ4 (frame format), `dcz` and `dcb`.
 Its names are shared
 by the end-to-end harness, the peer's capabilities and the fuzz targets.
-`Format::detect` recognizes a stream by its leading bytes; raw DEFLATE and
-Brotli have no magic bytes and are never detected.
+`Format::detect` examines up to `Format::DETECT_LEN` leading bytes (eight
+as of 0.2.0). Raw DEFLATE and Brotli have no magic bytes and are never
+detected. The dictionary codings have their own signatures.
 
 ## Design principles
 
@@ -1530,7 +1531,7 @@ a raw pointer, is `unsafe`. That is the crate's only exception to
 
 ## Dictionary compression transport
 
-The post-0.1.0 milestone implements the binary formats of
+Version 0.2.0 adds the binary content codings of
 [RFC 9842 sections 4 and 5](https://www.rfc-editor.org/rfc/rfc9842#section-4).
 Applications negotiate the coding and supply the exact raw dictionary.
 They own HTTPS, origin and access checks, caching, partitioning and eviction.
@@ -1563,6 +1564,12 @@ blocks or frames. A `dcb` header occupies 36 bytes. Its payload is one
 Shared Brotli stream with at most 24 window bits. Workers encode segments
 of 128 KiB and decode independent stripes when available. Both decoders
 fall back to serial work when necessary.
+
+On targets without pointer atomics, dictionaries and prepared indexes
+share storage through `Rc`. The `dcb` streams own these handles and lend
+them to the Brotli codec for each call. This keeps ordinary
+`brotli::Encoder` and `brotli::Decoder` both `Send` and `Sync` even on
+those targets. The `no_std` CI job checks this on `thumbv6m-none-eabi`.
 
 The pools retain input buffers or history allocations separately from
 the DEFLATE family. The two dictionary codings share one idle count per
