@@ -12,13 +12,15 @@
 //! | zlib | [`zlib::Decoder`] | [`zlib::Encoder`] |
 //! | gzip | [`gzip::Decoder`] | [`gzip::Encoder`] |
 //! | Zstandard | [`zstd::Decoder`] | [`zstd::Encoder`] |
+//! | Dictionary-compressed Zstandard | [`dcz::Decoder`] | [`dcz::Encoder`] |
+//! | Dictionary-compressed Brotli | [`dcb::Decoder`] | [`dcb::Encoder`] |
 //! | Brotli | [`brotli::Decoder`] | [`brotli::Encoder`] |
 //! | xz | [`xz::Decoder`] | [`xz::Encoder`] |
 //! | bzip2 | [`bzip2::Decoder`] | [`bzip2::Encoder`] |
 //! | LZ4 frames | [`lz4::Decoder`] | [`lz4::Encoder`] |
 //!
 //! With the `tokio` feature, so do the decoders and encoders of a
-//! `pool::ContextPool`, for raw DEFLATE, zlib and gzip.
+//! `pool::ContextPool`, for raw DEFLATE, zlib, gzip, dcz and dcb.
 //!
 //! ```
 //! use titanium_press::deflate::Level;
@@ -47,7 +49,7 @@ use alloc::vec::Vec;
 use crate::deflate::{self, DecodeError, Progress};
 #[cfg(feature = "tokio")]
 use crate::pool;
-use crate::{brotli, bzip2, gzip, lz4, xz, zlib, zstd};
+use crate::{brotli, bzip2, dcb, dcz, gzip, lz4, xz, zlib, zstd};
 
 mod sealed {
     /// Keeps the traits to the types of this crate.
@@ -151,6 +153,8 @@ decode!(zlib::Decoder, []);
 decode!(gzip::Decoder, [accepts_input]);
 decode!(zstd::Decoder, [accepts_input]);
 decode!(brotli::Decoder, []);
+decode!(dcb::Decoder, []);
+decode!(dcz::Decoder, [accepts_input]);
 decode!(xz::Decoder, [accepts_input]);
 decode!(bzip2::Decoder, [accepts_input]);
 decode!(lz4::Decoder, [accepts_input]);
@@ -187,6 +191,8 @@ encode!(zlib::Encoder);
 encode!(gzip::Encoder);
 encode!(zstd::Encoder);
 encode!(brotli::Encoder);
+encode!(dcb::Encoder);
+encode!(dcz::Encoder);
 encode!(xz::Encoder);
 encode!(bzip2::Encoder);
 encode!(lz4::Encoder);
