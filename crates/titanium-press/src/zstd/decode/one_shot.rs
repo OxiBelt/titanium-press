@@ -186,6 +186,9 @@ pub(super) struct OneShot<'a, O> {
     pub(super) len: usize,
     pub(super) options: &'a DecodeOptions,
     pub(super) dictionary: Option<&'a Dictionary>,
+    /// Raw content for dcz, shared by all frame and block workers.
+    pub(super) dcz: Option<&'a [u8]>,
+    pub(super) data_frame: bool,
     pub(super) blocks: BlockDecoder,
     /// The threads that may help, if there are any.
     #[cfg(feature = "std")]
@@ -224,6 +227,8 @@ impl<'a, O: Output> OneShot<'a, O> {
             len: 0,
             options,
             dictionary,
+            dcz: None,
+            data_frame: false,
             blocks: BlockDecoder::new(),
             #[cfg(feature = "std")]
             member: None,
@@ -234,8 +239,10 @@ impl<'a, O: Output> OneShot<'a, O> {
 
     /// Decodes the next frame, or skips it if it is a skippable one.
     pub(super) fn frame(&mut self) -> Result<(), DecodeError> {
+        let start = self.at;
         match next_header(&mut self.at, self.input, self.options)? {
             Header::Frame(frame) => {
+                self.data_frame = true;
                 let mut current = self.start(frame)?;
                 #[cfg(feature = "std")]
                 self.with_others(&mut current)?;
@@ -245,6 +252,7 @@ impl<'a, O: Output> OneShot<'a, O> {
                 self.end(&mut current)
             }
             Header::Skippable(len) => {
+                super::check_skippable(&self.input[start..], self.dcz)?;
                 let len = usize::try_from(len).unwrap_or(usize::MAX);
                 self.take(len).map(|_| ())
             }
@@ -253,7 +261,12 @@ impl<'a, O: Output> OneShot<'a, O> {
 
     /// Starts a frame after its header.
     fn start(&mut self, frame: Frame) -> Result<Current<'a>, DecodeError> {
-        check_dictionary(&frame, self.dictionary.map(Dictionary::id))?;
+        check_dictionary(
+            &frame,
+            self.dcz
+                .map(|_| 0)
+                .or_else(|| self.dictionary.map(Dictionary::id)),
+        )?;
         self.blocks
             .start(self.dictionary.and_then(Dictionary::start));
         Ok(Current {
@@ -261,7 +274,9 @@ impl<'a, O: Output> OneShot<'a, O> {
             start: self.len,
             budget: Budget::new(&frame, self.options, self.len as u64),
             history: History {
-                before: self.dictionary.map_or(&[], Dictionary::content),
+                before: self
+                    .dcz
+                    .unwrap_or_else(|| self.dictionary.map_or(&[], Dictionary::content)),
                 window: usize::try_from(frame.window).unwrap_or(usize::MAX),
                 later: false,
             },
@@ -383,6 +398,9 @@ impl OneShot<'_, Vec<u8>> {
                 self.frame()?;
             }
             if self.at == self.input.len() {
+                if self.dcz.is_some() && !self.data_frame {
+                    return Err(DecodeError::Truncated);
+                }
                 return Ok(self.finish());
             }
             if !self.options.multi_frame {

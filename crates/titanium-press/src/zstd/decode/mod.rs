@@ -18,6 +18,8 @@ mod stream;
 
 pub(crate) use execute::backend;
 #[cfg(feature = "std")]
+pub(crate) use frames::decompress_dcz_parallel;
+#[cfg(feature = "std")]
 pub use frames::decompress_parallel;
 pub use one_shot::{decompress, decompress_with_dictionary};
 pub use stream::Decoder;

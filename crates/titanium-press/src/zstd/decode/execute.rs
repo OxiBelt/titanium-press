@@ -105,7 +105,7 @@ impl History<'_> {
     /// Whether a match at `at` may start `offset` bytes before it. The
     /// frame reaches a dictionary until the output is longer than the
     /// window (section 5, "Content").
-    fn allows(&self, at: usize, offset: usize) -> bool {
+    pub(super) fn allows(&self, at: usize, offset: usize) -> bool {
         let most = if self.later || at > self.window {
             self.window
         } else {

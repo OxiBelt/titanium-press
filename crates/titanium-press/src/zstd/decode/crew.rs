@@ -183,7 +183,7 @@ impl<O: Output> OneShot<'_, O> {
         let done = self.len - start;
         let limits = Limits {
             size: done.saturating_add(current.budget.room(usize::MAX)),
-            window: current.history.window,
+            history: current.history,
         };
         let mut front = Front {
             walk,

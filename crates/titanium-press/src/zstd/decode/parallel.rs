@@ -49,6 +49,7 @@ pub(super) use group::Place;
 pub(super) use walk::Walk;
 
 use super::block::Start;
+use super::execute::History;
 use super::literals::Code;
 use super::sequences::Tables;
 use crate::checksum::Xxh64;
@@ -99,10 +100,10 @@ impl Front<'_> {
 
 /// What a frame allows.
 #[derive(Clone, Copy)]
-pub(super) struct Limits {
+pub(super) struct Limits<'a> {
     /// The most bytes that it may decode to.
     pub(super) size: usize,
-    pub(super) window: usize,
+    pub(super) history: History<'a>,
 }
 
 /// A checksum of the first `len` bytes of a frame.
@@ -127,7 +128,7 @@ pub(super) fn decode(
     front: &mut Front<'_>,
     checksum: &mut Option<Checksum>,
     out: &mut [u8],
-    limits: Limits,
+    limits: Limits<'_>,
     threads: &mut usize,
     more: impl Fn(&Front<'_>, usize) -> Option<usize>,
 ) -> Option<usize> {
@@ -140,7 +141,7 @@ pub(super) fn decode(
     };
     plan.set_threads(*threads);
     let state = State::new(plan, *front, *checksum, out);
-    let run = Run::new(state, limits.window, plan.portion);
+    let run = Run::new(state, limits.history, plan.portion);
     thread::scope(|scope| {
         let start = |_| {
             let work = || run.work(|state| state);
@@ -178,7 +179,7 @@ type Guard<'r, 'i, 'o> = MutexGuard<'r, State<'i, 'o>>;
 
 /// The decoding of the blocks.
 struct Run<'i, 'o> {
-    window: usize,
+    history: History<'o>,
     portion: usize,
     state: Mutex<State<'i, 'o>>,
     /// Told when there is work for a thread that waits, or the end.
@@ -191,9 +192,9 @@ struct Run<'i, 'o> {
 }
 
 impl<'i, 'o> Run<'i, 'o> {
-    const fn new(state: State<'i, 'o>, window: usize, portion: usize) -> Self {
+    const fn new(state: State<'i, 'o>, history: History<'o>, portion: usize) -> Self {
         Self {
-            window,
+            history,
             portion,
             state: Mutex::new(state),
             wake: Condvar::new(),
@@ -291,7 +292,7 @@ impl<'i, 'o> Run<'i, 'o> {
                     before.update(&lock(&self.state).pieces);
                 };
                 let new = || lock(&self.state).spare();
-                let mut drafts = draft(&group, place, self.window, before, refresh, new);
+                let mut drafts = draft(&group, place, self.history, before, refresh, new);
                 for draft in drafts.iter_mut().flatten() {
                     draft.sort(&mut worker.missing);
                 }
@@ -326,7 +327,7 @@ impl<'i, 'o> Run<'i, 'o> {
             Urgent::Write(group, place, mut end) => {
                 let drafts = end.fill();
                 let origin = end.index * PIECE;
-                let written = write(&group, place, self.window, origin, before, end.out);
+                let written = write(&group, place, self.history, origin, before, end.out);
                 let after = written.map(|()| place.start + group.size);
                 let mut state = lock(&self.state);
                 state.wrote(end, after);
@@ -376,8 +377,8 @@ mod tests {
     /// A block of 30,000 equal bytes, enough to end a portion.
     const EQUAL: &[u8] = b"\x82\xA9\x03\x07";
 
-    /// The start of the blocks of `frame`, and its window.
-    fn start(frame: &[u8]) -> (Front<'_>, usize) {
+    /// The start of the blocks of `frame`, and its history.
+    fn start(frame: &[u8]) -> (Front<'_>, History<'static>) {
         let Ok(Parsed::Header(Header::Frame(header), start)) = read_header(frame) else {
             unreachable!("the header is not damaged");
         };
@@ -388,7 +389,12 @@ mod tests {
                 offsets: FIRST_OFFSETS,
             },
         };
-        (front, header.window as usize)
+        let history = History {
+            before: &[],
+            window: header.window as usize,
+            later: false,
+        };
+        (front, history)
     }
 
     #[test]
@@ -396,9 +402,9 @@ mod tests {
         let data = sample(3_000_000);
         let frame = compress(&data, Level::FASTEST);
         for (first, most) in [(1, 2), (1, 7), (2, 4), (4, 5)] {
-            let (mut front, window) = start(&frame);
+            let (mut front, history) = start(&frame);
             let size = data.len();
-            let limits = Limits { size, window };
+            let limits = Limits { size, history };
             let mut out = alloc::vec![0; size + SLACK];
             // Another one before each step, up to so many.
             let joined = Cell::new(0);
@@ -419,7 +425,7 @@ mod tests {
     fn a_run_that_nobody_needs_ends() {
         let data = sample(3_000_000);
         let frame = compress(&data, Level::FASTEST);
-        let (mut front, window) = start(&frame);
+        let (mut front, history) = start(&frame);
         let size = data.len();
         let mut out = alloc::vec![0; size + SLACK];
         let steps = Cell::new(0);
@@ -427,7 +433,7 @@ mod tests {
             steps.set(steps.get() + 1);
             (steps.get() < 5).then_some(0)
         };
-        let limits = Limits { size, window };
+        let limits = Limits { size, history };
         let needed = decode(&mut front, &mut None, &mut out, limits, &mut 1, more);
         assert_eq!((needed, steps.get()), (None, 5));
         assert!(!front.walk.ended);
@@ -515,7 +521,7 @@ mod tests {
                 5 => frame.truncate(at),
                 _ => {}
             }
-            let (mut front, window) = start(&frame);
+            let (mut front, history) = start(&frame);
             let expected = decompress(&frame, &DecodeOptions::default());
             let size = expected.as_ref().map_or(4 << 20, Vec::len);
             let mut out = alloc::vec![0; size + SLACK];
@@ -537,7 +543,7 @@ mod tests {
             loop {
                 plan.room = room;
                 let state = State::new(plan, front, checksum, &mut out[..room]);
-                let threads_run = Run::new(state, window, plan.portion);
+                let threads_run = Run::new(state, history, plan.portion);
                 run(&threads_run, threads, &mut below);
                 let state = threads_run.state.into_inner();
                 let state = state.unwrap_or_else(PoisonError::into_inner);
