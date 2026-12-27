@@ -71,6 +71,49 @@ impl Blocks {
         self.before = None;
     }
 
+    /// The local matches of an independent block, for combining with
+    /// dictionary matches. With no previous block the first draft prices
+    /// the second. Stop between passes if a pool query has been dropped.
+    pub(super) fn independent<F: Finder + Clone>(
+        &mut self,
+        part: Part<'_>,
+        rounds: &Rounds,
+        finder: &F,
+        parse: &mut Parse,
+        cancel: &dyn Fn() -> bool,
+    ) -> bool {
+        if cancel() {
+            return false;
+        }
+        let block = part.block(0, part.end, rounds);
+        let mut prices = Stats::guess(part.data);
+        for _ in 0..=rounds.repeats + 1 {
+            self.drafts.clear();
+            prices = self
+                .one_draft(block, &prices, finder, Offsets::UNKNOWN)
+                .stats;
+            if cancel() {
+                return false;
+            }
+        }
+        let mut from = 0;
+        for token in &self.drafts {
+            if token.len > 0 {
+                let at = from + token.literals as usize;
+                parse.push(
+                    part.data,
+                    from,
+                    at,
+                    token.offset as usize,
+                    token.len as usize,
+                );
+                from = at + token.len as usize;
+            }
+        }
+        parse.push_literals(part.data, from, part.end);
+        true
+    }
+
     /// Appends the blocks for `part` to `out`. `finder` starts with the
     /// first position of the part, and `parse` has the last offsets.
     pub(super) fn write<F: Finder + Clone>(

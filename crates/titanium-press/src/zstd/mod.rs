@@ -16,9 +16,10 @@
 //! [`decompress`] on several threads.
 
 mod codes;
-mod decode;
+pub(crate) mod decode;
 mod dictionary;
 mod encode;
+pub(crate) use encode::DictionaryBlocks;
 mod error;
 mod frame;
 mod prefetch;

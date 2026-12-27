@@ -32,6 +32,20 @@ pub(crate) fn resize_decoded(
     Ok(())
 }
 
+/// Reserve the whole bound only when ordinary vector doubling could
+/// overflow the allocation limit. Small streams grow on demand.
+pub(crate) fn encoded_buffer(bound: usize, hint: usize) -> Result<Vec<u8>, DictionaryError> {
+    let mut out = Vec::new();
+    let capacity = if bound > isize::MAX as usize / 2 {
+        bound
+    } else {
+        hint
+    };
+    out.try_reserve_exact(capacity)
+        .map_err(|_| DictionaryError::Capacity)?;
+    Ok(out)
+}
+
 /// Largest supported raw dictionary in bytes.
 pub const MAX_SIZE: usize = 128 << 20;
 
@@ -56,7 +70,7 @@ pub enum DictionaryError {
     TooShort,
     /// The dictionary exceeds the selected limit or 128 MiB.
     TooLarge,
-    /// The worst-case encoded resource cannot fit in one byte vector.
+    /// The encoded output bound or a required reservation is too large.
     Capacity,
     /// A window cannot be expressed within the requested limit.
     Window,
@@ -76,7 +90,7 @@ impl fmt::Display for DictionaryError {
             Self::InvalidHeader => "invalid dictionary compression header",
             Self::Mismatch => "dictionary digest mismatch",
             Self::RepeatedHeader => "repeated dictionary compression header",
-            Self::Capacity => "encoded resource may exceed vector capacity",
+            Self::Capacity => "cannot reserve encoded resource capacity",
             Self::Window => "invalid dictionary compression window",
         })
     }
@@ -202,7 +216,7 @@ impl PreparedDictionary {
     }
 
     /// Positions with the same first four bytes, most recent first.
-    pub fn candidates<'a>(&'a self, input: &[u8]) -> impl Iterator<Item = usize> + 'a {
+    pub(crate) fn candidates<'a>(&'a self, input: &[u8]) -> impl Iterator<Item = usize> + 'a {
         let key = input.first_chunk::<4>().copied();
         self.index[bucket(input, self.index.len())]
             .into_iter()

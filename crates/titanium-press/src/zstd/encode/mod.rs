@@ -37,6 +37,7 @@ pub use level::Level;
 pub use one_shot::{compress, compress_with};
 #[cfg(feature = "std")]
 pub use one_shot::{compress_parallel, compress_parallel_with};
+pub(crate) use segment::dictionary::DictionaryBlocks;
 pub use stream::{Encoder, EncoderBuilder};
 
 /// The largest frame size that has an effect.
