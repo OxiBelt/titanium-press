@@ -1,7 +1,8 @@
 # titanium-press
 
 Compression and decompression formats written in Rust: DEFLATE with its
-zlib and gzip containers, Zstandard, Brotli, xz, bzip2 and LZ4.
+zlib and gzip containers, Zstandard, Brotli, xz, bzip2, LZ4 and the
+dictionary content codings `dcz` and `dcb`.
 
 The crate is in initial development: it is unaudited, and its API may change
 between minor versions before 1.0.0. Add it with `cargo add titanium-press`,
@@ -22,6 +23,8 @@ decoder and encoder:
 | gzip | `gzip` | 0 to 9 | `decompress`, `compress` | `Decoder`, `Encoder` |
 | Zstandard | `zstd` | 1 to 22 and below 0 | `decompress`, `compress` | `Decoder`, `Encoder` |
 | Brotli | `brotli` | 0 to 11 | `decompress`, `compress` | `Decoder`, `Encoder` |
+| Dictionary-compressed Zstandard | `dcz` | 1 to 22 and below 0 | `decompress`, `compress` | `Decoder`, `Encoder` |
+| Dictionary-compressed Brotli | `dcb` | 0 to 11 | `decompress`, `compress` | `Decoder`, `Encoder` |
 | xz | `xz` | 0 to 9 | `decompress`, `compress` | `Decoder`, `Encoder` |
 | bzip2 | `bzip2` | 1 to 9 | `decompress`, `compress` | `Decoder`, `Encoder` |
 | LZ4 frames | `lz4` | 1 to 12 | `decompress`, `compress` | `Decoder`, `Encoder` |
@@ -34,12 +37,45 @@ DEFLATE and Brotli do not have. The crate has no dependencies unless the
 [project README](https://github.com/OxiBelt/titanium-press#readme) and the
 [changelog](https://github.com/OxiBelt/titanium-press/blob/main/CHANGELOG.md).
 
+## Dictionary codings
+
+The development branch adds the binary formats of
+[RFC 9842](https://www.rfc-editor.org/rfc/rfc9842). Supply the exact raw
+dictionary resource to both sides. The application handles negotiation,
+authorization and caching. A matching hash identifies a dictionary but
+does not authenticate the response. Avoid mixing secrets and untrusted
+content. The compressed size can reveal what they have in common.
+
+```rust
+use titanium_press::{dcb, dcz, dictionary::Dictionary};
+
+let dict = Dictionary::new(b"Welcome to our application").unwrap();
+let index = dict.prepare();
+let input = b"Welcome to our application version 2";
+let wire = dcz::compress_with(input, &index, &Default::default()).unwrap();
+assert_eq!(dcz::decompress_with(&wire, &dict, &Default::default()).unwrap(), input);
+let wire = dcb::compress_with(input, &index, &Default::default()).unwrap();
+assert_eq!(dcb::decompress_with(&wire, &dict, &Default::default()).unwrap(), input);
+```
+
+Use at least eight bytes for `dcz` and one for `dcb`. The default maximum
+is 16 MiB. `Dictionary::with_options` accepts a limit up to 128 MiB.
+Reuse the index (up to 16 MiB) across encoders. To select a cached
+dictionary, inspect `dictionary::Header::parse` and replay the entire
+stream to the decoder. Both decoders verify the header before any output.
+
+Pass these encoders and decoders to the same stream and I/O adapters as
+other formats. With `tokio`, use `ContextPool::dcz_encoder` or
+`ContextPool::dcz_decoder` for a lease and `QueryPool` for a permit.
+`Pool::encode_dcz` and `Pool::decode_dcz` combine scheduling and reuse.
+The corresponding `dcb` methods share the queue and idle buffer budget.
+
 ## Decoding untrusted input
 
 DEFLATE can expand its input about a thousandfold, so a megabyte of
 compressed data can decode to a gigabyte, and Brotli has no such bound: a few
-bytes can stand for many megabytes. The decoders do not limit the
-decoded size by default: `InflateOptions::default()` has
+bytes can stand for many megabytes. Only `dcz` and `dcb` have a default
+output limit (64 MiB per resource). For example, `InflateOptions::default()` has
 `max_output: None`. Set `max_output` to the most bytes the application
 accepts whenever the input is not trusted. A stream that decodes to more
 is the error `DecodeError::OutputLimit`:
@@ -111,7 +147,7 @@ titanium-press = { version = "0.1", features = ["tokio"] }
 ## Priorities
 
 With the `tokio` feature, `pool::Pool` encodes and decodes whole inputs of
-raw DEFLATE, zlib and gzip on the runtime's threads for blocking work. Each
+raw DEFLATE, zlib, gzip, `dcz` and `dcb` on blocking threads. Each
 query has a priority. When more queries wait than may run at the same time,
 the one with the largest number goes first, or with
 `PriorityOrder::Ascending` the one with the smallest:

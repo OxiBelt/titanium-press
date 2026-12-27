@@ -6,7 +6,8 @@
 //! leading magic bytes ([`Format::detect`]), and decodes and encodes raw
 //! DEFLATE ([`deflate`]) and its [`zlib`] and [`gzip`] containers, Zstandard
 //! ([`zstd`]), Brotli ([`brotli`]), [`xz`], [`bzip2`] and LZ4 frames
-//! ([`lz4`]). The [`stream`] traits cover the streaming decoders and encoders
+//! ([`lz4`]). The [`dcz`] and [`dcb`] codings share raw resources from
+//! [`dictionary`]. The [`stream`] traits cover streaming decoders and encoders
 //! of every format, and `io` has `std::io` adapters over them. See the
 //! [roadmap](https://github.com/OxiBelt/titanium-press/blob/main/docs/Roadmap.md).
 //!

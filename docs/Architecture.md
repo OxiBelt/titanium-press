@@ -21,7 +21,8 @@ the default way to select formats. Every published crate is listed in
 ## Formats
 
 `titanium_press::Format` names every format: raw DEFLATE, zlib, gzip,
-Zstandard, Brotli, xz, bzip2 and LZ4 (frame format). Its names are shared
+Zstandard, Brotli, xz, bzip2, LZ4 (frame format), `dcz` and `dcb`.
+Its names are shared
 by the end-to-end harness, the peer's capabilities and the fuzz targets.
 `Format::detect` recognizes a stream by its leading bytes; raw DEFLATE and
 Brotli have no magic bytes and are never detected.
@@ -138,9 +139,9 @@ down does not wait for the whole queue. Queries that come to their turn in
 a runtime that has shut down end with `PoolError::NotRun`, and the queue
 goes on.
 
-No limit applies to the queue or to the decoded size by default.
-`QueryOptions::max_waiting` and `InflateOptions::max_output` set them for
-requests that are not trusted.
+The queue and DEFLATE-family output have no limit by default. Set
+`QueryOptions::max_waiting` and `InflateOptions::max_output` for untrusted
+requests. The dictionary codings default to 64 MiB per decoded resource.
 
 The `pool_contexts` fuzz target compares contexts, used for one stream after
 another, with new encoders and decoders.
@@ -1551,3 +1552,21 @@ identifies the dictionary and cannot authenticate the response.
   unless explicitly flushed. Reuse the existing I/O adapters and priority
   queue. Keep at most 64 MiB by default of idle scratch across the two new
   formats and release dictionary references at the end of each lease.
+
+A `dcz` header occupies 40 bytes and takes precedence over the generic
+Zstandard skippable frame signature. Its payload may contain ordinary
+skippable frames and multiple data frames. A repeated transport header is
+an error. The encoder uses the largest permitted power of two strictly
+below the RFC ceiling. The decoder accepts equality. Independent blocks
+let workers compress one frame, and the decoder can distribute eligible
+blocks or frames. A `dcb` header occupies 36 bytes. Its payload is one
+Shared Brotli stream with at most 24 window bits. Workers encode segments
+of 128 KiB and decode independent stripes when available. Both decoders
+fall back to serial work when necessary.
+
+The pools retain input buffers or history allocations separately from
+the DEFLATE family. The two dictionary codings share one idle count per
+direction and one byte budget across directions. Neither bound covers
+active leases, queued inputs, dictionaries, indexes or returned output.
+Prepare dictionaries outside runtime tasks. A query uses one blocking
+worker and checks cancellation between bounded chunks and before finish.

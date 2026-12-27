@@ -4,6 +4,15 @@ Release notes are maintained here. Each version section (`## X.Y.Z` or
 `## X.Y.Z-beta.N`) is used verbatim for its GitHub release and covers every
 published crate of the workspace (docs/Maintenance.md#releases).
 
+## Unreleased
+
+- Add RFC 9842 `dcz` and `dcb` compression and decompression, shared raw
+  dictionaries, header inspection, parallel calls, streams, synchronous
+  and Tokio I/O and priority pool support. The new decoders default to
+  64 MiB of output per resource.
+- `Format::detect` recognizes the dictionary headers. The eight-byte
+  `dcz` signature takes precedence over a Zstandard skippable frame.
+
 ## 0.1.0
 
 The first release. `titanium-press` compresses and decompresses in pure Rust,
