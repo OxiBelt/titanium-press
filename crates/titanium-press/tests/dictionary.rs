@@ -184,3 +184,63 @@ fn dictionary_and_window_boundaries() {
         Err(DecodeError::Zstd(_))
     ));
 }
+
+#[cfg(feature = "tokio")]
+#[test]
+fn a_permit_blocks_both_formats_and_dropped_queries_leave() {
+    use std::num::NonZeroUsize;
+    use titanium_press::pool::{Pool, PoolError, QueryOptions};
+    let pool = Pool::new(QueryOptions {
+        max_running: NonZeroUsize::MIN,
+        max_waiting: Some(2),
+        ..Default::default()
+    });
+    let bytes = resource();
+    let dict = Dictionary::new(&bytes).unwrap();
+    let prepared = dict.prepare();
+    let input = bytes.repeat(10);
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let hold = pool.queries().acquire(0).await.unwrap();
+            let first = pool.encode_dcz(prepared.clone(), Default::default(), input.clone(), 2);
+            let second = pool.encode_dcb(prepared.clone(), Default::default(), input.clone(), 3);
+            assert_eq!(pool.queries().waiting(), 2);
+            assert_eq!(
+                pool.decode_dcb(dict.clone(), Default::default(), b"", 0)
+                    .await,
+                Err(PoolError::Full)
+            );
+            drop(first);
+            assert_eq!(pool.queries().waiting(), 1);
+            let first = pool.encode_dcz(prepared, Default::default(), input.clone(), 2);
+            drop(hold);
+            let br = second.await.unwrap();
+            let z = first.await.unwrap();
+            assert!(br == dcb::compress(&input, &bytes).unwrap());
+            assert!(z == dcz::compress(&input, &bytes).unwrap());
+            assert!(
+                pool.decode_dcb(dict.clone(), Default::default(), br, 0)
+                    .await
+                    .unwrap()
+                    == input
+            );
+            assert!(
+                pool.decode_dcz(dict.clone(), Default::default(), z, 0)
+                    .await
+                    .unwrap()
+                    == input
+            );
+            assert_eq!(
+                pool.decode_dcz(
+                    Dictionary::new(b"small").unwrap(),
+                    Default::default(),
+                    b"",
+                    0
+                )
+                .await,
+                Err(PoolError::Dictionary(DictionaryError::TooShort))
+            );
+        });
+}

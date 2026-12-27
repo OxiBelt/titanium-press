@@ -13,8 +13,13 @@ use ::tokio::runtime::Handle;
 use ::tokio::sync::oneshot;
 
 use super::queries::{Entry, Place};
-use super::{ContextPool, Decoding, Encoding, PoolError, QueryOptions, QueryPool};
+use super::{
+    ContextDecoder, ContextEncoder, ContextPool, Decoding, Encoding, PoolError, QueryOptions,
+    QueryPool,
+};
 use crate::deflate::{DecodeError, Status};
+use crate::dictionary::{Dictionary, PreparedDictionary};
+use crate::{dcb, dcz};
 
 /// The most input, and the most output of a decoder, between two looks at
 /// whether the query has been dropped.
@@ -45,6 +50,73 @@ pub struct Pool {
     queries: QueryPool,
     contexts: ContextPool,
 }
+
+macro_rules! dictionary_queries {
+    ($format:ident,$encode:ident,$decode:ident,$encoder:ident,$decoder:ident) => {
+        impl Pool {
+            #[doc=concat!("Schedules whole-input `", stringify!($format), "` compression.")]
+            ///
+            /// Preparation is explicit. Queued jobs hold a shared reference
+            /// to the index and own their input until execution or removal.
+            pub fn $encode<T>(
+                &self,
+                dictionary: PreparedDictionary,
+                options: $format::EncodeOptions,
+                input: T,
+                priority: i64,
+            ) -> Query
+            where
+                T: AsRef<[u8]> + Send + 'static,
+            {
+                self.submit(input, priority, move |contexts, input, dropped| {
+                    let encoder = options
+                        .output_bound(input.len(), &dictionary)
+                        .and_then(|bound| {
+                            crate::dictionary::encoded_buffer(bound, input.len() / 2 + 64)
+                        })
+                        .and_then(|output| {
+                            contexts
+                                .$encoder(dictionary, options)
+                                .map(|encoder| (encoder, output))
+                        });
+                    match encoder {
+                        Ok((encoder, output)) => {
+                            encode_context(encoder, input, dropped, output).map(Ok)
+                        }
+                        Err(error) => Some(Err(PoolError::Dictionary(error))),
+                    }
+                })
+            }
+            #[doc=concat!("Schedules whole-input `", stringify!($format), "` decompression.")]
+            ///
+            /// Applies the same header, window, output and trailing data
+            /// checks as a direct call.
+            pub fn $decode<T>(
+                &self,
+                dictionary: Dictionary,
+                options: $format::DecodeOptions,
+                input: T,
+                priority: i64,
+            ) -> Query
+            where
+                T: AsRef<[u8]> + Send + 'static,
+            {
+                self.submit(
+                    input,
+                    priority,
+                    move |contexts, input, dropped| match contexts.$decoder(dictionary, options) {
+                        // Leave room for one internal Zstandard block.
+                        Ok(decoder) => decode_context(decoder, input, dropped, STEP / 2),
+                        Err(error) => Some(Err(PoolError::Dictionary(error))),
+                    },
+                )
+            }
+        }
+    };
+}
+
+dictionary_queries!(dcz, encode_dcz, decode_dcz, dcz_encoder, dcz_decoder);
+dictionary_queries!(dcb, encode_dcb, decode_dcb, dcb_encoder, dcb_decoder);
 
 impl Pool {
     /// A pool with `options`, which keeps as many contexts of each kind as
@@ -141,7 +213,7 @@ impl Pool {
     }
 }
 
-type Done = Result<Vec<u8>, DecodeError>;
+type Done = Result<Vec<u8>, PoolError>;
 
 /// A query of a [`Pool`]: a future of the encoded or decoded bytes.
 ///
@@ -150,8 +222,8 @@ type Done = Result<Vec<u8>, DecodeError>;
 ///
 /// # Errors
 ///
-/// [`PoolError::Decode`] if the input cannot be decoded; the other errors
-/// say that the query did not run.
+/// [`PoolError::Decode`] for invalid input, [`PoolError::Dictionary`] for
+/// invalid configuration, or a scheduling error.
 ///
 /// # Panics
 ///
@@ -195,7 +267,7 @@ impl Future for Query {
             State::Failed(error) => return Poll::Ready(Err(error.clone())),
         };
         Poll::Ready(match result {
-            Ok(Ok(done)) => done.map_err(PoolError::Decode),
+            Ok(Ok(done)) => done,
             Ok(Err(panic)) => resume_unwind(panic),
             Err(_) => Err(PoolError::NotRun),
         })
@@ -209,15 +281,28 @@ fn encode(
     input: &[u8],
     dropped: &dyn Fn() -> bool,
 ) -> Option<Vec<u8>> {
-    let mut output = Vec::with_capacity(input.len() / 2 + 64);
-    let mut encoder = contexts.encoder(encoding);
+    encode_context(
+        contexts.encoder(encoding),
+        input,
+        dropped,
+        Vec::with_capacity(input.len() / 2 + 64),
+    )
+}
+
+fn encode_context(
+    mut encoder: ContextEncoder,
+    input: &[u8],
+    dropped: &dyn Fn() -> bool,
+    mut output: Vec<u8>,
+) -> Option<Vec<u8>> {
     for piece in input.chunks(STEP) {
-        if dropped() {
+        if dropped() || !encoder.write_checked(piece, &mut output, dropped) {
             return None;
         }
-        encoder.write(piece, &mut output);
     }
-    encoder.finish(&mut output);
+    if dropped() || !encoder.finish_checked(&mut output, dropped) {
+        return None;
+    }
     Some(output)
 }
 
@@ -228,7 +313,15 @@ fn decode(
     input: &[u8],
     dropped: &dyn Fn() -> bool,
 ) -> Option<Done> {
-    let mut decoder = contexts.decoder(decoding);
+    decode_context(contexts.decoder(decoding), input, dropped, STEP)
+}
+
+fn decode_context(
+    mut decoder: ContextDecoder,
+    input: &[u8],
+    dropped: &dyn Fn() -> bool,
+    output_step: usize,
+) -> Option<Done> {
     let mut output = Vec::new();
     let (mut ip, mut op) = (0, 0);
     loop {
@@ -243,24 +336,27 @@ fn decode(
             } else {
                 op
             };
-            output.resize(op + room.clamp(MIN_ROOM, STEP), 0);
+            let size = op + room.clamp(MIN_ROOM, output_step);
+            if let Err(error) = crate::dictionary::resize_decoded(&mut output, size) {
+                return Some(Err(error.into()));
+            }
         }
         let piece = &input[ip..input.len().min(ip + STEP)];
         let progress = match decoder.decompress(piece, &mut output[op..]) {
             Ok(progress) => progress,
-            Err(error) => return Some(Err(error)),
+            Err(error) => return Some(Err(error.into())),
         };
         ip += progress.consumed;
         op += progress.produced;
         let ended = ip == input.len();
         match progress.status {
             Status::NeedsOutput => {}
-            Status::NeedsInput if ended => return Some(Err(DecodeError::Truncated)),
+            Status::NeedsInput if ended => return Some(Err(DecodeError::Truncated.into())),
             Status::NeedsInput => {}
-            // Another gzip member may follow.
+            // Another gzip member or dcz frame may follow.
             Status::Done if ended => break,
             Status::Done if decoder.accepts_input() => {}
-            Status::Done => return Some(Err(DecodeError::TrailingData)),
+            Status::Done => return Some(Err(DecodeError::TrailingData.into())),
         }
     }
     output.truncate(op);

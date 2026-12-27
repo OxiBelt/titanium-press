@@ -109,6 +109,8 @@ impl Decoding {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PoolError {
+    /// Invalid dictionary or window configuration.
+    Dictionary(crate::dictionary::DictionaryError),
     /// The input cannot be decoded.
     Decode(DecodeError),
     /// As many queries as [`QueryOptions::max_waiting`] were waiting.
@@ -123,6 +125,7 @@ pub enum PoolError {
 impl fmt::Display for PoolError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Dictionary(error) => error.fmt(f),
             Self::Decode(error) => error.fmt(f),
             Self::Full => f.write_str("too many queries are waiting"),
             Self::NoRuntime => f.write_str("no tokio runtime runs the caller of the pool"),
@@ -135,6 +138,7 @@ impl core::error::Error for PoolError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             // Its message is the one above.
+            Self::Dictionary(error) => Some(error),
             Self::Decode(error) => error.source(),
             Self::Full | Self::NoRuntime | Self::NotRun => None,
         }
