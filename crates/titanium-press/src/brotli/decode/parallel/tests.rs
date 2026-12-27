@@ -10,7 +10,12 @@ const THREE: NonZeroUsize = NonZeroUsize::new(3).unwrap();
 /// What several threads make of a stream whose stripes have at least
 /// `min_len` bytes. `None` if they leave it to one thread.
 fn decode_parallel(input: &[u8], min_len: usize) -> Option<Vec<u8>> {
-    decode_stripes(input, &find_stripes(input, usize::MAX, min_len)?, THREE)
+    decode_stripes(
+        input,
+        &find_stripes(input, usize::MAX, min_len)?,
+        THREE,
+        None,
+    )
 }
 
 #[test]
@@ -32,10 +37,27 @@ fn stripes_make_the_data() {
         assert_eq!(stripes[count - 1].input.end, stream.len());
         for threads in 1..4 {
             let threads = NonZeroUsize::new(threads).unwrap();
-            let out = decode_stripes(&stream, &stripes, threads);
+            let out = decode_stripes(&stream, &stripes, threads, None);
             assert!(out.as_deref() == Some(data), "{level:?} {layout:?} {len}");
         }
     }
+}
+
+#[test]
+fn dictionary_stripes_decode_without_falling_back() {
+    let data = sample(100_000).repeat(170);
+    let dictionary = Dictionary::new(&data[..4096]).unwrap();
+    let options = crate::dcb::EncodeOptions {
+        level: Level::FASTEST,
+    };
+    let wire =
+        crate::dcb::compress_parallel_with(&data, &dictionary.prepare(), &options, THREE).unwrap();
+    let body = &wire[36..];
+    let stripes = find_stripes(body, data.len(), MIN_STRIPE).unwrap();
+    assert_eq!(stripes.len(), 2);
+    let out = decode_stripes(body, &stripes, THREE, Some(&dictionary));
+    assert!(out.as_deref() == Some(data.as_slice()));
+    assert!(decode_stripes(body, &stripes, THREE, None).as_deref() != Some(data.as_slice()));
 }
 
 #[test]

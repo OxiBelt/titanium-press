@@ -21,6 +21,8 @@ use alloc::vec::Vec;
 
 #[cfg(feature = "std")]
 pub use parallel::decompress_parallel;
+#[cfg(feature = "std")]
+pub(crate) use parallel::parallel_with_prefix;
 
 use self::core::{Core, Missing, Output};
 use crate::deflate::{DecodeError, HistoryPolicy, Progress, Status, Window, WindowTransfer};

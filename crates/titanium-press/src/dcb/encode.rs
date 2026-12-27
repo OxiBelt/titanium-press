@@ -1,6 +1,8 @@
 //! Dictionary-compressed Brotli encoding (RFC 9842 section 4).
 
 use alloc::vec::Vec;
+#[cfg(feature = "std")]
+use core::num::NonZeroUsize;
 
 use super::EncodeOptions;
 use crate::brotli;
@@ -51,6 +53,20 @@ impl Encoder {
     pub const fn total_in(&self) -> u64 {
         self.inner.total_in()
     }
+}
+
+#[cfg(feature = "std")]
+pub(super) fn parallel(
+    input: &[u8],
+    dictionary: &PreparedDictionary,
+    options: EncodeOptions,
+    threads: NonZeroUsize,
+) -> Result<Vec<u8>, DictionaryError> {
+    let bound = options.output_bound(input.len(), dictionary)?;
+    let mut output = crate::dictionary::encoded_buffer(bound, 0)?;
+    dictionary.write_header(crate::Format::Dcb, &mut output);
+    brotli::encode::compress_prefixed(input, options.level, dictionary, threads, &mut output);
+    Ok(output)
 }
 
 #[cfg(test)]
@@ -121,5 +137,20 @@ mod tests {
         assert!(out.len() < 48);
         let decoded = brotli::decompress(&out[38..], &brotli::DecodeOptions::default()).unwrap();
         assert!(decoded.is_empty());
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn segments_share_the_prefix_in_parallel() {
+        let data = sample();
+        let dictionary = PreparedDictionary::new(&data).unwrap();
+        let input = data.repeat(100);
+        let threads = NonZeroUsize::new(2).unwrap();
+        for level in [Level::FASTEST, Level::DEFAULT] {
+            let options = EncodeOptions { level };
+            let serial = compress_with(&input, &dictionary, &options).unwrap();
+            let output = parallel(&input, &dictionary, options, threads).unwrap();
+            assert!(output == serial);
+        }
     }
 }

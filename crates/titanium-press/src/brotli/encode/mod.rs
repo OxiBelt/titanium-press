@@ -25,12 +25,13 @@ mod writer;
 use crate::dictionary::PreparedDictionary;
 use alloc::vec::Vec;
 
+#[cfg(all(test, feature = "std"))]
+pub(super) use command::Command;
 pub use level::Level;
 #[cfg(feature = "std")]
 pub use parallel::compress_parallel;
-
-#[cfg(all(test, feature = "std"))]
-pub(super) use command::Command;
+#[cfg(feature = "std")]
+pub(crate) use parallel::compress_prefixed;
 pub(super) use segment::{Coder, Layout};
 
 /// Space for the transport header, raw segments and their framing.

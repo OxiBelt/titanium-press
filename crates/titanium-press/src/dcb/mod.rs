@@ -56,6 +56,34 @@ pub fn compress_with(
     Ok(output)
 }
 
+#[cfg(feature = "std")]
+use core::num::NonZeroUsize;
+/// Compresses with the default settings on up to `threads` threads.
+#[cfg(feature = "std")]
+pub fn compress_parallel(
+    input: &[u8],
+    dictionary: &[u8],
+    threads: NonZeroUsize,
+) -> Result<Vec<u8>, DictionaryError> {
+    compress_parallel_with(
+        input,
+        &PreparedDictionary::new(dictionary)?,
+        &EncodeOptions::default(),
+        threads,
+    )
+}
+
+/// Produces the serial encoder's bytes using up to `threads` threads.
+#[cfg(feature = "std")]
+pub fn compress_parallel_with(
+    input: &[u8],
+    dictionary: &PreparedDictionary,
+    options: &EncodeOptions,
+    threads: NonZeroUsize,
+) -> Result<Vec<u8>, DictionaryError> {
+    encode::parallel(input, dictionary, *options, threads)
+}
+
 mod decode;
 use crate::deflate::DecodeError;
 use crate::dictionary::Dictionary;
@@ -99,4 +127,29 @@ pub fn decompress_with(
 ) -> Result<Vec<u8>, DecodeError> {
     let body = crate::dictionary::body(input, crate::Format::Dcb, dictionary)?;
     crate::brotli::decode::with_prefix(body, &options.native(), Some(dictionary))
+}
+/// Decodes with the default limits using up to `threads` threads.
+#[cfg(feature = "std")]
+pub fn decompress_parallel(
+    input: &[u8],
+    dictionary: &[u8],
+    threads: NonZeroUsize,
+) -> Result<Vec<u8>, DecodeError> {
+    decompress_parallel_with(
+        input,
+        &Dictionary::new(dictionary)?,
+        &DecodeOptions::default(),
+        threads,
+    )
+}
+
+/// Decodes using a shared dictionary and the serial decoder's limits.
+#[cfg(feature = "std")]
+pub fn decompress_parallel_with(
+    input: &[u8],
+    dictionary: &Dictionary,
+    options: &DecodeOptions,
+    threads: NonZeroUsize,
+) -> Result<Vec<u8>, DecodeError> {
+    decode::parallel(input, dictionary, *options, threads)
 }
