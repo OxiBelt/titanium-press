@@ -27,13 +27,11 @@ impl Decoder {
     /// Starts a new resource and checks the dictionary configuration.
     pub fn new(dictionary: Dictionary, options: DecodeOptions) -> Result<Self, DictionaryError> {
         dictionary.validate(Format::Dcb)?;
-        let mut inner = brotli::Decoder::with_options(options.native());
-        inner.set_prefix(dictionary.clone());
         Ok(Self {
             dictionary,
             header: HeaderReader::default(),
             error: None,
-            inner,
+            inner: brotli::Decoder::with_options(options.native()),
         })
     }
 
@@ -53,7 +51,9 @@ impl Decoder {
                 status: Status::NeedsInput,
             });
         }
-        let mut p = self.inner.decompress(&input[n..], output)?;
+        let mut p =
+            self.inner
+                .decompress_with_prefix(&input[n..], output, Some(&self.dictionary))?;
         p.consumed += n;
         Ok(p)
     }

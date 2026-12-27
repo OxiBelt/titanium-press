@@ -179,12 +179,11 @@ fn decode_stripes(
     }));
     on_threads(threads.get().min(stripes.len()), || {
         let mut core = Core::new();
-        core.prefix = prefix.cloned();
         while !failed.load(Ordering::Relaxed) {
             let Some((stripe, place)) = lock(&places).next() else {
                 break;
             };
-            if !decode_stripe(&mut core, input, window, stripe, place, &failed) {
+            if !decode_stripe(&mut core, input, window, stripe, place, &failed, prefix) {
                 failed.store(true, Ordering::Relaxed);
             }
         }
@@ -206,6 +205,7 @@ fn decode_stripe(
     stripe: &Stripe,
     place: &mut [u8],
     failed: &AtomicBool,
+    prefix: Option<&Dictionary>,
 ) -> bool {
     let is_last = stripe.input.end == input.len();
     let input = &input[stripe.input.clone()];
@@ -228,6 +228,7 @@ fn decode_stripe(
             at: written,
             window: &older,
             missing,
+            prefix,
         };
         let Ok(status) = core.run(&input[..given], &mut consumed, &mut output) else {
             return false;

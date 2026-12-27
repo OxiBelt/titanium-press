@@ -52,6 +52,12 @@ pub struct Decoder {
     error: Option<DecodeError>,
 }
 
+// Check even in no_std builds where dictionary handles use Rc.
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Decoder>();
+};
+
 impl ::core::fmt::Debug for Decoder {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
         f.debug_struct("Decoder")
@@ -85,10 +91,6 @@ impl Decoder {
         self.window.reuse(buffer);
     }
 
-    pub(crate) fn set_prefix(&mut self, dictionary: crate::dictionary::Dictionary) {
-        self.core.prefix = Some(dictionary);
-    }
-
     /// A decoder with the default options.
     #[must_use]
     pub fn new() -> Self {
@@ -118,6 +120,15 @@ impl Decoder {
     /// [`DecodeError::OutputLimit`] when the stream decodes to more than
     /// [`DecodeOptions::max_output`] bytes.
     pub fn decompress(&mut self, input: &[u8], output: &mut [u8]) -> Result<Progress, DecodeError> {
+        self.decompress_with_prefix(input, output, None)
+    }
+
+    pub(crate) fn decompress_with_prefix(
+        &mut self,
+        input: &[u8],
+        output: &mut [u8],
+        prefix: Option<&crate::dictionary::Dictionary>,
+    ) -> Result<Progress, DecodeError> {
         if let Some(error) = &self.error {
             return Err(error.clone());
         }
@@ -130,6 +141,7 @@ impl Decoder {
             bytes: &mut output[..len],
             at: 0,
             window: &self.window,
+            prefix,
             missing: Missing::default(),
         };
         let mut consumed = 0;
@@ -211,7 +223,6 @@ pub(crate) fn with_prefix(
         .max_output
         .map_or(usize::MAX, |max| usize::try_from(max).unwrap_or(usize::MAX));
     let mut core = Core::new();
-    core.prefix = prefix.cloned();
     let window = empty_window();
     // `out[..written]` is the output so far; zeroed room follows. The first
     // call has no room: it stops where the length of the first meta-block is
@@ -223,6 +234,7 @@ pub(crate) fn with_prefix(
             bytes: &mut out,
             at: written,
             window: &window,
+            prefix,
             missing: Missing::default(),
         };
         let status = core.run(input, &mut consumed, &mut output)?;

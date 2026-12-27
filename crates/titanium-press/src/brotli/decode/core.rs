@@ -95,9 +95,15 @@ pub(super) struct Output<'a> {
     pub(super) window: &'a Window,
     /// The output in front of `window`.
     pub(super) missing: Missing,
+    /// Borrow the same verified dictionary for each call of a dcb stream.
+    pub(super) prefix: Option<&'a crate::dictionary::Dictionary>,
 }
 
 impl Output<'_> {
+    pub(super) fn prefix_len(&self) -> usize {
+        self.prefix.map_or(0, |d| d.bytes().len())
+    }
+
     /// The bytes that fit.
     pub(super) const fn room(&self) -> usize {
         self.bytes.len() - self.at
@@ -160,7 +166,6 @@ pub(super) struct Core {
     pub(super) command: Command,
     pub(super) distances: LastDistances,
     pub(super) word: Word,
-    pub(super) prefix: Option<crate::dictionary::Dictionary>,
     continuation: Vec<u8>,
 }
 
@@ -184,7 +189,6 @@ impl Core {
             block: MetaBlock::default(),
             command: Command::default(),
             distances: LastDistances::START,
-            prefix: None,
             continuation: Vec::new(),
             word: Word {
                 bytes: [0; MAX_TRANSFORMED],
@@ -428,7 +432,7 @@ impl Core {
         }
         let reach = output.reach(self.window);
         let distance = distance as usize;
-        let prefix = self.prefix_len();
+        let prefix = output.prefix_len();
         if distance <= reach {
             output.check(output.at, distance)?;
             if is_new {
@@ -463,10 +467,6 @@ impl Core {
         Ok(())
     }
 
-    pub(super) fn prefix_len(&self) -> usize {
-        self.prefix.as_ref().map_or(0, |d| d.bytes().len())
-    }
-
     // RFC 9841 section 3.2. The first bytes of the old window may be
     // overwritten between calls. Save only the portion that this command
     // will actually use, bounded by both the window and the copy length.
@@ -476,11 +476,7 @@ impl Core {
         back: usize,
         mut at: usize,
     ) -> Result<(), Stop> {
-        let prefix = self
-            .prefix
-            .as_ref()
-            .ok_or(FormatError::InvalidDistance)?
-            .bytes();
+        let prefix = output.prefix.ok_or(FormatError::InvalidDistance)?.bytes();
         let distance = self.command.distance;
         if output.room() == 0 {
             return Err(Stop::Output);
