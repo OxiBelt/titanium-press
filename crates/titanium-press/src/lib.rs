@@ -36,6 +36,7 @@ pub mod brotli;
 pub mod bzip2;
 pub mod checksum;
 pub mod deflate;
+pub mod dictionary;
 mod format;
 pub mod gzip;
 #[cfg(feature = "std")]
