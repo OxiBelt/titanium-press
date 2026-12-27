@@ -72,6 +72,8 @@ pub struct Decoder {
     hash: Xxh64,
     /// Whether the first header is done.
     started: bool,
+    /// A dcz body cannot end with only skippable frames.
+    data_frame: bool,
     /// The bytes decoded so far, over all frames.
     total: u64,
     error: Option<DecodeError>,
@@ -153,17 +155,13 @@ impl Window {
 
     /// The memory up to `size` bytes and the slack after `end`, and what a
     /// match in it can reach.
-    fn split<'a>(
-        &'a mut self,
-        size: usize,
-        dictionary: Option<&'a Dictionary>,
-    ) -> (&'a mut [u8], History<'a>) {
+    fn split<'a>(&'a mut self, size: usize, dictionary: &'a [u8]) -> (&'a mut [u8], History<'a>) {
         let (out, rest) = self.memory.split_at_mut(self.end + size + SLACK);
         let later = self.before != 0;
         let before = if later {
             &rest[..self.before.saturating_sub(out.len())]
         } else {
-            dictionary.map_or(&[][..], Dictionary::content)
+            dictionary
         };
         let history = History {
             before,
@@ -227,6 +225,7 @@ impl Decoder {
             window: Window::new(),
             hash: Xxh64::new(),
             started: false,
+            data_frame: false,
             total: 0,
             error: None,
         }
@@ -268,6 +267,7 @@ impl Decoder {
         self.pending.clear();
         self.window.start(0, 0);
         self.started = false;
+        self.data_frame = false;
         self.total = 0;
         self.error = None;
     }
@@ -279,11 +279,31 @@ impl Decoder {
     /// Those of [`decompress`](super::decompress), except that an input that
     /// ends too early is only [`Status::NeedsInput`].
     pub fn decompress(&mut self, input: &[u8], output: &mut [u8]) -> Result<Progress, DecodeError> {
+        self.decode(input, output, None)
+    }
+
+    /// Borrows raw history from the dcz decoder. A dictionary magic
+    /// number in that history has no special meaning.
+    pub(crate) fn decompress_dcz(
+        &mut self,
+        input: &[u8],
+        output: &mut [u8],
+        dictionary: &[u8],
+    ) -> Result<Progress, DecodeError> {
+        self.decode(input, output, Some(dictionary))
+    }
+
+    fn decode(
+        &mut self,
+        input: &[u8],
+        output: &mut [u8],
+        dcz: Option<&[u8]>,
+    ) -> Result<Progress, DecodeError> {
         if let Some(error) = &self.error {
             return Err(error.clone());
         }
         let (mut consumed, mut produced) = (0, 0);
-        match self.run(input, &mut consumed, output, &mut produced) {
+        match self.run(input, &mut consumed, output, &mut produced, dcz) {
             Ok(status) => Ok(Progress {
                 consumed,
                 produced,
@@ -302,6 +322,7 @@ impl Decoder {
         ip: &mut usize,
         output: &mut [u8],
         op: &mut usize,
+        dcz: Option<&[u8]>,
     ) -> Result<Status, DecodeError> {
         loop {
             // The output of the last block goes first.
@@ -324,7 +345,11 @@ impl Decoder {
                         self.stage = Stage::Skip(left - count);
                         return Ok(Status::NeedsInput);
                     }
-                    self.stage = Stage::End;
+                    self.stage = if dcz.is_some() && !self.data_frame {
+                        HEADER_START
+                    } else {
+                        Stage::End
+                    };
                     continue;
                 }
                 Stage::BlockHeader => BLOCK_HEADER,
@@ -342,7 +367,7 @@ impl Decoder {
             let available = &input[*ip..];
             if self.pending.is_empty() && available.len() >= need {
                 *ip += need;
-                self.part(&available[..need])?;
+                self.part(&available[..need], dcz)?;
                 continue;
             }
             let count = available.len().min(need - self.pending.len());
@@ -356,7 +381,7 @@ impl Decoder {
                 return Ok(Status::NeedsInput);
             }
             let pending = core::mem::take(&mut self.pending);
-            let result = self.part(&pending);
+            let result = self.part(&pending, dcz);
             let unfinished = matches!(self.stage, Stage::Header(_));
             self.pending = pending;
             if !unfinished {
@@ -373,7 +398,7 @@ impl Decoder {
 
     /// Reads `part`, which is as long as the stage needs, and goes to the
     /// next stage.
-    fn part(&mut self, part: &[u8]) -> Result<(), DecodeError> {
+    fn part(&mut self, part: &[u8], dcz: Option<&[u8]>) -> Result<(), DecodeError> {
         match self.stage {
             Stage::Header(_) => match self.header(part)? {
                 Parsed::Needs(need) => {
@@ -384,12 +409,14 @@ impl Decoder {
                     self.stage = Stage::Header(need);
                 }
                 Parsed::Header(Header::Skippable(len), _) => {
+                    super::check_skippable(part, dcz)?;
                     self.started = true;
                     self.stage = Stage::Skip(len);
                 }
                 Parsed::Header(Header::Frame(frame), _) => {
                     self.started = true;
-                    self.start(frame)?;
+                    self.data_frame = true;
+                    self.start(frame, dcz)?;
                 }
             },
             Stage::BlockHeader => {
@@ -398,7 +425,7 @@ impl Decoder {
                 }
             }
             Stage::Block(block) => {
-                self.block(block, part)?;
+                self.block(block, part, dcz)?;
                 self.stage = if !block.last {
                     Stage::BlockHeader
                 } else {
@@ -422,10 +449,13 @@ impl Decoder {
     }
 
     /// Starts a frame.
-    fn start(&mut self, frame: Frame) -> Result<(), DecodeError> {
+    fn start(&mut self, frame: Frame, dcz: Option<&[u8]>) -> Result<(), DecodeError> {
         check_window(&frame, &self.options)?;
         let dictionary = self.dictionary.as_ref();
-        check_dictionary(&frame, dictionary)?;
+        check_dictionary(
+            &frame,
+            dcz.map(|_| 0).or_else(|| dictionary.map(Dictionary::id)),
+        )?;
         self.budget = Budget::new(&frame, &self.options, self.total);
         self.blocks.start(dictionary.and_then(Dictionary::start));
         let window = usize::try_from(frame.window).unwrap_or(usize::MAX);
@@ -437,7 +467,12 @@ impl Decoder {
     }
 
     /// Decodes a block to the window.
-    fn block(&mut self, block: Block, payload: &[u8]) -> Result<(), DecodeError> {
+    fn block(
+        &mut self,
+        block: Block,
+        payload: &[u8],
+        dcz: Option<&[u8]>,
+    ) -> Result<(), DecodeError> {
         let window = &mut self.window;
         let size = match block.kind {
             BlockKind::Raw | BlockKind::Rle => {
@@ -454,7 +489,8 @@ impl Decoder {
             BlockKind::Compressed => {
                 let block_max = self.frame.block_max();
                 let block = self.blocks.prepare(payload, block_max)?;
-                let dictionary = self.dictionary.as_ref();
+                let dictionary = dcz
+                    .unwrap_or_else(|| self.dictionary.as_ref().map_or(&[], Dictionary::content));
                 let room = self.budget.room(block_max);
                 let mut end = None;
                 if window.has_room(room) {

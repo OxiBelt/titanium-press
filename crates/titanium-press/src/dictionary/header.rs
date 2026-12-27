@@ -83,14 +83,12 @@ pub(crate) fn body<'a>(
     Ok(&input[header.header_len..])
 }
 
-#[cfg(test)]
 #[derive(Debug, Default)]
 pub(crate) struct HeaderReader {
     filled: usize,
     done: bool,
 }
 
-#[cfg(test)]
 impl HeaderReader {
     pub(crate) fn is_done(&self) -> bool {
         self.done
