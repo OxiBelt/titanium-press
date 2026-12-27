@@ -108,6 +108,18 @@ impl Encoder {
         self.total_in
     }
 
+    #[cfg(feature = "tokio")]
+    pub(crate) fn recycle(mut self) -> Vec<u8> {
+        self.buffer.clear();
+        self.buffer
+    }
+
+    #[cfg(feature = "tokio")]
+    pub(crate) fn reuse(&mut self, mut buffer: Vec<u8>) {
+        buffer.clear();
+        self.buffer = buffer;
+    }
+
     /// Cancellation consumes the query. Only the cleared input buffer can
     /// survive it in the pool.
     pub(crate) fn write_checked(

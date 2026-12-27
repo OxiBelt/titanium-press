@@ -105,6 +105,18 @@ impl Encoder {
         Self::with_coder(Coder::with_prefix(level, dictionary))
     }
 
+    #[cfg(feature = "tokio")]
+    pub(crate) fn recycle(mut self) -> Vec<u8> {
+        self.buffer.clear();
+        self.buffer
+    }
+
+    #[cfg(feature = "tokio")]
+    pub(crate) fn reuse(&mut self, buffer: Vec<u8>) {
+        debug_assert!(self.buffer.is_empty() && buffer.is_empty());
+        self.buffer = buffer;
+    }
+
     const fn with_coder(coder: Coder) -> Self {
         Self {
             coder,

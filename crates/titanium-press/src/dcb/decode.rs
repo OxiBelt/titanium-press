@@ -15,6 +15,15 @@ pub struct Decoder {
     inner: brotli::Decoder,
 }
 impl Decoder {
+    #[cfg(feature = "tokio")]
+    pub(crate) fn recycle(self) -> Vec<u8> {
+        self.inner.recycle()
+    }
+    #[cfg(feature = "tokio")]
+    pub(crate) fn reuse(&mut self, buffer: Vec<u8>) {
+        self.inner.reuse(buffer);
+    }
+
     /// Starts a new resource and checks the dictionary configuration.
     pub fn new(dictionary: Dictionary, options: DecodeOptions) -> Result<Self, DictionaryError> {
         dictionary.validate(Format::Dcb)?;

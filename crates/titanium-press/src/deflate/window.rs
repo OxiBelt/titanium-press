@@ -30,6 +30,20 @@ pub(crate) struct Window {
 }
 
 impl Window {
+    #[cfg(feature = "tokio")]
+    pub(crate) fn recycle(self) -> Vec<u8> {
+        self.cells
+    }
+
+    // The only caller recycles another Brotli ring. No cell is live until
+    // written by this stream. The first update sets its actual ceiling.
+    #[cfg(feature = "tokio")]
+    pub(crate) fn reuse(&mut self, cells: Vec<u8>) {
+        self.cells = cells;
+        self.len = 0;
+        self.cursor = 0;
+    }
+
     /// The window of a decoder that has all its history in its output.
     #[cfg(feature = "std")]
     pub(super) const EMPTY: Self = Self::new(0, HistoryPolicy::Eager, WindowTransfer::Compact);
