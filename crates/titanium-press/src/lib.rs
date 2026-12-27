@@ -35,6 +35,7 @@ pub mod accel;
 pub mod brotli;
 pub mod bzip2;
 pub mod checksum;
+pub mod dcz;
 pub mod deflate;
 pub mod dictionary;
 mod format;

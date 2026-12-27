@@ -96,17 +96,12 @@ pub(super) fn check_window(frame: &Frame, options: &DecodeOptions) -> Result<(),
 }
 
 /// Checks that `dictionary` is the one that a frame names, if any.
-pub(super) fn check_dictionary(
-    frame: &Frame,
-    dictionary: Option<&Dictionary>,
-) -> Result<(), DecodeError> {
+pub(super) fn check_dictionary(frame: &Frame, dictionary: Option<u32>) -> Result<(), DecodeError> {
     let expected = frame.dictionary;
     if expected == 0 {
         return Ok(());
     }
-    let actual = dictionary
-        .ok_or(DecodeError::DictionaryRequired { id: expected })?
-        .id();
+    let actual = dictionary.ok_or(DecodeError::DictionaryRequired { id: expected })?;
     if actual != expected {
         return Err(DecodeError::DictionaryMismatch { expected, actual });
     }
@@ -258,7 +253,7 @@ impl<'a, O: Output> OneShot<'a, O> {
 
     /// Starts a frame after its header.
     fn start(&mut self, frame: Frame) -> Result<Current<'a>, DecodeError> {
-        check_dictionary(&frame, self.dictionary)?;
+        check_dictionary(&frame, self.dictionary.map(Dictionary::id))?;
         self.blocks
             .start(self.dictionary.and_then(Dictionary::start));
         Ok(Current {

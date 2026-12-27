@@ -15,7 +15,22 @@ use core::fmt;
 
 mod header;
 pub use header::Header;
-pub(crate) use header::{DCB, DCZ};
+
+pub(crate) use header::{DCB, DCZ, HeaderReader};
+
+/// A second doubling can exceed the platform limit even when the
+/// requested length fits. Above half that limit grow by exact steps.
+pub(crate) fn resize_decoded(
+    out: &mut Vec<u8>,
+    size: usize,
+) -> Result<(), crate::deflate::DecodeError> {
+    if size > out.capacity() && out.capacity() > isize::MAX as usize / 2 {
+        out.try_reserve_exact(size - out.len())
+            .map_err(|_| crate::deflate::DecodeError::OutputLimit)?;
+    }
+    out.resize(size, 0);
+    Ok(())
+}
 
 /// Largest supported raw dictionary in bytes.
 pub const MAX_SIZE: usize = 128 << 20;

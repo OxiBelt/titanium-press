@@ -22,6 +22,15 @@ pub use frames::decompress_parallel;
 pub use one_shot::{decompress, decompress_with_dictionary};
 pub use stream::Decoder;
 
+/// In a dcz body the header is reserved, even between data frames.
+/// Ordinary Zstandard leaves every skippable frame uninterpreted.
+fn check_skippable(input: &[u8], dcz: Option<&[u8]>) -> Result<(), crate::deflate::DecodeError> {
+    if dcz.is_some() && input.starts_with(crate::dictionary::DCZ) {
+        return Err(crate::dictionary::DictionaryError::RepeatedHeader.into());
+    }
+    Ok(())
+}
+
 /// Options of the Zstandard decoders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DecodeOptions {
