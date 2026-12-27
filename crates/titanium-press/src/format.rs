@@ -26,11 +26,17 @@ pub enum Format {
     Bzip2,
     /// The LZ4 frame format.
     Lz4,
+    /// Dictionary-compressed Zstandard (RFC 9842).
+    Dcz,
+    /// Dictionary-compressed Brotli (RFC 9842).
+    Dcb,
 }
 
 /// The magic bytes that start every stream of a format, for the formats
 /// with a fixed prefix.
 const MAGIC: &[(Format, &[u8])] = &[
+    (Format::Dcz, crate::dictionary::DCZ),
+    (Format::Dcb, crate::dictionary::DCB),
     (Format::Gzip, &[0x1f, 0x8b]),
     (Format::Zstd, &[0x28, 0xb5, 0x2f, 0xfd]),
     (Format::Xz, &[0xfd, b'7', b'z', b'X', b'Z', 0x00]),
@@ -48,10 +54,12 @@ impl Format {
         Self::Xz,
         Self::Bzip2,
         Self::Lz4,
+        Self::Dcz,
+        Self::Dcb,
     ];
 
     /// The most leading bytes [`Format::detect`] looks at.
-    pub const DETECT_LEN: usize = 6;
+    pub const DETECT_LEN: usize = 8;
 
     /// The format's name, as [`FromStr`] parses it.
     #[must_use]
@@ -65,6 +73,8 @@ impl Format {
             Self::Xz => "xz",
             Self::Bzip2 => "bzip2",
             Self::Lz4 => "lz4",
+            Self::Dcz => "dcz",
+            Self::Dcb => "dcb",
         }
     }
 
