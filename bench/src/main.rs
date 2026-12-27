@@ -19,6 +19,8 @@
 mod alloc;
 mod checksums;
 mod codecs;
+#[cfg(feature = "dictionary")]
+mod dictionary;
 mod encode;
 mod experiments;
 mod threads;
@@ -70,6 +72,8 @@ const EXPERIMENTS: &[&str] = &[
     "history",
     "small",
     "checksum",
+    #[cfg(feature = "dictionary")]
+    "dictionary",
 ];
 
 fn usage() -> ! {
