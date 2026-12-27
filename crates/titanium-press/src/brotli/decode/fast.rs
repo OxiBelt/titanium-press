@@ -109,6 +109,7 @@ impl Core {
         reader: &mut Reader<'_>,
         output: &mut Output<'_>,
     ) -> Result<(), Stop> {
+        let prefix = self.prefix_len();
         let block = &mut self.block;
         let tables = block.tables.as_slice();
         let [literal_root, command_root, distance_root] = block.roots;
@@ -264,11 +265,27 @@ impl Core {
                     break (State::Copy, Ok(()));
                 }
             } else {
+                if command.distance - reach <= prefix {
+                    if is_new {
+                        last_distances.push(distance);
+                    }
+                    left = match shorten(left, command.copy) {
+                        Ok(left) => left,
+                        Err(error) => break (State::Distance, Err(error.into())),
+                    };
+                    break (
+                        State::Prefix {
+                            back: command.distance - reach,
+                            at: 0,
+                        },
+                        Ok(()),
+                    );
+                }
                 // Without room for any word, the state machine writes it.
                 let slot = output.bytes[at..].first_chunk_mut::<MAX_TRANSFORMED>();
                 let is_short = slot.is_none();
                 let slot = slot.unwrap_or(&mut self.word.bytes);
-                let id = command.distance - reach - 1;
+                let id = command.distance - reach - prefix - 1;
                 let made = read_word(command.copy, id, slot);
                 match made.and_then(|len| Ok((len, shorten(left, len)?))) {
                     Ok((len, rest)) => {

@@ -15,7 +15,6 @@ use core::fmt;
 
 mod header;
 pub use header::Header;
-#[cfg(feature = "std")]
 pub(crate) use header::body;
 pub(crate) use header::{DCB, DCZ, HeaderReader};
 

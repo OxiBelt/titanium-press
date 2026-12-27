@@ -74,6 +74,10 @@ const fn empty_window() -> Window {
 }
 
 impl Decoder {
+    pub(crate) fn set_prefix(&mut self, dictionary: crate::dictionary::Dictionary) {
+        self.core.prefix = Some(dictionary);
+    }
+
     /// A decoder with the default options.
     #[must_use]
     pub fn new() -> Self {
@@ -184,10 +188,19 @@ const FIRST_STEP: usize = 1 << 16;
 /// bytes follow it, and [`DecodeError::OutputLimit`] beyond
 /// [`DecodeOptions::max_output`].
 pub fn decompress(input: &[u8], options: &DecodeOptions) -> Result<Vec<u8>, DecodeError> {
+    with_prefix(input, options, None)
+}
+
+pub(crate) fn with_prefix(
+    input: &[u8],
+    options: &DecodeOptions,
+    prefix: Option<&crate::dictionary::Dictionary>,
+) -> Result<Vec<u8>, DecodeError> {
     let limit = options
         .max_output
         .map_or(usize::MAX, |max| usize::try_from(max).unwrap_or(usize::MAX));
     let mut core = Core::new();
+    core.prefix = prefix.cloned();
     let window = empty_window();
     // `out[..written]` is the output so far; zeroed room follows. The first
     // call has no room: it stops where the length of the first meta-block is
@@ -209,7 +222,12 @@ pub fn decompress(input: &[u8], options: &DecodeOptions) -> Result<Vec<u8>, Deco
             Status::NeedsOutput if written == limit => return Err(DecodeError::OutputLimit),
             Status::NeedsOutput => {
                 let step = core.expected().min(written.clamp(FIRST_STEP, MAX_STEP));
-                out.resize(written.saturating_add(step.max(1)).min(limit), 0);
+                let size = written.saturating_add(step.max(1)).min(limit);
+                if prefix.is_some() {
+                    crate::dictionary::resize_decoded(&mut out, size)?;
+                } else {
+                    out.resize(size, 0);
+                }
             }
         }
     }

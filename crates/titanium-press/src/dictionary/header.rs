@@ -70,7 +70,6 @@ impl Dictionary {
 }
 
 /// Only callers that already have the whole stream use this entry point.
-#[cfg(feature = "std")]
 pub(crate) fn body<'a>(
     input: &'a [u8],
     format: Format,
