@@ -79,15 +79,15 @@ pub(crate) fn compress_prefixed(
     threads: NonZeroUsize,
     output: &mut Vec<u8>,
 ) {
-    let coder = || Coder::with_prefix(level, dictionary.clone());
-    let layout = *coder().layout();
+    let layout = Layout::for_dcb(level);
+    let coder = || Coder::with_layout(level, layout);
     if threads.get() == 1 || input.len() <= layout.segment {
         let mut coder = coder();
         coder.start(Some(input.len()), output);
         if input.is_empty() {
             coder.finish(input, 0, output);
         } else {
-            coder.segments(input, 0..input.len(), output);
+            coder.segments(input, 0..input.len(), output, Some(dictionary));
         }
         return;
     }
@@ -100,7 +100,9 @@ pub(crate) fn compress_prefixed(
     );
     let start = output.len();
     output.resize(start + input.len() + segments * SEGMENT_OVERHEAD, 0);
-    let len = share(&mut output[start..], queue, || writer_with(input, coder()));
+    let len = share(&mut output[start..], queue, || {
+        writer_with(input, coder(), Some(dictionary))
+    });
     output.truncate(start + len);
 }
 
@@ -375,10 +377,14 @@ pub(super) fn writer(
     level: Level,
     layout: Layout,
 ) -> impl FnMut(usize, Vec<u8>) -> Piece {
-    writer_with(input, Coder::with_layout(level, layout))
+    writer_with(input, Coder::with_layout(level, layout), None)
 }
 
-fn writer_with(input: &[u8], mut coder: Coder) -> impl FnMut(usize, Vec<u8>) -> Piece {
+fn writer_with(
+    input: &[u8],
+    mut coder: Coder,
+    prefix: Option<&PreparedDictionary>,
+) -> impl FnMut(usize, Vec<u8>) -> Piece {
     let layout = *coder.layout();
     // Where the last segment ended.
     let mut end = 0;
@@ -389,7 +395,7 @@ fn writer_with(input: &[u8], mut coder: Coder) -> impl FnMut(usize, Vec<u8>) -> 
         if start == 0 {
             coder.start(Some(input.len()), &mut bytes);
         }
-        coder.segments(input, start..end, &mut bytes);
+        coder.segments(input, start..end, &mut bytes, prefix);
         let marker = if end == input.len() {
             // Behind the marker is the end of the stream, in one byte.
             (end > layout.stripe).then(|| bytes.len() - 1)

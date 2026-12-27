@@ -17,9 +17,17 @@ use crate::dictionary::{DictionaryError, PreparedDictionary};
 ///
 /// The window and stripe lengths are those of the Brotli level. Segments
 /// are 128 KiB so a pool can check cancellation between bounded passes.
-#[derive(Debug)]
 pub struct Encoder {
     inner: brotli::Encoder,
+    dictionary: PreparedDictionary,
+}
+
+impl core::fmt::Debug for Encoder {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Encoder")
+            .field("inner", &self.inner)
+            .finish()
+    }
 }
 
 impl Encoder {
@@ -29,23 +37,24 @@ impl Encoder {
         options: EncodeOptions,
     ) -> Result<Self, DictionaryError> {
         Ok(Self {
-            inner: brotli::Encoder::with_prefix(options.level, dictionary),
+            inner: brotli::Encoder::for_dcb(options.level),
+            dictionary,
         })
     }
 
     /// Accepts input and appends completed bytes to `output`.
     pub fn write(&mut self, input: &[u8], output: &mut Vec<u8>) {
-        self.inner.write(input, output);
+        self.write_checked(input, output, &|| false);
     }
 
     /// Emits all pending input on a byte boundary, preserving the window.
     pub fn flush(&mut self, output: &mut Vec<u8>) {
-        self.inner.flush(output);
+        self.inner.flush_with_prefix(output, Some(&self.dictionary));
     }
 
     /// Appends the remaining bytes and ends this stream.
-    pub fn finish(self, output: &mut Vec<u8>) {
-        self.inner.finish(output);
+    pub fn finish(mut self, output: &mut Vec<u8>) {
+        self.finish_checked(output, &|| false);
     }
 
     /// The number of input bytes accepted, including buffered input.
@@ -53,14 +62,13 @@ impl Encoder {
     pub const fn total_in(&self) -> u64 {
         self.inner.total_in()
     }
-}
 
-#[cfg(feature = "tokio")]
-impl Encoder {
+    #[cfg(feature = "tokio")]
     pub(crate) fn recycle(self) -> Vec<u8> {
         self.inner.recycle()
     }
 
+    #[cfg(feature = "tokio")]
     pub(crate) fn reuse(&mut self, buffer: Vec<u8>) {
         self.inner.reuse(buffer);
     }
@@ -71,7 +79,8 @@ impl Encoder {
         output: &mut Vec<u8>,
         cancel: &dyn Fn() -> bool,
     ) -> bool {
-        self.inner.write_checked(input, output, cancel)
+        self.inner
+            .write_checked(input, output, Some(&self.dictionary), cancel)
     }
 
     pub(crate) fn finish_checked(
@@ -79,7 +88,8 @@ impl Encoder {
         output: &mut Vec<u8>,
         cancel: &dyn Fn() -> bool,
     ) -> bool {
-        self.inner.finish_checked(output, cancel)
+        self.inner
+            .finish_checked(output, Some(&self.dictionary), cancel)
     }
 }
 
@@ -150,6 +160,20 @@ mod tests {
             encoder.finish(&mut split);
             assert_eq!(split, stream);
         }
+    }
+
+    #[test]
+    fn both_sides_of_a_flush_use_the_prefix() {
+        let data = sample();
+        let dictionary = PreparedDictionary::new(&data).unwrap();
+        let mut encoder = Encoder::new(dictionary, EncodeOptions::default()).unwrap();
+        let mut out = Vec::new();
+        encoder.write(&data[..2048], &mut out);
+        encoder.flush(&mut out);
+        encoder.write(&data[2048..], &mut out);
+        encoder.finish(&mut out);
+        assert!(out.len() < 200);
+        assert_eq!(crate::dcb::decompress(&out, &data).unwrap(), data);
     }
 
     #[test]
