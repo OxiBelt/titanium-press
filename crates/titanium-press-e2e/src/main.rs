@@ -16,8 +16,8 @@
 //!   such operations through the pools ([`pool`]).
 //!
 //! The peer compresses and decompresses every format but raw DEFLATE:
-//! `gzip`, `zlib`, `zstd`, `brotli`, `xz`, `bzip2` and `lz4`, streaming
-//! through the crate's `std::io` adapters with fixed-size buffers, at the
+//! `gzip`, `zlib`, `zstd`, `brotli`, `dcz`, `dcb`, `xz`, `bzip2` and `lz4`. It
+//! streams through the `std::io` adapters with fixed-size buffers at the
 //! default level. Longer data becomes several Zstandard frames. Decompression
 //! reads every member of a gzip stream, every xz and bzip2 stream and every
 //! Zstandard and LZ4 frame, and fails on truncated input and on bytes after
@@ -29,11 +29,13 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::num::NonZeroU64;
 use std::process::ExitCode;
 
+use titanium_press::checksum::Sha256;
 use titanium_press::deflate::{DecodeError, Level};
+use titanium_press::dictionary::Dictionary;
 use titanium_press::io::{DecodeReader, EncodeWriter};
 use titanium_press::pool::{PriorityOrder, QueryOptions};
 use titanium_press::stream::{Decode, Encode};
-use titanium_press::{Format, brotli, bzip2, gzip, lz4, xz, zlib, zstd};
+use titanium_press::{Format, brotli, bzip2, dcb, dcz, gzip, lz4, xz, zlib, zstd};
 
 /// What the peer can do, in the harness's names.
 const CAPABILITIES: &[&str] = &[
@@ -51,6 +53,12 @@ const CAPABILITIES: &[&str] = &[
     "decompress:bzip2",
     "compress:lz4",
     "decompress:lz4",
+    "compress:dcb",
+    "decompress:dcb",
+    "compress:dcz",
+    "decompress:dcz",
+    "pool:dcb",
+    "pool:dcz",
     "pool:gzip",
     "pool:zlib",
 ];
@@ -147,6 +155,14 @@ fn pool_options(api: &str, order: &str, running: &str) -> Option<(pool::Api, Que
     Some((api, options))
 }
 
+/// The same deterministic raw dictionary as in `tests/e2e/e2e.py`.
+fn dictionary() -> io::Result<Dictionary> {
+    let bytes: Vec<u8> = (0..2048_u32)
+        .flat_map(|i| Sha256::checksum(&i.to_be_bytes()))
+        .collect();
+    Dictionary::new(&bytes).map_err(io::Error::other)
+}
+
 /// Compresses or decompresses `input` to `output` in `format`.
 fn run(
     compress: bool,
@@ -164,6 +180,14 @@ fn run(
                 .frame_size(Some(FRAME_SIZE));
             encode(encoder.build(zstd::Level::DEFAULT), input, output)
         }
+        (true, Format::Dcb) => {
+            let encoder = dcb::Encoder::new(dictionary()?.prepare(), dcb::EncodeOptions::default());
+            encode(encoder.map_err(io::Error::other)?, input, output)
+        }
+        (true, Format::Dcz) => {
+            let encoder = dcz::Encoder::new(dictionary()?.prepare(), dcz::EncodeOptions::default());
+            encode(encoder.map_err(io::Error::other)?, input, output)
+        }
         (true, Format::Brotli) => {
             let level = brotli::Level::DEFAULT;
             encode(brotli::Encoder::new(level), input, output)
@@ -177,6 +201,14 @@ fn run(
         (false, Format::Gzip) => decode(gzip::Decoder::new(), input, output),
         (false, Format::Zlib) => decode(zlib::Decoder::new(), input, output),
         (false, Format::Zstd) => decode(zstd::Decoder::new(), input, output),
+        (false, Format::Dcb) => {
+            let decoder = dcb::Decoder::new(dictionary()?, dcb::DecodeOptions::default());
+            decode(decoder.map_err(io::Error::other)?, input, output)
+        }
+        (false, Format::Dcz) => {
+            let decoder = dcz::Decoder::new(dictionary()?, dcz::DecodeOptions::default());
+            decode(decoder.map_err(io::Error::other)?, input, output)
+        }
         (false, Format::Brotli) => decode(brotli::Decoder::new(), input, output),
         (false, Format::Xz) => decode(xz::Decoder::new(), input, output),
         (false, Format::Bzip2) => decode(bzip2::Decoder::new(), input, output),
@@ -243,6 +275,21 @@ mod tests {
                 }
                 assert_eq!(apply(false, format, &compressed).unwrap(), data, "{name}");
             }
+        }
+    }
+
+    #[test]
+    fn dictionary_slice_uses_the_dictionary() {
+        let dictionary = dictionary().unwrap();
+        let data = &dictionary.bytes()[512..65536 - 512];
+        for format in [Format::Dcb, Format::Dcz] {
+            let mut stream = apply(true, format, data).unwrap();
+            assert!(stream.len() < data.len() / 8);
+            assert_eq!(apply(false, format, &stream).unwrap(), data);
+            // Corrupt the identifier before the body.
+            stream[20] ^= 1;
+            let error = apply(false, format, &stream).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::InvalidData, "{format}");
         }
     }
 
@@ -327,6 +374,8 @@ mod tests {
             Format::Zlib,
             Format::Zstd,
             Format::Brotli,
+            Format::Dcb,
+            Format::Dcz,
             Format::Xz,
             Format::Lz4,
         ] {

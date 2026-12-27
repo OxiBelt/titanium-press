@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import hashlib
 import io
 import json
 import re
@@ -216,6 +217,63 @@ class FakeRun(e2e.Run):
         if command[:2] == ("decompress", "xz"):
             return e2e.Result(0, data[:-1], "")
         return e2e.Result(0, data, "")
+
+
+class DictionaryTest(unittest.TestCase):
+    def test_raw_resource_in_a_temporary_build_context(self) -> None:
+        contexts = []
+
+        def build(*args: str) -> None:
+            context = Path(args[-1])
+            contexts.append(context)
+            self.assertTrue((context / "Dockerfile").is_file())
+            if args[2] == e2e.peer_image("reference"):
+                dictionary = (context / "dictionary").read_bytes()
+                self.assertEqual(dictionary, e2e.DICTIONARY)
+                self.assertEqual(len(dictionary), 64 * 1024)
+                self.assertFalse(dictionary.startswith(bytes.fromhex("37a430ec")))
+            else:
+                self.assertFalse((context / "dictionary").exists())
+
+        with mock.patch.object(e2e, "docker", side_effect=build):
+            for suite in e2e.SUITES:
+                e2e.build_peer(suite)
+        self.assertEqual(len(contexts), len(e2e.SUITES))
+        self.assertFalse(any(context.exists() for context in contexts))
+
+    def test_reference_header_and_hash_are_checked_before_decoding(self) -> None:
+        run = e2e.Run("amd64", "reference")
+        for name, magic in [
+            ("dcb", bytes.fromhex("ff444342")),
+            ("dcz", bytes.fromhex("5e2a4d1820000000")),
+        ]:
+            header = magic + hashlib.sha256(e2e.DICTIONARY).digest()
+            tools = e2e.SUITES["reference"].tools[name]
+            with self.subTest(format=name), mock.patch.object(run, "tool") as tool:
+                tool.return_value = e2e.Result(0, b"body", "")
+                encoded = run.compress("peer", name, b"plain")
+                self.assertEqual(encoded.output, header + b"body")
+                tool.assert_called_once_with(e2e.peer_image("reference"), tools.compress, b"plain")
+                tool.reset_mock()
+                for broken in [header[:-1], b"X" + header[1:] + b"body", magic + bytes(32) + b"body"]:
+                    failed = run.decompress("peer", name, broken)
+                    self.assertNotEqual(failed.status, 0)
+                tool.assert_not_called()
+                run.decompress("peer", name, encoded.output)
+                tool.assert_called_once_with(e2e.peer_image("reference"), tools.decompress, b"body")
+                for command in (tools.compress, tools.decompress):
+                    self.assertEqual(command[-2:], ("-D", "/dictionary"))
+
+    def test_prefix_requires_real_dictionary_compression(self) -> None:
+        self.assertIn(e2e.PREFIX, e2e.DICTIONARY)
+        self.assertIn(e2e.PREFIX, e2e.corpus().values())
+        capabilities = binary_capabilities()
+        for name, header in e2e.HEADERS.items():
+            for operation in ("compress", "decompress", "pool"):
+                self.assertIn(f"{operation}:{name}", capabilities)
+            self.assertIsNotNone(e2e.check_prefix(name, e2e.PREFIX, header + e2e.PREFIX))
+            self.assertIsNone(e2e.check_prefix(name, e2e.PREFIX, header + b"body"))
+        self.assertIsNone(e2e.check_prefix("zstd", e2e.PREFIX, e2e.PREFIX))
 
 
 class RunScenarioTest(unittest.TestCase):

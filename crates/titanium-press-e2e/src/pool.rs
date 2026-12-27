@@ -22,10 +22,13 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use titanium_press::Format;
 use titanium_press::deflate::{DecodeError, InflateOptions, Level};
+use titanium_press::dictionary::PreparedDictionary;
 use titanium_press::io::{DecodeReader, EncodeWriter};
-use titanium_press::pool::{ContextPool, Decoding, Encoding, Pool, QueryOptions, QueryPool};
+use titanium_press::pool::{
+    ContextDecoder, ContextEncoder, ContextPool, Decoding, Encoding, Pool, QueryOptions, QueryPool,
+};
+use titanium_press::{Format, dcb, dcz};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::runtime::Builder;
 use tokio::task::{spawn, yield_now};
@@ -47,6 +50,10 @@ const PIECE: usize = 10_000;
 enum Operation {
     Encode(Encoding),
     Decode(Decoding),
+    EncodeDcb,
+    DecodeDcb,
+    EncodeDcz,
+    DecodeDcz,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -109,6 +116,7 @@ pub(crate) fn run(
 type Reply = (usize, Result<Vec<u8>, String>);
 
 async fn run_batch(api: Api, options: QueryOptions, batch: Vec<Request>) -> io::Result<Vec<Reply>> {
+    let dictionary = crate::dictionary()?.prepare();
     let queries = QueryPool::new(options);
     let contexts = ContextPool::default();
     let starts = Starts::default();
@@ -122,8 +130,20 @@ async fn run_batch(api: Api, options: QueryOptions, batch: Vec<Request>) -> io::
     for (number, request) in batch.into_iter().enumerate() {
         let pool = Pool::with_pools(queries.clone(), contexts.clone());
         tasks.push(match api {
-            Api::High => spawn(high(pool, request, number, starts.clone())),
-            Api::Low => spawn(low(pool, request, number, starts.clone())),
+            Api::High => spawn(high(
+                pool,
+                request,
+                number,
+                starts.clone(),
+                dictionary.clone(),
+            )),
+            Api::Low => spawn(low(
+                pool,
+                request,
+                number,
+                starts.clone(),
+                dictionary.clone(),
+            )),
         });
         // One after another, or equal priorities would have no fixed order.
         while queries.waiting() <= number {
@@ -157,6 +177,7 @@ async fn high(
     request: Request,
     number: usize,
     starts: Starts,
+    dictionary: PreparedDictionary,
 ) -> Result<Vec<u8>, String> {
     let Request {
         operation,
@@ -171,6 +192,24 @@ async fn high(
     match operation {
         Operation::Encode(encoding) => pool.encode(encoding, input, priority),
         Operation::Decode(decoding) => pool.decode(decoding, input, priority),
+        Operation::EncodeDcb => {
+            pool.encode_dcb(dictionary, dcb::EncodeOptions::default(), input, priority)
+        }
+        Operation::DecodeDcb => pool.decode_dcb(
+            dictionary.dictionary().clone(),
+            dcb::DecodeOptions::default(),
+            input,
+            priority,
+        ),
+        Operation::EncodeDcz => {
+            pool.encode_dcz(dictionary, dcz::EncodeOptions::default(), input, priority)
+        }
+        Operation::DecodeDcz => pool.decode_dcz(
+            dictionary.dictionary().clone(),
+            dcz::DecodeOptions::default(),
+            input,
+            priority,
+        ),
     }
     .await
     .map_err(|error| error.to_string())
@@ -181,19 +220,44 @@ async fn low(
     request: Request,
     number: usize,
     starts: Starts,
+    dictionary: PreparedDictionary,
 ) -> Result<Vec<u8>, String> {
     let permit = pool.queries().acquire(request.priority).await;
     let _permit = permit.map_err(|error| error.to_string())?;
     starts.push(number);
+    let contexts = pool.contexts();
+    let data = &request.data;
     match request.operation {
-        Operation::Encode(encoding) => encode(pool.contexts(), encoding, &request.data).await,
-        Operation::Decode(decoding) => decode(pool.contexts(), decoding, &request.data).await,
+        Operation::Encode(encoding) => encode(contexts.encoder(encoding), data).await,
+        Operation::Decode(decoding) => decode(contexts.decoder(decoding), data).await,
+        Operation::EncodeDcb => {
+            let encoder = contexts.dcb_encoder(dictionary, dcb::EncodeOptions::default());
+            encode(encoder.map_err(|e| e.to_string())?, data).await
+        }
+        Operation::DecodeDcb => {
+            let decoder = contexts.dcb_decoder(
+                dictionary.dictionary().clone(),
+                dcb::DecodeOptions::default(),
+            );
+            decode(decoder.map_err(|e| e.to_string())?, data).await
+        }
+        Operation::EncodeDcz => {
+            let encoder = contexts.dcz_encoder(dictionary, dcz::EncodeOptions::default());
+            encode(encoder.map_err(|e| e.to_string())?, data).await
+        }
+        Operation::DecodeDcz => {
+            let decoder = contexts.dcz_decoder(
+                dictionary.dictionary().clone(),
+                dcz::DecodeOptions::default(),
+            );
+            decode(decoder.map_err(|e| e.to_string())?, data).await
+        }
     }
     .map_err(|error| error.to_string())
 }
 
-async fn encode(contexts: &ContextPool, encoding: Encoding, data: &[u8]) -> io::Result<Vec<u8>> {
-    let mut writer = EncodeWriter::new(Vec::new(), contexts.encoder(encoding));
+async fn encode(encoder: ContextEncoder, data: &[u8]) -> io::Result<Vec<u8>> {
+    let mut writer = EncodeWriter::new(Vec::new(), encoder);
     for piece in data.chunks(PIECE) {
         AsyncWriteExt::write_all(&mut writer, piece).await?;
     }
@@ -201,9 +265,9 @@ async fn encode(contexts: &ContextPool, encoding: Encoding, data: &[u8]) -> io::
     Ok(writer.into_inner())
 }
 
-async fn decode(contexts: &ContextPool, decoding: Decoding, data: &[u8]) -> io::Result<Vec<u8>> {
+async fn decode(decoder: ContextDecoder, data: &[u8]) -> io::Result<Vec<u8>> {
     let mut output = Vec::new();
-    let mut reader = DecodeReader::new(data, contexts.decoder(decoding));
+    let mut reader = DecodeReader::new(data, decoder);
     AsyncReadExt::read_to_end(&mut reader, &mut output).await?;
     // As in the `decompress` command.
     if !reader.into_inner().is_empty() {
@@ -244,6 +308,10 @@ fn parse_header(header: &str) -> Option<(Operation, i64, u64)> {
     };
     let (level, options) = (Level::DEFAULT, InflateOptions::default());
     let operation = match (operation, format.parse().ok()?) {
+        ("compress", Format::Dcb) => Operation::EncodeDcb,
+        ("decompress", Format::Dcb) => Operation::DecodeDcb,
+        ("compress", Format::Dcz) => Operation::EncodeDcz,
+        ("decompress", Format::Dcz) => Operation::DecodeDcz,
         ("compress", Format::Gzip) => Operation::Encode(Encoding::Gzip(level)),
         ("compress", Format::Zlib) => Operation::Encode(Encoding::Zlib(level)),
         ("decompress", Format::Gzip) => Operation::Decode(Decoding::Gzip(options)),
@@ -374,13 +442,20 @@ mod tests {
         let mut formats = 0;
         for name in (crate::CAPABILITIES.iter()).filter_map(|name| name.strip_prefix("pool:")) {
             let compress = format!("compress {name}");
-            let replied = replies(Api::High, QueryOptions::default(), &[(&compress, 0, b"x")]);
-            let format: Format = name.parse().unwrap();
-            assert_eq!(Format::detect(&replied[0].2), Some(format));
-            let decompress = format!("decompress {name}");
-            let queries = [(&*decompress, 0, &replied[0].2[..])];
-            let replied = replies(Api::High, QueryOptions::default(), &queries);
-            assert_eq!(replied, [(0, "ok".to_owned(), b"x".to_vec())]);
+            let dictionary = crate::dictionary().unwrap();
+            let data = &dictionary.bytes()[512..65536 - 512];
+            for api in [Api::High, Api::Low] {
+                let replied = replies(api, QueryOptions::default(), &[(&compress, 0, data)]);
+                let format: Format = name.parse().unwrap();
+                assert_eq!(Format::detect(&replied[0].2), Some(format));
+                if matches!(format, Format::Dcb | Format::Dcz) {
+                    assert!(replied[0].2.len() < data.len() / 8);
+                }
+                let decompress = format!("decompress {name}");
+                let queries = [(&*decompress, 0, &replied[0].2[..])];
+                let replied = replies(api, QueryOptions::default(), &queries);
+                assert_eq!(replied, [(0, "ok".to_owned(), data.to_vec())]);
+            }
             formats += 1;
         }
         assert!(formats > 0);
