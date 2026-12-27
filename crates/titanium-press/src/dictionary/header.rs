@@ -3,7 +3,6 @@
 use super::{Dictionary, DictionaryError};
 use crate::Format;
 use crate::deflate::DecodeError;
-#[cfg(test)]
 use alloc::vec::Vec;
 
 pub(crate) const DCZ: &[u8; 8] = b"\x5e\x2a\x4d\x18\x20\x00\x00\x00";
@@ -64,7 +63,6 @@ impl Dictionary {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn write_header(&self, format: Format, out: &mut Vec<u8>) {
         out.extend_from_slice(if format == Format::Dcz { DCZ } else { DCB });
         out.extend_from_slice(&self.digest());
@@ -78,9 +76,12 @@ pub(crate) fn body<'a>(
     format: Format,
     dictionary: &Dictionary,
 ) -> Result<&'a [u8], DecodeError> {
-    let header = Header::parse(input)?.ok_or(DecodeError::Truncated)?;
-    header.verify(format, dictionary)?;
-    Ok(&input[header.header_len..])
+    let mut reader = HeaderReader::default();
+    let n = reader.consume(input, format, dictionary)?;
+    if !reader.is_done() {
+        return Err(DecodeError::Truncated);
+    }
+    Ok(&input[n..])
 }
 
 #[derive(Debug, Default)]

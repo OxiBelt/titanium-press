@@ -70,13 +70,24 @@ impl Pairs {
         writer: &mut BlockWriter,
         out: &mut Vec<u8>,
     ) {
+        let (blocks, found) = self.search(part, depths, rounds);
+        blocks.write(part, rounds, &found, parse, writer, out);
+    }
+
+    /// Finds the matches of a part, ready for parsing.
+    pub(super) fn search(
+        &mut self,
+        part: Part<'_>,
+        depths: Depths,
+        rounds: &Rounds,
+    ) -> (&mut Blocks, Found<'_>) {
         let low = part.end.saturating_sub(part.window);
         self.find(part.data, part.start, low, depths, rounds.nice as usize);
         let found = Found {
             ends: &self.ends,
             matches: &self.matches,
         };
-        (self.blocks).write(part, rounds, &found, parse, writer, out);
+        (&mut self.blocks, found)
     }
 
     /// Finds the matches of the block `data[start..]`, from `low` on. Inside
@@ -168,7 +179,7 @@ fn longer(data: &[u8], earlier: usize, at: usize, known: usize) -> usize {
 
 /// Reads the matches of a block position by position.
 #[derive(Clone, Copy, Debug)]
-struct Found<'a> {
+pub(super) struct Found<'a> {
     /// Where the matches of the position before end, and those of all others
     /// from the next one on.
     ends: &'a [u32],

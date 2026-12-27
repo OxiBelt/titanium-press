@@ -133,6 +133,12 @@ impl Forest {
         writer: &mut BlockWriter,
         out: &mut Vec<u8>,
     ) {
+        let (blocks, found) = self.search(part, offset);
+        blocks.write(part, rounds, &found, parse, writer, out);
+    }
+
+    /// Finds the matches of a part, ready for parsing.
+    pub(super) fn search(&mut self, part: Part<'_>, offset: u64) -> (&mut Blocks, Found<'_>) {
         let start = (offset - self.epoch) as u32;
         let base = start - part.start as u32;
         if !self.lent {
@@ -144,7 +150,7 @@ impl Forest {
             threes: &self.threes.offsets,
             position: start,
         };
-        (self.blocks).write(part, rounds, &found, parse, writer, out);
+        (&mut self.blocks, found)
     }
 
     /// Adds the positions of `part` to the trees and finds their matches. The

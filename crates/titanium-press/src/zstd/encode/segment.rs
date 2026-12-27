@@ -7,6 +7,8 @@
 //! bytes. With trees, the matches depend on the data before as well, but on
 //! nothing else that the encoder does.
 
+pub(crate) mod dictionary;
+
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
