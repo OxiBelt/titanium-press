@@ -27,6 +27,7 @@ mod bzip2_roundtrip;
 mod deflate_accel;
 mod deflate_roundtrip;
 mod deflate_segments;
+mod dictionary;
 mod format_detect;
 mod gzip_decode;
 mod inflate;
@@ -55,6 +56,9 @@ pub use bzip2_roundtrip::bzip2_roundtrip;
 pub use deflate_accel::deflate_accel;
 pub use deflate_roundtrip::deflate_roundtrip;
 pub use deflate_segments::deflate_segments;
+pub use dictionary::{
+    dcb_decode, dcb_parallel, dcb_roundtrip, dcz_decode, dcz_parallel, dcz_roundtrip,
+};
 pub use format_detect::format_detect;
 pub use gzip_decode::gzip_decode;
 pub use inflate::inflate;

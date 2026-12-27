@@ -209,3 +209,45 @@ path = "fuzz_targets/pool_contexts.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "dcz_decode"
+path = "fuzz_targets/dcz_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dcz_roundtrip"
+path = "fuzz_targets/dcz_roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dcz_parallel"
+path = "fuzz_targets/dcz_parallel.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dcb_decode"
+path = "fuzz_targets/dcb_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dcb_roundtrip"
+path = "fuzz_targets/dcb_roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dcb_parallel"
+path = "fuzz_targets/dcb_parallel.rs"
+test = false
+doc = false
+bench = false

@@ -4,7 +4,7 @@
 use titanium_press::deflate::{Deflater, Inflater};
 use titanium_press::pool::{ContextPool, Decoding, Encoding};
 use titanium_press::stream::{Decode, Encode};
-use titanium_press::{gzip, zlib};
+use titanium_press::{Format, dcb, dcz, gzip, zlib};
 
 use crate::input::Input;
 use crate::split;
@@ -81,11 +81,14 @@ fn decode<A: Decode, B: Decode>(
 /// does what a new encoder or decoder does in every call.
 ///
 /// Input: the most contexts that the pool keeps (byte modulo 3), then for
-/// each stream the container (byte modulo 3), a byte whose low bit selects
+/// each stream the container (byte modulo 5), a byte whose low bit selects
 /// decoding and whose next bit drops the context before the end, and the
-/// sizes of the input pieces (8-bit length-prefixed). To encode, the level
-/// byte, the flush bits, a repeat count (byte modulo 4) and the data (16-bit
-/// length-prefixed) follow. To decode, options (see
+/// sizes of the input pieces (8-bit length-prefixed). For dcz and dcb
+/// an 8-bit length-prefixed dictionary follows, then the flush mask or
+/// output sizes and a 16-bit length-prefixed payload. For the other
+/// formats, encoding takes a level byte, the flush bits, a repeat count
+/// (byte modulo 4) and the data (16-bit length-prefixed). To decode,
+/// options (see
 /// `stream::inflate_options`), the sizes of the output buffers (8-bit
 /// length-prefixed) and the stream (16-bit length-prefixed) follow.
 pub fn pool_contexts(data: &[u8]) {
@@ -96,10 +99,61 @@ pub fn pool_contexts(data: &[u8]) {
         if input.is_empty() {
             break;
         }
-        let container = input.choose(3);
+        let container = input.choose(5);
         let mode = input.byte();
         let partial = mode & 2 != 0;
         let sizes = input.short_field();
+        if container >= 3 {
+            let bytes = input.short_field();
+            let max_output = Some(MAX_DATA as u64);
+            macro_rules! check {
+                ($codec:ident, $format:ident, $encoder:ident, $decoder:ident, $options:expr) => {{
+                    let dict = crate::dictionary::dictionary(bytes, Format::$format);
+                    if mode & 1 == 0 {
+                        let flushes = input.byte();
+                        let data = input.field();
+                        let data = &data[..left.min(data.len())];
+                        left -= data.len();
+                        let pieces = split(data, sizes);
+                        let dict = dict.prepare();
+                        let options = $codec::EncodeOptions::default();
+                        let used = contexts.$encoder(dict.clone(), options).unwrap();
+                        let new = $codec::Encoder::new(dict, options).unwrap();
+                        assert!(
+                            encode(used, &pieces, flushes, !partial)
+                                == encode(new, &pieces, flushes, !partial)
+                        );
+                    } else {
+                        let rooms = input.short_field();
+                        let pieces = split(input.field(), sizes);
+                        let options = $options;
+                        let used = contexts.$decoder(dict.clone(), options).unwrap();
+                        let new = $codec::Decoder::new(dict, options).unwrap();
+                        decode(used, new, &pieces, rooms, if partial { 3 } else { 4096 });
+                    }
+                }};
+            }
+            match container {
+                3 => check!(
+                    dcz,
+                    Dcz,
+                    dcz_encoder,
+                    dcz_decoder,
+                    dcz::DecodeOptions {
+                        max_output,
+                        ..Default::default()
+                    }
+                ),
+                _ => check!(
+                    dcb,
+                    Dcb,
+                    dcb_encoder,
+                    dcb_decoder,
+                    dcb::DecodeOptions { max_output }
+                ),
+            }
+            continue;
+        }
         if mode & 1 == 0 {
             let level = level(&mut input);
             let flushes = input.byte();

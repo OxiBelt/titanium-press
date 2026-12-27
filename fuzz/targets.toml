@@ -209,8 +209,12 @@ sources = [
 # The std::io adapters over every format. The codecs under them have the
 # targets above.
 [targets.io_adapters]
+harness = ["fuzz/src/io_adapters.rs", "fuzz/src/dictionary.rs"]
 topic = "io"
 sources = [
+  "crates/titanium-press/src/dictionary/**",
+  "crates/titanium-press/src/dcz/**",
+  "crates/titanium-press/src/dcb/**",
   "crates/titanium-press/src/io.rs",
   "crates/titanium-press/src/io/**",
   "crates/titanium-press/src/stream.rs",
@@ -237,14 +241,87 @@ sources = [
 # Encoders and decoders that a pool uses for one stream after another: what
 # a reset leaves of the stream before, in the pool and in the codecs.
 [targets.pool_contexts]
+harness = ["fuzz/src/pool_contexts.rs", "fuzz/src/dictionary.rs"]
 topic = "pool"
 sources = [
+  "crates/titanium-press/src/dictionary/**",
+  "crates/titanium-press/src/dcz/**",
+  "crates/titanium-press/src/dcb/**",
   "crates/titanium-press/src/pool.rs",
   "crates/titanium-press/src/pool/contexts.rs",
+  "crates/titanium-press/src/pool/contexts/**",
   "crates/titanium-press/src/deflate/encode/**",
   "crates/titanium-press/src/deflate/inflate.rs",
   "crates/titanium-press/src/deflate/mod.rs",
   "crates/titanium-press/src/deflate/window.rs",
   "crates/titanium-press/src/zlib/**",
   "crates/titanium-press/src/gzip/**",
+]
+
+[targets.dcz_decode]
+topic = "dcz"
+harness = ["fuzz/src/dictionary.rs"]
+sources = [
+  "crates/titanium-press/src/dcz/**",
+  "crates/titanium-press/src/zstd/**",
+  "crates/titanium-press/src/dictionary/**",
+  "crates/titanium-press/src/checksum/**",
+  "crates/titanium-press/src/stream.rs",
+]
+
+[targets.dcz_roundtrip]
+topic = "dcz"
+harness = ["fuzz/src/dictionary.rs"]
+sources = [
+  "crates/titanium-press/src/dcz/**",
+  "crates/titanium-press/src/zstd/**",
+  "crates/titanium-press/src/dictionary/**",
+  "crates/titanium-press/src/checksum/**",
+  "crates/titanium-press/src/stream.rs",
+]
+
+[targets.dcz_parallel]
+topic = "dcz"
+harness = ["fuzz/src/dictionary.rs"]
+sources = [
+  "crates/titanium-press/src/dcz/**",
+  "crates/titanium-press/src/zstd/**",
+  "crates/titanium-press/src/dictionary/**",
+  "crates/titanium-press/src/checksum/**",
+  "crates/titanium-press/src/stream.rs",
+  "crates/titanium-press/src/deflate/parallel/**",
+]
+
+[targets.dcb_decode]
+topic = "dcb"
+harness = ["fuzz/src/dictionary.rs"]
+sources = [
+  "crates/titanium-press/src/dcb/**",
+  "crates/titanium-press/src/brotli/**",
+  "crates/titanium-press/src/dictionary/**",
+  "crates/titanium-press/src/checksum/**",
+  "crates/titanium-press/src/stream.rs",
+]
+
+[targets.dcb_roundtrip]
+topic = "dcb"
+harness = ["fuzz/src/dictionary.rs"]
+sources = [
+  "crates/titanium-press/src/dcb/**",
+  "crates/titanium-press/src/brotli/**",
+  "crates/titanium-press/src/dictionary/**",
+  "crates/titanium-press/src/checksum/**",
+  "crates/titanium-press/src/stream.rs",
+]
+
+[targets.dcb_parallel]
+topic = "dcb"
+harness = ["fuzz/src/dictionary.rs"]
+sources = [
+  "crates/titanium-press/src/dcb/**",
+  "crates/titanium-press/src/brotli/**",
+  "crates/titanium-press/src/dictionary/**",
+  "crates/titanium-press/src/checksum/**",
+  "crates/titanium-press/src/stream.rs",
+  "crates/titanium-press/src/deflate/parallel/**",
 ]
