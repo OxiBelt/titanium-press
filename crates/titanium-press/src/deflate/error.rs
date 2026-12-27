@@ -99,6 +99,8 @@ pub enum DecodeError {
         /// The decoded size modulo 2^32.
         actual: u32,
     },
+    /// Invalid dictionary transport header or resource.
+    Dictionary(crate::dictionary::DictionaryError),
     /// A Zstandard frame is malformed.
     Zstd(zstd::FormatError),
     /// The Brotli stream is malformed.
@@ -160,6 +162,7 @@ impl fmt::Display for DecodeError {
                     "gzip size mismatch: stream has {expected}, data has {actual}"
                 );
             }
+            Self::Dictionary(error) => return error.fmt(f),
             Self::Zstd(error) => return write!(f, "invalid Zstandard frame: {error}"),
             Self::Brotli(error) => return error.fmt(f),
             Self::Xz(error) => return error.fmt(f),
@@ -171,3 +174,9 @@ impl fmt::Display for DecodeError {
 }
 
 impl core::error::Error for DecodeError {}
+
+impl From<crate::dictionary::DictionaryError> for DecodeError {
+    fn from(value: crate::dictionary::DictionaryError) -> Self {
+        Self::Dictionary(value)
+    }
+}

@@ -13,6 +13,10 @@ use alloc::sync::Arc as Shared;
 use alloc::{vec, vec::Vec};
 use core::fmt;
 
+mod header;
+pub use header::Header;
+pub(crate) use header::{DCB, DCZ};
+
 /// Largest supported raw dictionary in bytes.
 pub const MAX_SIZE: usize = 128 << 20;
 
@@ -41,6 +45,12 @@ pub enum DictionaryError {
     Capacity,
     /// A window cannot be expressed within the requested limit.
     Window,
+    /// The magic or content coding does not match.
+    InvalidHeader,
+    /// The SHA-256 digest differs from the supplied resource.
+    Mismatch,
+    /// A second transport header appeared inside a Zstandard stream.
+    RepeatedHeader,
 }
 
 impl fmt::Display for DictionaryError {
@@ -48,6 +58,9 @@ impl fmt::Display for DictionaryError {
         f.write_str(match self {
             Self::TooShort => "dictionary is too short",
             Self::TooLarge => "dictionary exceeds its size limit",
+            Self::InvalidHeader => "invalid dictionary compression header",
+            Self::Mismatch => "dictionary digest mismatch",
+            Self::RepeatedHeader => "repeated dictionary compression header",
             Self::Capacity => "encoded resource may exceed vector capacity",
             Self::Window => "invalid dictionary compression window",
         })
