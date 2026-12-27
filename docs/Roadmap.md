@@ -1,6 +1,6 @@
 # Roadmap
 
-titanium-press is in initial development. The milestones below are in the order
+titanium-press is in initial development. The first milestones are in the order
 of the work, and everything in them has landed: it is the content of the first
 release, 0.1.0. Each milestone lands as a chain of small pull requests with
 unit tests, fuzz targets and the matching
@@ -82,3 +82,13 @@ The other formats, without an order between them:
 - LZ4 frame format. Decoding, and encoding at 12 levels, have landed, both
   also on several threads (`titanium_press::lz4`), with the `lz4_decode` and
   `lz4_roundtrip` fuzz targets and the scenarios of the Docker matrix.
+
+## After 0.1.0 — Dictionary compression transport
+
+Implement the binary content codings of
+[RFC 9842](https://www.rfc-editor.org/rfc/rfc9842)
+in stages. Start with raw dictionary preparation and header inspection.
+Add Zstandard and Shared Brotli codecs, including several threads for one
+call. Cover streaming, I/O and the pools, then qualify both directions with
+independent peers, fuzz targets and benchmarks. See the
+[design](Architecture.md#dictionary-compression-transport).

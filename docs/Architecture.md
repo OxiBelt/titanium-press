@@ -1526,3 +1526,28 @@ a raw pointer, is `unsafe`. That is the crate's only exception to
   without kernels (`titanium_press_force_soft`).
 - Each kernel is reviewed by a non-author before it lands
   ([independent review](../CONTRIBUTING.md#independent-review)).
+
+## Dictionary compression transport
+
+The post-0.1.0 milestone implements the binary formats of
+[RFC 9842 sections 4 and 5](https://www.rfc-editor.org/rfc/rfc9842#section-4).
+Applications negotiate the coding and supply the exact raw dictionary.
+They own HTTPS, origin and access checks, caching, partitioning and eviction.
+Keep secrets separate from attacker-controlled inputs and dictionaries.
+Compressed sizes and timings can reveal similarities to either. The hash
+identifies the dictionary and cannot authenticate the response.
+
+- Cache SHA-256 with immutable bytes. Default to a 16 MiB dictionary
+  ceiling, explicitly adjustable to 128 MiB. Share a separately prepared
+  match index of at most 16 MiB across encoders. Verify the complete header
+  before releasing any output. Limit decoded output to 64 MiB by default.
+- For `dcz`, use raw Zstandard content with the same dictionary in every
+  frame, a dictionary-dependent window limit and checksums on by default.
+  For `dcb`, the prefix remains available outside the Brotli history
+  window. Decode copies continuing into history per
+  [RFC 9841](https://www.rfc-editor.org/rfc/rfc9841#section-3.2) and
+  avoid emitting them for interoperability.
+- Give streaming, pooled, serial and parallel encoding the same bytes
+  unless explicitly flushed. Reuse the existing I/O adapters and priority
+  queue. Keep at most 64 MiB by default of idle scratch across the two new
+  formats and release dictionary references at the end of each lease.
