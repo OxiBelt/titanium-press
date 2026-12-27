@@ -165,3 +165,31 @@ pub fn compress_with(
     encoder.finish(&mut output);
     Ok(output)
 }
+
+#[cfg(feature = "std")]
+use core::num::NonZeroUsize;
+/// Compresses with the default settings on up to `threads` threads.
+#[cfg(feature = "std")]
+pub fn compress_parallel(
+    input: &[u8],
+    dictionary: &[u8],
+    threads: NonZeroUsize,
+) -> Result<Vec<u8>, DictionaryError> {
+    compress_parallel_with(
+        input,
+        &PreparedDictionary::new(dictionary)?,
+        &EncodeOptions::default(),
+        threads,
+    )
+}
+
+/// Produces the serial encoder's bytes using up to `threads` threads.
+#[cfg(feature = "std")]
+pub fn compress_parallel_with(
+    input: &[u8],
+    dictionary: &PreparedDictionary,
+    options: &EncodeOptions,
+    threads: NonZeroUsize,
+) -> Result<Vec<u8>, DictionaryError> {
+    encode::parallel(input, dictionary, *options, threads)
+}

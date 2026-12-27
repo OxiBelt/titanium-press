@@ -221,6 +221,71 @@ impl Encoder {
     }
 }
 
+/// Each job takes one block or a group of short frames. A frame's last job
+/// also computes its checksum, which needs the whole frame in order.
+#[cfg(feature = "std")]
+pub(super) fn parallel(
+    input: &[u8],
+    dictionary: &PreparedDictionary,
+    options: EncodeOptions,
+    threads: core::num::NonZeroUsize,
+) -> Result<Vec<u8>, DictionaryError> {
+    use crate::deflate::parallel::{Piece, join_jobs};
+
+    let room = options.output_bound(input.len(), dictionary)?;
+    let mut encoder = Encoder::new(dictionary.clone(), options)?;
+    let block = encoder.blocks.size();
+    let limit = usize::try_from(encoder.limit).unwrap_or(usize::MAX);
+    let per_frame = limit.div_ceil(block);
+    let count = input.len() / limit * per_frame + (input.len() % limit).div_ceil(block);
+    let group = (block / limit).max(1);
+    let jobs = count.div_ceil(group);
+    if threads.get() == 1 || jobs <= 1 {
+        let mut output = crate::dictionary::encoded_buffer(room, 0)?;
+        encoder.write(input, &mut output);
+        encoder.finish(&mut output);
+        return Ok(output);
+    }
+    let mut output = crate::dictionary::encoded_buffer(room, room)?;
+    output.resize(room, 0);
+    let (mut output, ()) = join_jobs(output, 0, threads.get(), jobs, |state, job, mut bytes| {
+        let blocks = state.get_or_insert_with(|| encoder.blocks.clone());
+        if job == 0 {
+            dictionary.write_header(Format::Dcz, &mut bytes);
+        }
+        let first = job * group;
+        for part in first..count.min(first + group) {
+            let base = part / per_frame * limit;
+            let frame = &input[base..input.len().min(base.saturating_add(limit))];
+            let start = part % per_frame * block;
+            let end = frame.len().min(start + block);
+            if start == 0 {
+                let known = encoder.limit <= HOLD || frame.len() <= block;
+                blocks.header(known.then_some(frame.len() as u64), &mut bytes);
+            }
+            let last = end == frame.len();
+            blocks.write(
+                &frame[start..end],
+                start as u64,
+                dictionary,
+                last,
+                &mut bytes,
+                &|| false,
+            );
+            if last && options.checksum {
+                bytes.extend_from_slice(&(Xxh64::checksum(frame) as u32).to_le_bytes());
+            }
+        }
+        Piece {
+            bytes,
+            check: (),
+            len: 0,
+        }
+    });
+    output.shrink_to_fit();
+    Ok(output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,5 +392,37 @@ mod tests {
         assert!(!encoder.finish_checked(&mut output, &cancel));
         assert_eq!(calls.get(), 5);
         assert!(!output.is_empty() && output.len() < 55);
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn parallel_blocks_and_frames() {
+        use core::num::NonZeroUsize;
+
+        let dict = resource();
+        let mut input = dict.bytes().repeat(15);
+        for byte in input.iter_mut().step_by(93) {
+            *byte ^= 17;
+        }
+        let threads = NonZeroUsize::new(3).unwrap();
+        for (level, size, window) in [
+            (-9, 101, 1 << 20),
+            (3, 0, 1 << 20),
+            (8, 141_000, 1 << 20),
+            (13, 32_000, 1 << 20),
+            (14, 0, 1024),
+            (22, 0, 1 << 20),
+        ] {
+            let options = EncodeOptions {
+                level: Level::new(level).unwrap(),
+                frame_size: NonZeroU64::new(size),
+                max_window: Some(window),
+                checksum: level % 2 == 0,
+            };
+            let one = compress_with(&input, &dict, &options).unwrap();
+            let many = parallel(&input, &dict, options, threads).unwrap();
+            assert!(one == many, "{level}");
+            assert!(decompress(&many, dict.bytes()).unwrap() == input, "{level}");
+        }
     }
 }
