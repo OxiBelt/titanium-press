@@ -4,14 +4,57 @@ Release notes are maintained here. Each version section (`## X.Y.Z` or
 `## X.Y.Z-beta.N`) is used verbatim for its GitHub release and covers every
 published crate of the workspace (docs/Maintenance.md#releases).
 
-## Unreleased
+## 0.2.0
 
-- Add RFC 9842 `dcz` and `dcb` compression and decompression, shared raw
-  dictionaries, header inspection, parallel calls, streams, synchronous
-  and Tokio I/O and priority pool support. The new decoders default to
-  64 MiB of output per resource.
-- `Format::detect` recognizes the dictionary headers. The eight-byte
-  `dcz` signature takes precedence over a Zstandard skippable frame.
+Version 0.2.0 adds dictionary-compressed Zstandard (`dcz`) and
+dictionary-compressed Brotli (`dcb`), the two content codings of
+[RFC 9842](https://www.rfc-editor.org/rfc/rfc9842). For example, a server
+can compress a new version of a resource using an older version that
+the client already has.
+
+### Using a shared dictionary
+
+- Give both sides the same raw bytes. For a single use, call
+  `dcz::compress(input, bytes)` and `dcz::decompress(&wire, bytes)`,
+  or the corresponding `dcb` functions.
+- For repeated use, create a `dictionary::Dictionary` once. Call
+  `prepare()` to build a reusable match index for `compress_with`.
+  Pass the original dictionary to `decompress_with`.
+- Both codings support whole inputs and streams with `no_std` and
+  `alloc`. The default `std` feature adds parallel calls and synchronous
+  I/O. The optional `tokio` feature adds asynchronous I/O, reusable
+  codec leases and priority scheduling through `pool::Pool`.
+
+### Upgrading from 0.1
+
+- Set `titanium-press = "0.2"` in `Cargo.toml`. Rust 1.100.1 remains
+  the minimum. The default build still has no dependencies.
+- `Format::ALL` now includes `Format::Dcz` and `Format::Dcb`. Update
+  format allowlists and size detection buffers with `Format::DETECT_LEN`,
+  which grew from six to eight bytes. `Format::detect` recognizes the
+  eight-byte `dcz` signature even though it also starts a Zstandard
+  skippable frame. Use the `dcz` decoder to verify the dictionary.
+- Ordinary `brotli::Encoder` and `brotli::Decoder` remain `Send + Sync`
+  on targets without pointer atomics. Dictionary handles on those
+  targets use `Rc` and must stay on one thread.
+
+### Limits and responsibilities
+
+- Dictionaries need at least eight bytes for `dcz` and one for `dcb`.
+  The default maximum is 16 MiB, configurable up to 128 MiB. The
+  prepared index uses up to another 16 MiB.
+- Both new decoders limit output to 64 MiB per resource by default.
+  Set `max_output` to suit your application. Other decoders still
+  have no default output limit.
+- Use `dictionary::Header::parse` to select a permitted dictionary.
+  Pass the entire stream, including the header, to the decoder.
+  The digest identifies the dictionary but cannot authenticate the
+  response. Applications handle HTTP negotiation, authorization and
+  caching. Keep secrets separate from untrusted content.
+
+The crate remains unaudited and in initial development. Only the latest
+release on crates.io receives security fixes. Support for 0.1.0 ends
+when 0.2.0 is published there.
 
 ## 0.1.0
 
