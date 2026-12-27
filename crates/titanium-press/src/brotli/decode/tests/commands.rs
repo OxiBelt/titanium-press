@@ -637,3 +637,44 @@ fn a_single_block_type_ends_after_16_mib() {
     let error = Err(Stop::Invalid(FormatError::MissingBlockType));
     assert_eq!(blocks.switch(&mut reader, &[]), error);
 }
+
+#[test]
+fn raw_prefix_continues_into_history_and_shifts_static_words() {
+    use crate::dictionary::Dictionary;
+    let dict = Dictionary::new(b"0123XY").unwrap();
+    for last in [true, false] {
+        let mut bits = Bits::stream();
+        let mut block = Block::new(17);
+        block.last = last;
+        block.header(&mut bits);
+        block.command(&mut bits, b"abc", 10, 5);
+        block.command(&mut bits, b"", 4, 13 + dict.bytes().len() + 1);
+        if !last {
+            bits.metadata(&[0; 100]).end();
+        }
+        let mut stream = Vec::new();
+        dict.write_header(crate::Format::Dcb, &mut stream);
+        stream.extend_from_slice(&bits.bytes);
+        let expected = b"abcXYabcXYabctime";
+        assert_eq!(
+            crate::dcb::decompress(&stream, dict.bytes()).unwrap(),
+            expected
+        );
+        for size in [1, 2, 4, 13, 32] {
+            let mut decoder = crate::dcb::Decoder::new(dict.clone(), Default::default()).unwrap();
+            let mut output = Vec::new();
+            let mut at = 0;
+            loop {
+                let mut buf = vec![0; size];
+                let p = decoder.decompress(&stream[at..], &mut buf).unwrap();
+                at += p.consumed;
+                output.extend_from_slice(&buf[..p.produced]);
+                if p.status == Status::Done {
+                    break;
+                }
+                assert_eq!(p.status, Status::NeedsOutput);
+            }
+            assert_eq!(output, expected);
+        }
+    }
+}

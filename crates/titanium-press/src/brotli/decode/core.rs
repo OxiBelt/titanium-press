@@ -20,6 +20,7 @@ use crate::brotli::dictionary::{
 };
 use crate::brotli::{FormatError, window_size};
 use crate::deflate::{DecodeError, Status, Window, copy_any};
+use alloc::vec::Vec;
 
 /// Where the decoder is in the stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +43,8 @@ pub(super) enum State {
     Distance,
     /// Inside the copy of the command.
     Copy,
+    /// A raw prefix copy, possibly continuing into the original window.
+    Prefix { back: usize, at: usize },
     /// Inside a word of the static dictionary.
     Word,
     /// Behind the stream.
@@ -157,6 +160,8 @@ pub(super) struct Core {
     pub(super) command: Command,
     pub(super) distances: LastDistances,
     pub(super) word: Word,
+    pub(super) prefix: Option<crate::dictionary::Dictionary>,
+    continuation: Vec<u8>,
 }
 
 impl core::fmt::Debug for Core {
@@ -179,6 +184,8 @@ impl Core {
             block: MetaBlock::default(),
             command: Command::default(),
             distances: LastDistances::START,
+            prefix: None,
+            continuation: Vec::new(),
             word: Word {
                 bytes: [0; MAX_TRANSFORMED],
                 at: 0,
@@ -233,7 +240,7 @@ impl Core {
         match self.state {
             State::Start | State::Header | State::Metadata | State::Done => 0,
             State::Literals => self.block.left + self.command.insert,
-            State::Copy => self.block.left + self.command.copy,
+            State::Copy | State::Prefix { .. } => self.block.left + self.command.copy,
             _ => self.block.left,
         }
     }
@@ -331,6 +338,10 @@ impl Core {
                 }
                 self.end_command(reader)?;
             }
+            State::Prefix { back, at } => {
+                self.copy_prefix(output, back, at)?;
+                self.end_command(reader)?;
+            }
             State::Word => {
                 self.word.at += output.write(&self.word.bytes[self.word.at..self.word.len]);
                 if self.word.at < self.word.len {
@@ -417,6 +428,7 @@ impl Core {
         }
         let reach = output.reach(self.window);
         let distance = distance as usize;
+        let prefix = self.prefix_len();
         if distance <= reach {
             output.check(output.at, distance)?;
             if is_new {
@@ -426,11 +438,82 @@ impl Core {
             self.state = State::Copy;
             self.block.left = shorten(self.block.left, self.command.copy)?;
         } else {
+            if distance - reach <= prefix {
+                self.block.left = shorten(self.block.left, self.command.copy)?;
+                if is_new {
+                    self.distances.push(distance as u32);
+                }
+                self.command.distance = distance;
+                self.state = State::Prefix {
+                    back: distance - reach,
+                    at: 0,
+                };
+                return Ok(());
+            }
             let word = &mut self.word;
-            word.len = read_word(self.command.copy, distance - reach - 1, &mut word.bytes)?;
+            word.len = read_word(
+                self.command.copy,
+                distance - reach - prefix - 1,
+                &mut word.bytes,
+            )?;
             word.at = 0;
             self.state = State::Word;
             self.block.left = shorten(self.block.left, word.len)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn prefix_len(&self) -> usize {
+        self.prefix.as_ref().map_or(0, |d| d.bytes().len())
+    }
+
+    // RFC 9841 section 3.2. The first bytes of the old window may be
+    // overwritten between calls. Save only the portion that this command
+    // will actually use, bounded by both the window and the copy length.
+    fn copy_prefix(
+        &mut self,
+        output: &mut Output<'_>,
+        back: usize,
+        mut at: usize,
+    ) -> Result<(), Stop> {
+        let prefix = self
+            .prefix
+            .as_ref()
+            .ok_or(FormatError::InvalidDistance)?
+            .bytes();
+        let distance = self.command.distance;
+        if output.room() == 0 {
+            return Err(Stop::Output);
+        }
+        if at == 0 && self.command.copy > back {
+            let reach = distance - back;
+            let n = reach.min(self.command.copy - back);
+            output.check(output.at, reach)?;
+            self.continuation.resize(n, 0);
+            let older = reach.saturating_sub(output.at);
+            let take = older.min(n);
+            if take > 0 {
+                output
+                    .window
+                    .copy_back(older, &mut self.continuation[..take]);
+            }
+            let start = output.at.saturating_sub(reach);
+            self.continuation[take..].copy_from_slice(&output.bytes[start..start + n - take]);
+        }
+        while self.command.copy > 0 && output.room() > 0 {
+            let pos = at % distance;
+            let bytes = if pos < back {
+                &prefix[prefix.len() - back + pos..]
+            } else {
+                &self.continuation[pos - back..]
+            };
+            let n = output.write(&bytes[..bytes.len().min(self.command.copy)]);
+            at += n;
+            self.command.copy -= n;
+        }
+        if self.command.copy > 0 {
+            self.state = State::Prefix { back, at };
+            return Err(Stop::Output);
         }
         Ok(())
     }

@@ -50,7 +50,7 @@
 
 mod codes;
 mod context;
-mod decode;
+pub(crate) mod decode;
 mod dictionary;
 mod encode;
 mod error;
