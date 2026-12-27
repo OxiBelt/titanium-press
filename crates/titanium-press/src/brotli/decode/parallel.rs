@@ -28,10 +28,13 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use super::core::{Core, Missing, Output};
-use super::{DecodeOptions, decompress, empty_window};
+#[cfg(test)]
+use super::decompress;
+use super::{DecodeOptions, empty_window, with_prefix};
 use crate::brotli::marker::Marker;
 use crate::deflate::parallel::{lock, on_threads};
 use crate::deflate::{DecodeError, Status};
+use crate::dictionary::Dictionary;
 
 /// The least output of a stripe, but for the last one. So there are not too
 /// many of them. The encoder makes shorter ones for a fuzzer.
@@ -48,7 +51,7 @@ const INPUT_STEP: usize = MIN_STRIPE / 16;
 /// Decodes a whole Brotli stream on up to `threads` threads, one of which
 /// is the calling one.
 ///
-/// The result, or the error, is the same as that of [`decompress`]. Only
+/// The result, or the error, is the same as that of [`super::decompress`]. Only
 /// streams of the encoder of this crate can be decoded faster than by one
 /// thread, and only long ones: one thread decodes a [stripe], and a stream
 /// has one for each 16 to 64 MiB of output, which depends on the level.
@@ -56,7 +59,7 @@ const INPUT_STEP: usize = MIN_STRIPE / 16;
 /// like the first kind can take twice as long. More threads than processors
 /// save no more time.
 ///
-/// Unlike [`decompress`], the threads reserve the room for the output at
+/// Unlike [`super::decompress`], the threads reserve the room for the output at
 /// once if there is more than one stripe: as much as the stream says, up to
 /// 1024 times its length and the output limit. That counts against systems
 /// that commit memory on reservation.
@@ -77,7 +80,7 @@ const INPUT_STEP: usize = MIN_STRIPE / 16;
 ///
 /// # Errors
 ///
-/// As [`decompress`].
+/// As [`super::decompress`].
 ///
 /// [stripe]: crate::brotli::Encoder#stripes
 pub fn decompress_parallel(
@@ -85,16 +88,25 @@ pub fn decompress_parallel(
     options: &DecodeOptions,
     threads: NonZeroUsize,
 ) -> Result<Vec<u8>, DecodeError> {
+    parallel_with_prefix(input, options, threads, None)
+}
+
+pub(crate) fn parallel_with_prefix(
+    input: &[u8],
+    options: &DecodeOptions,
+    threads: NonZeroUsize,
+    prefix: Option<&Dictionary>,
+) -> Result<Vec<u8>, DecodeError> {
     let limit = options
         .max_output
         .map_or(usize::MAX, |max| usize::try_from(max).unwrap_or(usize::MAX));
     if threads.get() > 1
         && let Some(stripes) = find_stripes(input, limit, MIN_STRIPE)
-        && let Some(output) = decode_stripes(input, &stripes, threads)
+        && let Some(output) = decode_stripes(input, &stripes, threads, prefix)
     {
         return Ok(output);
     }
-    decompress(input, options)
+    with_prefix(input, options, prefix)
 }
 
 /// A part of the stream that a thread can decode on its own.
@@ -150,7 +162,12 @@ fn find_stripes(input: &[u8], limit: usize, min_len: usize) -> Option<Vec<Stripe
 
 /// Decodes all stripes of a stream. `None` if this does not give what the
 /// serial decoder makes of the stream, or if there is not enough memory.
-fn decode_stripes(input: &[u8], stripes: &[Stripe], threads: NonZeroUsize) -> Option<Vec<u8>> {
+fn decode_stripes(
+    input: &[u8],
+    stripes: &[Stripe],
+    threads: NonZeroUsize,
+    prefix: Option<&Dictionary>,
+) -> Option<Vec<u8>> {
     let window = Core::window_of(input)?;
     let mut output = zeroed(stripes.last()?.output.end)?;
     let failed = AtomicBool::new(false);
@@ -162,6 +179,7 @@ fn decode_stripes(input: &[u8], stripes: &[Stripe], threads: NonZeroUsize) -> Op
     }));
     on_threads(threads.get().min(stripes.len()), || {
         let mut core = Core::new();
+        core.prefix = prefix.cloned();
         while !failed.load(Ordering::Relaxed) {
             let Some((stripe, place)) = lock(&places).next() else {
                 break;

@@ -3,6 +3,8 @@ use super::DecodeOptions;
 use crate::deflate::{DecodeError, Progress, Status};
 use crate::dictionary::{Dictionary, DictionaryError, HeaderReader};
 use crate::{Format, brotli};
+#[cfg(feature = "std")]
+use alloc::vec::Vec;
 
 /// Incremental Shared Brotli decoder with a verified raw prefix.
 #[derive(Debug)]
@@ -62,4 +64,15 @@ impl Decoder {
         self.header = HeaderReader::default();
         self.error = None;
     }
+}
+
+#[cfg(feature = "std")]
+pub(super) fn parallel(
+    input: &[u8],
+    dictionary: &Dictionary,
+    options: DecodeOptions,
+    threads: core::num::NonZeroUsize,
+) -> Result<Vec<u8>, DecodeError> {
+    let body = crate::dictionary::body(input, Format::Dcb, dictionary)?;
+    brotli::decode::parallel_with_prefix(body, &options.native(), threads, Some(dictionary))
 }

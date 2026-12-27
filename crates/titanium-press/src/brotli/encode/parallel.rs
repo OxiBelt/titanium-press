@@ -31,6 +31,7 @@ use super::segment::{Coder, Layout, SEGMENT_OVERHEAD};
 use super::{Level, compress_with};
 use crate::brotli::marker::Marker;
 use crate::deflate::parallel::{lock, on_threads};
+use crate::dictionary::PreparedDictionary;
 
 /// Compresses `input` into a Brotli stream on up to `threads` threads, one
 /// of which is the calling one.
@@ -67,6 +68,40 @@ pub fn compress_parallel(input: &[u8], level: Level, threads: NonZeroUsize) -> V
         takes_last(level),
     );
     compress_queue(input, level, layout, queue)
+}
+
+/// Append the shared Brotli stream to the dcb header. Marker lengths
+/// count from the beginning of the Brotli stream, excluding that header.
+pub(crate) fn compress_prefixed(
+    input: &[u8],
+    level: Level,
+    dictionary: &PreparedDictionary,
+    threads: NonZeroUsize,
+    output: &mut Vec<u8>,
+) {
+    let coder = || Coder::with_prefix(level, dictionary.clone());
+    let layout = *coder().layout();
+    if threads.get() == 1 || input.len() <= layout.segment {
+        let mut coder = coder();
+        coder.start(Some(input.len()), output);
+        if input.is_empty() {
+            coder.finish(input, 0, output);
+        } else {
+            coder.segments(input, 0..input.len(), output);
+        }
+        return;
+    }
+    let segments = input.len().div_ceil(layout.segment);
+    let queue = Queue::new(
+        segments,
+        threads.get(),
+        longest_run(&layout),
+        takes_last(level),
+    );
+    let start = output.len();
+    output.resize(start + input.len() + segments * SEGMENT_OVERHEAD, 0);
+    let len = share(&mut output[start..], queue, || writer_with(input, coder()));
+    output.truncate(start + len);
 }
 
 /// The most segments of a run: those of a stripe, since no window has to be
@@ -340,7 +375,11 @@ pub(super) fn writer(
     level: Level,
     layout: Layout,
 ) -> impl FnMut(usize, Vec<u8>) -> Piece {
-    let mut coder = Coder::with_layout(level, layout);
+    writer_with(input, Coder::with_layout(level, layout))
+}
+
+fn writer_with(input: &[u8], mut coder: Coder) -> impl FnMut(usize, Vec<u8>) -> Piece {
+    let layout = *coder.layout();
     // Where the last segment ended.
     let mut end = 0;
     move |segment, mut bytes| {
