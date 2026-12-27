@@ -102,6 +102,12 @@ impl<const N: usize> Lazy<N> {
                     &mut best,
                 );
             }
+            if best.copy.len < settings.nice
+                && let Some(copy) = input.prefix_copy(at)
+                && copy.score > best.copy.score
+            {
+                best.copy = copy;
+            }
             if best.copy.len == 0 && at < words.end {
                 words.search(&data[at as usize..], here, input.far(at), &mut best.copy);
             }

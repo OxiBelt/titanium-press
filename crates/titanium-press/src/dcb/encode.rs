@@ -1,0 +1,125 @@
+//! Dictionary-compressed Brotli encoding (RFC 9842 section 4).
+
+use alloc::vec::Vec;
+
+use super::EncodeOptions;
+use crate::brotli;
+use crate::dictionary::{DictionaryError, PreparedDictionary};
+
+/// Streaming encoder for one dcb stream.
+///
+/// The encoder shares the immutable dictionary and its match index. Even
+/// after filling the window it can still refer to the entire dictionary.
+/// Each copy from the dictionary stops at its end. A single call and
+/// multiple writes produce identical bytes unless interrupted by a flush.
+///
+/// The window and stripe lengths are those of the Brotli level. Segments
+/// are 128 KiB so a pool can check cancellation between bounded passes.
+#[derive(Debug)]
+pub struct Encoder {
+    inner: brotli::Encoder,
+}
+
+impl Encoder {
+    /// Starts a dcb stream. Every nonempty prepared dictionary is valid.
+    pub fn new(
+        dictionary: PreparedDictionary,
+        options: EncodeOptions,
+    ) -> Result<Self, DictionaryError> {
+        Ok(Self {
+            inner: brotli::Encoder::with_prefix(options.level, dictionary),
+        })
+    }
+
+    /// Accepts input and appends completed bytes to `output`.
+    pub fn write(&mut self, input: &[u8], output: &mut Vec<u8>) {
+        self.inner.write(input, output);
+    }
+
+    /// Emits all pending input on a byte boundary, preserving the window.
+    pub fn flush(&mut self, output: &mut Vec<u8>) {
+        self.inner.flush(output);
+    }
+
+    /// Appends the remaining bytes and ends this stream.
+    pub fn finish(self, output: &mut Vec<u8>) {
+        self.inner.finish(output);
+    }
+
+    /// The number of input bytes accepted, including buffered input.
+    #[must_use]
+    pub const fn total_in(&self) -> u64 {
+        self.inner.total_in()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dcb::{Level, compress_with};
+
+    fn sample() -> Vec<u8> {
+        let mut state = 1_u32;
+        (0..4096)
+            .map(|_| {
+                state = state.wrapping_mul(0x915f_77f5).wrapping_add(1);
+                (state >> 24) as u8
+            })
+            .collect()
+    }
+
+    #[test]
+    fn large_input_bound() {
+        let dictionary = PreparedDictionary::new(b"resource").unwrap();
+        let options = EncodeOptions::default();
+        let size = options.output_bound((1 << 31) - (256 << 10), &dictionary);
+        if usize::BITS == 32 {
+            assert_eq!(size, Err(DictionaryError::Capacity));
+        } else {
+            assert!(size.unwrap() > 0x7fff_ffff);
+        }
+        assert_eq!(
+            options.output_bound(isize::MAX as usize, &dictionary),
+            Err(DictionaryError::Capacity)
+        );
+    }
+
+    #[test]
+    fn every_level_uses_the_prefix() {
+        let data = sample();
+        let dictionary = PreparedDictionary::new(&data).unwrap();
+        for n in 0..=11 {
+            let options = EncodeOptions {
+                level: Level::new(n).unwrap(),
+            };
+            let stream = compress_with(&data, &dictionary, &options).unwrap();
+            assert_eq!(&stream[..4], b"\xffDCB");
+            assert_eq!(stream[4..36], dictionary.digest());
+            assert_eq!(crate::dcb::decompress(&stream, &data).unwrap(), data);
+            assert!(stream.len() < 100, "level {n}, {} bytes", stream.len());
+            let mut encoder = Encoder::new(dictionary.clone(), options).unwrap();
+            let mut split = Vec::new();
+            for chunk in data.chunks(31) {
+                encoder.write(chunk, &mut split);
+            }
+            assert_eq!(encoder.total_in(), data.len() as u64);
+            encoder.finish(&mut split);
+            assert_eq!(split, stream);
+        }
+    }
+
+    #[test]
+    fn a_header_only_once_even_for_empty_flushes() {
+        let dictionary = PreparedDictionary::new(b"X").unwrap();
+        let mut out = vec![1, 2];
+        let mut encoder = Encoder::new(dictionary.clone(), EncodeOptions::default()).unwrap();
+        encoder.flush(&mut out);
+        encoder.flush(&mut out);
+        encoder.finish(&mut out);
+        assert_eq!(&out[..6], b"\x01\x02\xffDCB");
+        assert_eq!(out[6..38], dictionary.digest());
+        assert!(out.len() < 48);
+        let decoded = brotli::decompress(&out[38..], &brotli::DecodeOptions::default()).unwrap();
+        assert!(decoded.is_empty());
+    }
+}

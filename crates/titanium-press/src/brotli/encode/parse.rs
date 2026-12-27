@@ -1,6 +1,7 @@
 //! What the parse of a segment knows about distances.
 
 use super::command::{Command, SHORT_CODES};
+use crate::dictionary::PreparedDictionary;
 
 /// Where a segment is in its stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +34,37 @@ pub(super) struct Copy {
     pub(super) distance: u32,
     /// What it is worth.
     pub(super) score: i32,
+}
+
+/// The longest available copy from the raw dictionary. Compare no more
+/// than the suffix itself, even if the input continues in the window.
+/// Unlike static words, these references enter the recent distances.
+pub(super) fn prefix_copy(
+    dictionary: &PreparedDictionary,
+    next: &[u8],
+    reach: u32,
+) -> Option<Copy> {
+    let bytes = dictionary.bytes();
+    let mut best = None;
+    let mut longest = 3;
+    for start in dictionary.candidates(next) {
+        let suffix = &bytes[start..];
+        let len = suffix.iter().zip(next).take_while(|(a, b)| a == b).count();
+        if len > longest {
+            // Invert dictionary_address in RFC 9841 section 3. Reach is
+            // the full window available to a decoder, even at a stripe.
+            best = Some(Copy {
+                len: len as u32,
+                distance: reach + suffix.len() as u32,
+                ..Copy::default()
+            });
+            if len == next.len() {
+                break;
+            }
+            longest = len;
+        }
+    }
+    best
 }
 
 /// The last four distances of the commands of a segment, the latest first.
@@ -145,6 +177,17 @@ impl Recent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefix_copies_stop_at_the_end_and_update_recent_distances() {
+        let prefix = PreparedDictionary::new(b"abc12345").unwrap();
+        let mut recent = Recent::new(0);
+        let found = prefix_copy(&prefix, b"12345abc", 39).unwrap();
+        assert_eq!((found.len, found.distance), (5, 44));
+        assert_eq!(recent.command(0, found).distance, 44 + SHORT_CODES - 1);
+        assert_eq!(recent.command(0, found).distance, 0);
+        assert_eq!(recent.distances(), [44, 4, 11, 15]);
+    }
 
     #[test]
     fn a_known_distance_has_its_short_code() {

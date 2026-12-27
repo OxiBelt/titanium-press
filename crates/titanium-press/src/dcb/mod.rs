@@ -2,7 +2,60 @@
 //!
 //! The raw prefix remains available beyond the normal Brotli window.
 
+mod encode;
+pub use crate::brotli::Level;
+use crate::dictionary::{DictionaryError, PreparedDictionary};
 use alloc::vec::Vec;
+pub use encode::Encoder;
+
+/// Shared Brotli encoder settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EncodeOptions {
+    /// Match search effort.
+    pub level: Level,
+}
+
+impl EncodeOptions {
+    pub(crate) fn output_bound(
+        self,
+        len: usize,
+        _dict: &PreparedDictionary,
+    ) -> Result<usize, DictionaryError> {
+        let bound = crate::brotli::encode::prefixed_bound(self.level, len);
+        if bound > isize::MAX as usize {
+            return Err(DictionaryError::Capacity);
+        }
+        Ok(bound)
+    }
+}
+
+/// Compresses using raw dictionary bytes and the default settings.
+pub fn compress(input: &[u8], dictionary: &[u8]) -> Result<Vec<u8>, DictionaryError> {
+    compress_with(
+        input,
+        &PreparedDictionary::new(dictionary)?,
+        &EncodeOptions::default(),
+    )
+}
+
+/// Compresses with a reusable match index.
+///
+/// Returns [`DictionaryError::Capacity`] if the conservative output bound
+/// exceeds the platform's vector limit. Use streaming with smaller buffers
+/// for larger resources.
+pub fn compress_with(
+    input: &[u8],
+    dictionary: &PreparedDictionary,
+    options: &EncodeOptions,
+) -> Result<Vec<u8>, DictionaryError> {
+    let bound = options.output_bound(input.len(), dictionary)?;
+    let mut encoder = Encoder::new(dictionary.clone(), *options)?;
+    let mut output = crate::dictionary::encoded_buffer(bound, 0)?;
+    encoder.write(input, &mut output);
+    encoder.finish(&mut output);
+    Ok(output)
+}
+
 mod decode;
 use crate::deflate::DecodeError;
 use crate::dictionary::Dictionary;

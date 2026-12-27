@@ -52,7 +52,7 @@ mod codes;
 mod context;
 pub(crate) mod decode;
 mod dictionary;
-mod encode;
+pub(crate) mod encode;
 mod error;
 mod marker;
 

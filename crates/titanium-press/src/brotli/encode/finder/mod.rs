@@ -18,6 +18,7 @@ use super::command::Command;
 use super::level::{Method, Settings};
 use super::parse::Place;
 use crate::brotli::window_size;
+use crate::dictionary::PreparedDictionary;
 use grid::Grid;
 use lazy::Lazy;
 use rows::PERIOD;
@@ -31,6 +32,8 @@ struct Input<'a> {
     /// The history in front of the segment and the segment, so that a copy
     /// may reach back to the first byte, and at most a window.
     data: &'a [u8],
+    /// The shared raw prefix, outside the sliding window.
+    prefix: Option<&'a PreparedDictionary>,
     /// Where the segment starts.
     start: u32,
     /// The size of the window.
@@ -42,11 +45,23 @@ struct Input<'a> {
 }
 
 impl Input<'_> {
-    /// The greatest distance at `at` that does not stand for a word of the
-    /// static dictionary. Decoders do not know of stripes, so it can be
-    /// beyond the history.
-    #[inline(always)]
+    /// The dictionary words start behind both the window and the prefix.
     fn far(&self, at: u32) -> u32 {
+        self.reach(at) + self.prefix.map_or(0, |p| p.bytes().len() as u32)
+    }
+
+    /// A prefix match, if it pays for its distance.
+    fn prefix_copy(&self, at: u32) -> Option<super::parse::Copy> {
+        let mut copy =
+            super::parse::prefix_copy(self.prefix?, &self.data[at as usize..], self.reach(at))?;
+        copy.score = worth::score(copy.len, copy.distance);
+        (copy.score > worth::FLOOR).then_some(copy)
+    }
+
+    /// The extent of the decoder's window. Decoders do not know of
+    /// stripes, so this can be beyond the history.
+    #[inline(always)]
+    fn reach(&self, at: u32) -> u32 {
         (self.offset + u64::from(at)).min(u64::from(self.window)) as u32
     }
 }
@@ -193,6 +208,7 @@ impl Finder {
         data: &[u8],
         range: Range<usize>,
         place: Place,
+        prefix: Option<&PreparedDictionary>,
         commands: &mut Vec<Command>,
     ) {
         debug_assert!(range.len() <= MAX_SEGMENT);
@@ -203,6 +219,7 @@ impl Finder {
         }
         self.sweep(range.end, window as u32);
         let input = Input {
+            prefix,
             data: &data[from..range.end],
             start: place.history as u32,
             window: window as u32,

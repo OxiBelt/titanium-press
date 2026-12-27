@@ -12,6 +12,7 @@ use super::parse::Place;
 use super::writer::Writer;
 use crate::brotli::marker::Marker;
 use crate::brotli::window_size;
+use crate::dictionary::PreparedDictionary;
 
 /// The first level with an optimal parse.
 const OPTIMAL: u8 = 10;
@@ -101,6 +102,7 @@ impl Parser {
 pub(in crate::brotli) struct Coder {
     level: Level,
     layout: Layout,
+    pub(super) prefix: Option<PreparedDictionary>,
     /// The length of the stream if one segment holds all of it. Short
     /// streams need smaller tables.
     len: Option<usize>,
@@ -124,12 +126,23 @@ impl Coder {
         Self {
             level,
             layout,
+            prefix: None,
             len: None,
             parser: None,
             writer: Writer::new(),
             commands: Vec::new(),
             written: 0,
         }
+    }
+
+    /// Leave room for headers and the expansion of raw meta-blocks
+    /// between cancellation checks (at most 256 KiB of input or output).
+    pub(super) fn with_prefix(level: Level, dictionary: PreparedDictionary) -> Self {
+        let mut layout = Layout::new(level);
+        layout.segment = layout.segment.min(128 << 10);
+        let mut coder = Self::with_layout(level, layout);
+        coder.prefix = Some(dictionary);
+        coder
     }
 
     pub(in crate::brotli) const fn layout(&self) -> &Layout {
@@ -174,7 +187,7 @@ impl Coder {
         for start in range.clone().step_by(self.layout.segment) {
             let end = range.end.min(start + self.layout.segment);
             let last = end == input.len();
-            self.segment(input, start..end, start as u64, last, out);
+            self.segment(input, start..end, start as u64, last, out, &|| false);
         }
     }
 
@@ -191,15 +204,17 @@ impl Coder {
         position: u64,
         last: bool,
         out: &mut Vec<u8>,
-    ) {
+        cancel: &dyn Fn() -> bool,
+    ) -> bool {
         let (len, before) = (range.len(), out.len());
         let end = position + len as u64;
         // Then the segment itself ends the stream.
         let is_final = last && !self.has_markers(end);
         let front = &data[..range.end];
-        self.count(out, |coder, out| {
-            coder.meta_block(data, range, position, is_final, out);
-        });
+        if !self.meta_block(data, range, position, is_final, out, cancel) || cancel() {
+            return false;
+        }
+        self.written += out.len() - before;
         if is_final {
         } else if last {
             self.finish(front, end, out);
@@ -209,6 +224,7 @@ impl Coder {
             self.flush(out);
         }
         debug_assert!(out.len() - before <= len + SEGMENT_OVERHEAD);
+        true
     }
 
     fn meta_block(
@@ -218,7 +234,8 @@ impl Coder {
         position: u64,
         is_final: bool,
         out: &mut Vec<u8>,
-    ) {
+        cancel: &dyn Fn() -> bool,
+    ) -> bool {
         let Layout {
             window_bits,
             stripe,
@@ -229,16 +246,36 @@ impl Coder {
         let parser = self
             .parser
             .get_or_insert_with(|| Parser::new(self.level, window_bits, self.len));
+        let prefix = self.prefix.as_ref();
         match parser {
             Parser::Search(finder) => {
-                finder.parse(data, range.clone(), place, &mut self.commands);
+                finder.parse(data, range.clone(), place, prefix, &mut self.commands);
             }
             Parser::Optimal(optimal) => {
-                optimal.parse(data, range.clone(), place, &mut self.commands);
+                if !optimal.parse(
+                    data,
+                    range.clone(),
+                    place,
+                    prefix,
+                    &mut self.commands,
+                    cancel,
+                ) {
+                    return false;
+                }
             }
         }
-        self.writer
-            .meta_block(data, range, &self.commands, self.level, is_final, out);
+        !cancel()
+            && self
+                .writer
+                .write_checked(
+                    data,
+                    range,
+                    &self.commands,
+                    (self.level, cancel),
+                    is_final,
+                    out,
+                )
+                .is_some()
     }
 
     /// Ends at a byte boundary, so that a decoder can decode everything in

@@ -123,7 +123,7 @@ fn serial(finder: &mut Finder, data: &[u8], segment: usize, stripe: usize) -> Ve
         let range = start..data.len().min(start + segment);
         let mut commands = Vec::new();
         let place = place(finder, start, stripe);
-        finder.parse(&data[..range.end], range, place, &mut commands);
+        finder.parse(&data[..range.end], range, place, None, &mut commands);
         commands
     };
     starts.map(parse).collect()
@@ -154,7 +154,7 @@ fn short_data_has_commands() {
                 let mut finder = Finder::new(settings, hint);
                 let mut commands = Vec::new();
                 let place = place(&finder, 0, ENDLESS);
-                finder.parse(text, 0..len, place, &mut commands);
+                finder.parse(text, 0..len, place, None, &mut commands);
                 replay(text, 0..len, window_size(10), ENDLESS, &commands);
             }
         }
@@ -191,7 +191,7 @@ fn a_finder_needs_only_the_history() {
                     let place = place(&other, start, stripe);
                     let mut commands = Vec::new();
                     if i % 2 == 1 {
-                        other.parse(&data, range.clone(), place, &mut commands);
+                        other.parse(&data, range.clone(), place, None, &mut commands);
                         assert!(commands == *expected, "{settings:?} {i}");
                     }
                     // Another one has only the history.
@@ -199,7 +199,7 @@ fn a_finder_needs_only_the_history() {
                     let mut finder = Finder::new(settings, hint);
                     commands.clear();
                     let range = start - from..range.end - from;
-                    finder.parse(&data[from..], range, place, &mut commands);
+                    finder.parse(&data[from..], range, place, None, &mut commands);
                     assert!(commands == *expected, "{settings:?} {i}");
                 }
             }
@@ -226,7 +226,7 @@ fn moving_the_data_changes_nothing() {
                 let mut commands = Vec::new();
                 let range = start - gone..end - gone;
                 let place = place(&finder, start, ENDLESS);
-                finder.parse(&data[gone..end], range, place, &mut commands);
+                finder.parse(&data[gone..end], range, place, None, &mut commands);
                 assert!(commands == *expected, "{settings:?} {i}");
             }
         }
@@ -246,7 +246,7 @@ fn segments_of_a_few_bytes_find_what_is_in_front_of_them() {
                 let mut finder = Finder::new(settings, hint);
                 let mut commands = Vec::new();
                 let place = place(&finder, range.start, ENDLESS);
-                finder.parse(data, range, place, &mut commands);
+                finder.parse(data, range, place, None, &mut commands);
                 assert!(commands == *expected, "{settings:?} {segment} {i}");
             }
         }
