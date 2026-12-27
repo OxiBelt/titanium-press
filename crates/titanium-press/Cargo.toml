@@ -1,6 +1,6 @@
 [package]
 name = "titanium-press"
-description = "Compression and decompression in pure Rust: DEFLATE, zlib, gzip, Zstandard, Brotli, xz, bzip2 and LZ4"
+description = "Pure Rust compression and decompression for DEFLATE, zlib, gzip, Zstandard, Brotli, xz, bzip2, LZ4 and RFC 9842 dictionary codings (dcz and dcb)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
