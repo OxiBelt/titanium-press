@@ -55,6 +55,34 @@ impl Encoder {
     }
 }
 
+#[cfg(feature = "tokio")]
+impl Encoder {
+    pub(crate) fn recycle(self) -> Vec<u8> {
+        self.inner.recycle()
+    }
+
+    pub(crate) fn reuse(&mut self, buffer: Vec<u8>) {
+        self.inner.reuse(buffer);
+    }
+
+    pub(crate) fn write_checked(
+        &mut self,
+        input: &[u8],
+        output: &mut Vec<u8>,
+        cancel: &dyn Fn() -> bool,
+    ) -> bool {
+        self.inner.write_checked(input, output, cancel)
+    }
+
+    pub(crate) fn finish_checked(
+        &mut self,
+        output: &mut Vec<u8>,
+        cancel: &dyn Fn() -> bool,
+    ) -> bool {
+        self.inner.finish_checked(output, cancel)
+    }
+}
+
 #[cfg(feature = "std")]
 pub(super) fn parallel(
     input: &[u8],
@@ -152,5 +180,30 @@ mod tests {
             let output = parallel(&input, &dictionary, options, threads).unwrap();
             assert!(output == serial);
         }
+    }
+
+    #[cfg(feature = "tokio")]
+    #[test]
+    fn cancellation_during_finish_and_recycling() {
+        use core::cell::Cell;
+
+        let data = sample();
+        let dictionary = PreparedDictionary::new(&data).unwrap();
+        let options = EncodeOptions { level: Level::BEST };
+        let mut encoder = Encoder::new(dictionary, options).unwrap();
+        let mut output = Vec::new();
+        assert!(encoder.write_checked(&data, &mut output, &|| false));
+        let checks = Cell::new(0);
+        let stop = || checks.replace(checks.get() + 1) == 3;
+        assert!(!encoder.finish_checked(&mut output, &stop));
+        assert_eq!(checks.get(), 4);
+        let buffer = encoder.recycle();
+        assert!(buffer.is_empty() && buffer.capacity() >= data.len());
+        let dictionary = PreparedDictionary::new(b"different").unwrap();
+        let mut encoder = Encoder::new(dictionary.clone(), options).unwrap();
+        encoder.reuse(buffer);
+        output.clear();
+        assert!(encoder.finish_checked(&mut output, &|| false));
+        assert_eq!(output, compress_with(b"", &dictionary, &options).unwrap());
     }
 }

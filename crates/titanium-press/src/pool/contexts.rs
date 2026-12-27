@@ -1,11 +1,15 @@
 //! The pool of contexts: the allocations of encoders and decoders that are
 //! used for one stream after another.
 
+mod dictionary;
+use crate::{dcb, dcz};
+use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
 use core::mem;
+use dictionary::{Kind, Scratch};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 
@@ -16,7 +20,7 @@ use crate::zlib;
 
 /// Encoders and decoders that are used for one stream after another.
 ///
-/// A new encoder allocates and clears about 510 KiB (190 KiB at level 1),
+/// A DEFLATE encoder clears about 510 KiB on creation (190 KiB at level 1),
 /// which is much of the time that a short input takes. A context from this
 /// pool has the allocations of an earlier one where there is one, and
 /// otherwise its own. Except for the time, it cannot be told from a new
@@ -28,7 +32,7 @@ use crate::zlib;
 /// to the caller, for example with a [`QueryPool`](super::QueryPool).
 /// Cloning gives another handle to the same pool.
 ///
-/// A context that is not in use takes up to 640 KiB if it is an encoder and
+/// An idle DEFLATE-family context takes up to 640 KiB for an encoder and
 /// 45 KiB if it is a decoder. It keeps parts of the last stream in memory, at
 /// most the last 64 KiB of it, until the next one takes their place.
 ///
@@ -58,6 +62,8 @@ pub struct ContextPool {
 }
 
 struct Shared {
+    byte_limit: usize,
+    scratch: Mutex<Scratch>,
     /// The most contexts of each kind that are kept.
     max_idle: usize,
     /// The contexts not in use, the one used last at the end.
@@ -108,13 +114,27 @@ fn keep<T>(idle: &Mutex<VecDeque<T>>, max: usize, context: T) {
 }
 
 impl ContextPool {
-    /// A pool that keeps up to `max_idle` encoders and as many decoders
-    /// that are not in use. With 0 every context is a new one.
+    /// Keep up to `max_idle` idle encoders and as many idle decoders for
+    /// each of two groups, DEFLATE and dictionary codings. The latter
+    /// share a 64 MiB budget. See [`Self::with_dictionary_budget`].
+    /// Zero disables reuse.
     #[must_use]
     pub fn new(max_idle: usize) -> Self {
+        Self::with_dictionary_budget(max_idle, 64 << 20)
+    }
+
+    /// Limits idle dcz and dcb buffers to `bytes` in total, and
+    /// `max_idle` per direction across those codecs. Zero disables reuse.
+    /// The DEFLATE family has separate counts. Active operations, queued
+    /// inputs and caller-owned dictionaries are outside this budget.
+    /// Old bytes may remain in storage but are inaccessible to later jobs.
+    #[must_use]
+    pub fn with_dictionary_budget(max_idle: usize, bytes: usize) -> Self {
         Self {
             shared: Arc::new(Shared {
                 max_idle,
+                byte_limit: bytes,
+                scratch: Mutex::default(),
                 encoders: Mutex::default(),
                 decoders: Mutex::default(),
             }),
@@ -150,7 +170,6 @@ impl ContextPool {
         };
         ContextDecoder {
             codec: Some(Decoder::new(decoding, inflater)),
-            decoding,
             contexts: self.clone(),
         }
     }
@@ -173,6 +192,8 @@ impl ContextPool {
 
 #[derive(Debug)]
 enum Encoder {
+    Dcz(Box<dcz::Encoder>),
+    Dcb(Box<dcb::Encoder>),
     Deflate(Deflater),
     Zlib(zlib::Encoder),
     Gzip(gzip::Encoder),
@@ -183,7 +204,7 @@ enum Encoder {
 ///
 /// It works as [`Deflater`], [`zlib::Encoder`](crate::zlib::Encoder) or
 /// [`gzip::Encoder`](crate::gzip::Encoder) without a dictionary or header
-/// fields, and like them it implements
+/// fields, or as a dictionary encoder for `dcz` or `dcb`. It implements
 /// [`stream::Encode`](crate::stream::Encode).
 #[derive(Debug)]
 pub struct ContextEncoder {
@@ -195,6 +216,8 @@ pub struct ContextEncoder {
 macro_rules! each {
     ($kind:ident, $codec:expr, $c:ident => $call:expr) => {
         match $codec {
+            $kind::Dcz($c) => $call,
+            $kind::Dcb($c) => $call,
             $kind::Deflate($c) => $call,
             $kind::Zlib($c) => $call,
             $kind::Gzip($c) => $call,
@@ -206,7 +229,23 @@ impl ContextEncoder {
     /// Compresses `input`, appending the bytes completed so far to
     /// `output`. Some input may stay buffered until a later call.
     pub fn write(&mut self, input: &[u8], output: &mut Vec<u8>) {
-        each!(Encoder, &mut self.codec, c => c.write(input, output));
+        self.write_checked(input, output, &|| false);
+    }
+
+    pub(super) fn write_checked(
+        &mut self,
+        input: &[u8],
+        output: &mut Vec<u8>,
+        cancel: &dyn Fn() -> bool,
+    ) -> bool {
+        match &mut self.codec {
+            Encoder::Dcz(e) => return e.write_checked(input, output, cancel),
+            Encoder::Dcb(e) => return e.write_checked(input, output, cancel),
+            Encoder::Deflate(e) => e.write(input, output),
+            Encoder::Zlib(e) => e.write(input, output),
+            Encoder::Gzip(e) => e.write(input, output),
+        }
+        true
     }
 
     /// Appends what a decoder needs to decode all input so far.
@@ -217,7 +256,22 @@ impl ContextEncoder {
     /// Ends the stream, appending the rest of it to `output`, and gives the
     /// context back.
     pub fn finish(mut self, output: &mut Vec<u8>) {
-        each!(Encoder, &mut self.codec, c => c.end(output));
+        self.finish_checked(output, &|| false);
+    }
+
+    pub(super) fn finish_checked(
+        &mut self,
+        output: &mut Vec<u8>,
+        cancel: &dyn Fn() -> bool,
+    ) -> bool {
+        match &mut self.codec {
+            Encoder::Dcz(e) => return e.finish_checked(output, cancel),
+            Encoder::Dcb(e) => return e.finish_checked(output, cancel),
+            Encoder::Deflate(e) => e.end(output),
+            Encoder::Zlib(e) => e.end(output),
+            Encoder::Gzip(e) => e.end(output),
+        }
+        true
     }
 
     /// The number of input bytes written so far.
@@ -232,6 +286,8 @@ impl Drop for ContextEncoder {
         // An encoder of level 0 has no allocation yet.
         let empty = Encoder::Deflate(Deflater::new(Level::NONE));
         let deflater = match mem::replace(&mut self.codec, empty) {
+            Encoder::Dcz(e) => return self.contexts.put_buffer(Kind::DczEncode, e.recycle()),
+            Encoder::Dcb(e) => return self.contexts.put_buffer(Kind::DcbEncode, e.recycle()),
             Encoder::Deflate(deflater) => deflater,
             Encoder::Zlib(encoder) => encoder.into_deflater(),
             Encoder::Gzip(encoder) => encoder.into_deflater(),
@@ -249,6 +305,8 @@ impl Drop for ContextEncoder {
     reason = "one value per stream, which a box would allocate each time"
 )]
 enum Decoder {
+    Dcz(Box<dcz::Decoder>),
+    Dcb(Box<dcb::Decoder>),
     Deflate(Inflater),
     Zlib(zlib::Decoder),
     Gzip(gzip::Decoder),
@@ -274,13 +332,13 @@ impl Decoder {
 ///
 /// It works as [`Inflater`], [`zlib::Decoder`](crate::zlib::Decoder) or
 /// [`gzip::Decoder`](crate::gzip::Decoder) without a dictionary and with the
-/// default [`GzipOptions`], and like them it implements
+/// default [`GzipOptions`], or as a dictionary decoder for `dcz` or `dcb`.
+/// It implements
 /// [`stream::Decode`](crate::stream::Decode).
 #[derive(Debug)]
 pub struct ContextDecoder {
     /// Always there until the drop.
     codec: Option<Decoder>,
-    decoding: Decoding,
     contexts: ContextPool,
 }
 
@@ -293,9 +351,7 @@ impl ContextDecoder {
     /// A [`DecodeError`] for malformed input or an exceeded output limit.
     /// Every later call returns it again.
     pub fn decompress(&mut self, input: &[u8], output: &mut [u8]) -> Result<Progress, DecodeError> {
-        let decoding = self.decoding;
-        let new = || Decoder::new(decoding, Inflater::with_options(decoding.options()));
-        let codec = self.codec.get_or_insert_with(new);
+        let codec = self.codec.as_mut().ok_or(DecodeError::Truncated)?;
         each!(Decoder, codec, c => c.decompress(input, output))
     }
 
@@ -305,12 +361,12 @@ impl ContextDecoder {
         (self.codec.as_ref()).is_some_and(|codec| each!(Decoder, codec, c => c.is_done()))
     }
 
-    /// Whether the decoder reads on if more input follows: always for gzip,
-    /// where another member may follow, and otherwise until the end of the
-    /// stream.
+    /// Reads on for gzip and `dcz`, where another member or frame can
+    /// follow, and otherwise until the end of the stream.
     #[must_use]
     pub fn accepts_input(&self) -> bool {
         match &self.codec {
+            Some(Decoder::Dcz(decoder)) => decoder.accepts_input(),
             Some(Decoder::Gzip(decoder)) => decoder.accepts_input(),
             _ => !self.is_done(),
         }
@@ -326,6 +382,8 @@ impl ContextDecoder {
 impl Drop for ContextDecoder {
     fn drop(&mut self) {
         let inflater = match self.codec.take() {
+            Some(Decoder::Dcz(d)) => return self.contexts.put_buffer(Kind::DczDecode, d.recycle()),
+            Some(Decoder::Dcb(d)) => return self.contexts.put_buffer(Kind::DcbDecode, d.recycle()),
             Some(Decoder::Deflate(inflater)) => inflater,
             Some(Decoder::Zlib(decoder)) => decoder.into_inflater(),
             Some(Decoder::Gzip(decoder)) => decoder.into_inflater(),

@@ -76,6 +76,15 @@ const fn empty_window() -> Window {
 }
 
 impl Decoder {
+    #[cfg(feature = "tokio")]
+    pub(crate) fn recycle(self) -> Vec<u8> {
+        self.window.recycle()
+    }
+    #[cfg(feature = "tokio")]
+    pub(crate) fn reuse(&mut self, buffer: Vec<u8>) {
+        self.window.reuse(buffer);
+    }
+
     pub(crate) fn set_prefix(&mut self, dictionary: crate::dictionary::Dictionary) {
         self.core.prefix = Some(dictionary);
     }

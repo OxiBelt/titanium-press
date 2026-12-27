@@ -293,6 +293,18 @@ impl Decoder {
         self.decode(input, output, Some(dictionary))
     }
 
+    /// Gives a fresh decoder the window allocation of an earlier one.
+    #[cfg(feature = "tokio")]
+    pub(crate) fn reuse(&mut self, mut memory: Vec<u8>) {
+        memory.clear();
+        self.window.memory = memory;
+    }
+
+    #[cfg(feature = "tokio")]
+    pub(crate) fn recycle(self) -> Vec<u8> {
+        self.window.memory
+    }
+
     fn decode(
         &mut self,
         input: &[u8],

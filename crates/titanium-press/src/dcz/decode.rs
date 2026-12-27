@@ -128,6 +128,16 @@ impl Decoder {
         self.header_error = None;
         self.inner.reset();
     }
+
+    #[cfg(feature = "tokio")]
+    pub(crate) fn reuse(&mut self, memory: Vec<u8>) {
+        self.inner.reuse(memory);
+    }
+
+    #[cfg(feature = "tokio")]
+    pub(crate) fn recycle(self) -> Vec<u8> {
+        self.inner.recycle()
+    }
 }
 
 #[cfg(test)]
