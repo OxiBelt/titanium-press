@@ -102,7 +102,22 @@ ARCHES: dict[str, Arch] = {
 # The formats of the harness, by their `titanium_press::Format` names. Raw
 # DEFLATE has no command-line reference tool and is covered by zlib and
 # gzip, which wrap it.
-FORMATS: tuple[str, ...] = ("gzip", "zlib", "zstd", "xz", "bzip2", "brotli", "lz4")
+FORMATS: tuple[str, ...] = (
+    "gzip", "zlib", "zstd", "xz", "bzip2", "brotli", "lz4", "dcb", "dcz",
+)
+
+# The Rust peer generates this raw resource independently. Its first four
+# bytes differ from Zstandard's trained-dictionary magic.
+DICTIONARY = b"".join(
+    hashlib.sha256(index.to_bytes(4, "big")).digest() for index in range(2048)
+)
+DIGEST = hashlib.sha256(DICTIONARY).digest()
+HEADERS = {
+    "dcb": b"\xffDCB" + DIGEST,
+    "dcz": b"\x5e\x2a\x4d\x18\x20\x00\x00\x00" + DIGEST,
+}
+# A pseudo-random slice that a real dictionary reference can replace.
+PREFIX = DICTIONARY[512:-512]
 
 
 @dataclass(frozen=True)
@@ -151,6 +166,14 @@ SUITES: dict[str, Suite] = {
             "bzip2": Tool(("bzip2", "-c"), ("bzip2", "-d", "-c")),
             "brotli": Tool(("brotli", "-c"), ("brotli", "-d", "-c")),
             "lz4": Tool(("lz4", "-q", "-c"), ("lz4", "-q", "-d", "-c")),
+            "dcb": Tool(
+                ("brotli", "-c", "-D", "/dictionary"),
+                ("brotli", "-d", "-c", "-D", "/dictionary"),
+            ),
+            "dcz": Tool(
+                ("zstd", "-q", "-c", "-D", "/dictionary"),
+                ("zstd", "-q", "-d", "-c", "-D", "/dictionary"),
+            ),
         },
     ),
     "busybox": Suite(
@@ -184,6 +207,7 @@ def corpus() -> dict[str, bytes]:
         "random": stream,
         "zeros": bytes(1 << 20),
         "bytes": bytes(range(256)) * 64,
+        "prefix": PREFIX,
     }
 
 
@@ -372,10 +396,11 @@ def build(arch_name: str) -> None:
 
 def build_peer(suite: str) -> None:
     """Build the suite's tool image, for the architecture of the host."""
-    docker(
-        "build", "--tag", peer_image(suite),
-        "--file", str(PEER_DIR / SUITES[suite].dockerfile), str(PEER_DIR),
-    )
+    with tempfile.TemporaryDirectory(prefix="titanium-press-e2e-peer.") as context:
+        shutil.copy2(PEER_DIR / SUITES[suite].dockerfile, Path(context) / "Dockerfile")
+        if suite == "reference":
+            (Path(context) / "dictionary").write_bytes(DICTIONARY)
+        docker("build", "--tag", peer_image(suite), context)
 
 
 @dataclass(frozen=True)
@@ -459,7 +484,17 @@ class Run:
         tool = SUITES[self.suite].tools[format]
         command = tool.compress if operation == "compress" else tool.decompress
         assert command is not None
-        return self.tool(peer_image(self.suite), command, data)
+        # The CLIs implement the raw formats. Supply or check the entire
+        # RFC 9842 header independently of the Rust implementation.
+        header = HEADERS.get(format, b"")
+        if operation == "decompress":
+            if not data.startswith(header):
+                return Result(1, b"", "wrong dictionary magic or SHA-256")
+            data = data[len(header):]
+        result = self.tool(peer_image(self.suite), command, data)
+        if operation == "compress" and result.status == 0:
+            return Result(0, header + result.output, result.errors)
+        return result
 
     def save_logs(self, artifact_dir: Path | None) -> None:
         if not self.failed:
@@ -472,12 +507,21 @@ class Run:
         (artifact_dir / f"{self.id}.log").write_text(text)
 
 
+def check_prefix(format: str, plain: bytes, encoded: bytes) -> str | None:
+    """A header alone cannot compress a pseudo-random slice of the resource."""
+    if format in HEADERS and plain == PREFIX and len(encoded) >= len(plain) // 8:
+        return f"{format} failed to compress the dictionary slice ({len(encoded)} bytes)"
+    return None
+
+
 def run_scenario(current: Run, scenario: Scenario, data: bytes) -> str | None:
     """Compress and decompress `data`; return the failure, or None."""
     compressed = current.compress(scenario.compressor, scenario.format, data)
     if compressed.status != 0:
         return (f"{scenario.compressor} compress exited with {compressed.status}: "
                 f"{compressed.errors.strip()}")
+    if failure := check_prefix(scenario.format, data, compressed.output):
+        return failure
     restored = current.decompress(scenario.decompressor, scenario.format, compressed.output)
     if restored.status != 0:
         return (f"{scenario.decompressor} decompress exited with {restored.status}: "
@@ -507,6 +551,9 @@ def pool_queries(
             if result.status != 0:
                 failures.append(f"{input_name}: {source} compress exited with "
                                 f"{result.status}: {result.errors.strip()}")
+                continue
+            if failure := check_prefix(format, data, result.output):
+                failures.append(f"{input_name}: {failure}")
                 continue
             parts.append((input_name, "compress", format, data, data))
             parts.append((input_name, "decompress", format, result.output, data))
@@ -566,6 +613,8 @@ def check_reply(
     if query.operation == "decompress":
         output = reply.data
     else:
+        if failure := check_prefix(query.format, query.plain, reply.data):
+            return failure
         key = (query.format, reply.data)
         if key not in restored:
             restored[key] = current.decompress("peer", query.format, reply.data)

@@ -31,7 +31,7 @@ jobs; their CI coverage is the unit test matrix of the
 
 | Suite | Tools | Formats |
 |---|---|---|
-| `reference` | GNU gzip, pigz, Zstandard, XZ Utils, bzip2, Brotli, LZ4 (Alpine 3.25) | `gzip`, `zlib`, `zstd`, `xz`, `bzip2`, `brotli`, `lz4` |
+| `reference` | GNU gzip, pigz, Zstandard, XZ Utils, bzip2, Brotli, LZ4 (Alpine 3.25) | `gzip`, `zlib`, `zstd`, `xz`, `bzip2`, `brotli`, `lz4`, `dcb`, `dcz` |
 | `busybox` | BusyBox 1.38 | `gzip`, `bzip2`, `xz` (decompression only) |
 
 | Group | Scenarios |
@@ -47,7 +47,25 @@ the release branch the base image pins and are not pinned further.
 
 The corpus (`corpus()` in `e2e.py`) is generated for each run: an empty
 input, one byte, repeated text, 256 KiB of pseudo-random bytes, 1 MiB of
-zeros and every byte value. Every scenario runs over every input.
+zeros, every byte value and a slice of a generated dictionary. Every
+scenario runs over every input.
+
+### Dictionary-compressed streams
+
+The reference suite runs Brotli and Zstandard with `-D /dictionary`. The
+harness generates a 64 KiB raw dictionary in the temporary image build
+context and copies it into the image read-only. The Rust peer independently
+generates the same bytes by concatenating SHA-256 digests of the integers
+0 through 2047 encoded as four big-endian bytes. The fixture does not start
+with the magic of a trained Zstandard dictionary.
+
+The harness wraps the reference output with the magic and dictionary digest
+specified by [RFC 9842](https://www.rfc-editor.org/rfc/rfc9842.html). It
+checks every byte of that header before sending the body to a reference
+decoder. Both directions must recover the original data. For the 64,512-byte
+pseudo-random dictionary slice, every `dcb` and `dcz` encoder must also
+reduce it to less than one eighth of its size. This catches encoders that
+emit a correct header and ignore dictionary matches.
 
 ## Scenarios
 
@@ -81,8 +99,8 @@ the order in which they note their start is not exact and not checked.
 
 The capability names are `compress:<format>`, `decompress:<format>` and,
 for both operations of the pools, `pool:<format>`. The peer reports all
-three for `gzip` and `zlib`, and the first two for `zstd`, `brotli`, `xz`,
-`bzip2` and `lz4`, whose scenarios with the pools are pending.
+three for `gzip`, `zlib`, `dcb` and `dcz`, and the first two for `zstd`,
+`brotli`, `xz`, `bzip2` and `lz4`, whose scenarios with the pools are pending.
 The peer's commands are `compress <format>` and `decompress <format>`, from
 standard input to standard output. They stream through the crate's
 encoders and decoders with fixed-size buffers and compress at the default
